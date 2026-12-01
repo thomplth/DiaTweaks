@@ -12,6 +12,13 @@ It leaves a tab alone while it:
 - is loading, or you've typed in a form on the page since it loaded
 - is a site on Dia's keep-alive list, such as Slack, Gmail, Notion, Linear, Figma and Google Docs
 
+Being loading or having been typed on only holds a tab for a day, or twice the time you picked if that's longer. A page
+that never finishes loading, or one you once typed a search into, would otherwise stay loaded for as long as Dia is open.
+Unsent text in a field keeps the tab for good.
+
+To see why an old hidden tab is still loaded, run `log stream --predicate 'eventMessage CONTAINS "DiaPatches: keeping"'`
+in Terminal. Each tab the tweak keeps past its time is logged once, with the reason.
+
 ## How tabs look
 
 Tabs that aren't loaded are dimmed: discarded tabs, tabs not loaded since Dia opened, and closed pinned tabs in the top row

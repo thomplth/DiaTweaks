@@ -20,6 +20,14 @@ void DPSweepTabViews(void);
 void DPRefreshTabIndicators(void);
 void DPClearTabIndicators(void);
 
+typedef struct {
+    NSTimeInterval hiddenFor;
+    BOOL tabPage, hasURL, keptSite, visible, focused, fullscreen, dirtyTextField, loading, formEdits;
+} DPTabFacts;
+
+NSTimeInterval DPDiscardCeilingFor(NSTimeInterval limit);
+NSString *DPDiscardKeepReason(DPTabFacts tab, NSTimeInterval limit);
+
 void DPInstallDiscarder(void);
 void DPDiscardIdleTabs(NSTimeInterval limit);
 BOOL DPIsKeptSite(NSString *url);

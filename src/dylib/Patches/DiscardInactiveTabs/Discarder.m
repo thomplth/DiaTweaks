@@ -8,6 +8,7 @@ typedef NS_OPTIONS(NSUInteger, DPKeepReason) { DPKeepPiP = 1 << 0, DPKeepSharing
 static NSMapTable<id, NSDate *> *DPHiddenSince;
 static NSMapTable<id, id> *DPUIDelegates;
 static NSMapTable<id, NSNumber *> *DPKeepReasons;
+static NSMapTable<id, NSString *> *DPLoggedReasons;
 
 static long DPLongOf(id object, const char *selector) {
     return ((long (*)(id, SEL))objc_msgSend)(object, sel_registerName(selector));
@@ -88,11 +89,31 @@ static BOOL DPIsInUse(id contents) {
     return DPBoolOf(contents, "audible") || [DPKeepReasons objectForKey:contents].unsignedIntegerValue;
 }
 
-static BOOL DPCanDiscard(id contents) {
-    if (DPLongOf(contents, "visibility") != DPVisibilityHidden || DPBoolOf(contents, "hasFocus") || DPBoolOf(contents, "isLoading")
-        || DPBoolOf(contents, "isFullscreen") || DPBoolOf(contents, "hadFormOrUserEdits") || DPBoolOf(contents, "hasDirtyTextField")) return NO;
+static DPTabFacts DPFactsOf(id contents, NSTimeInterval hiddenFor) {
+    id delegate = [DPUIDelegates objectForKey:contents];
     NSString *url = [DPObjectOf(contents, "url") description];
-    return url.length && !DPIsKeptSite(url);
+    return (DPTabFacts){
+        .hiddenFor = hiddenFor,
+        .tabPage = delegate && DPDelegateShowsTabPage(delegate),
+        .hasURL = url.length > 0,
+        .keptSite = url.length && DPIsKeptSite(url),
+        .visible = DPLongOf(contents, "visibility") != DPVisibilityHidden,
+        .focused = DPBoolOf(contents, "hasFocus"),
+        .fullscreen = DPBoolOf(contents, "isFullscreen"),
+        .dirtyTextField = DPBoolOf(contents, "hasDirtyTextField"),
+        .loading = DPBoolOf(contents, "isLoading"),
+        .formEdits = DPBoolOf(contents, "hadFormOrUserEdits"),
+    };
+}
+
+// Logged once per tab and reason, so `log stream --predicate 'eventMessage CONTAINS "DiaPatches: keeping"'` says why an
+// old hidden tab is still loaded without repeating every minute.
+static void DPNoteKept(id contents, NSString *reason, NSTimeInterval hiddenFor) {
+    if ([[DPLoggedReasons objectForKey:contents] isEqualToString:reason]) return;
+    [DPLoggedReasons setObject:reason forKey:contents];
+    id url = DPObjectOf(contents, "url");
+    NSString *host = ([url isKindOfClass:NSURL.class] ? [(NSURL *)url host] : nil) ?: @"a page";
+    NSLog(@"DiaPatches: keeping %@, hidden for %.1f hours: %@", host, hiddenFor / 3600, reason);
 }
 
 // Lowering the timeouts in WebContentLifecycleController's config instead changed no tab's state in about 9 minutes at a
@@ -105,9 +126,15 @@ void DPDiscardIdleTabs(NSTimeInterval limit) {
             [DPHiddenSince setObject:NSDate.date forKey:contents];
             continue;
         }
-        if (-hidden.timeIntervalSinceNow < limit || !DPCanDiscard(contents)) continue;
-        id delegate = [DPUIDelegates objectForKey:contents];
-        if (delegate && DPDelegateShowsTabPage(delegate)) ((void (*)(id, SEL))objc_msgSend)(contents, sel_registerName("discard"));
+        NSTimeInterval hiddenFor = -hidden.timeIntervalSinceNow;
+        if (hiddenFor < limit) continue;
+        NSString *reason = DPDiscardKeepReason(DPFactsOf(contents, hiddenFor), limit);
+        if (reason) {
+            DPNoteKept(contents, reason, hiddenFor);
+            continue;
+        }
+        [DPLoggedReasons removeObjectForKey:contents];
+        ((void (*)(id, SEL))objc_msgSend)(contents, sel_registerName("discard"));
     }
 }
 
@@ -115,6 +142,7 @@ void DPInstallDiscarder(void) {
     DPHiddenSince = [NSMapTable weakToStrongObjectsMapTable];
     DPUIDelegates = [NSMapTable weakToWeakObjectsMapTable];
     DPKeepReasons = [NSMapTable weakToStrongObjectsMapTable];
+    DPLoggedReasons = [NSMapTable weakToStrongObjectsMapTable];
     DPHook(DPDiaWebContents, sel_registerName("initWithWebContents:"), (IMP)DPWebContents_init);
     DPHook(DPDiaWebContents, sel_registerName("setVisibility:"), (IMP)DPWebContents_setVisibility);
     DPHook(DPDiaWebContents, sel_registerName("setUIDelegate:"), (IMP)DPWebContents_setUIDelegate);
