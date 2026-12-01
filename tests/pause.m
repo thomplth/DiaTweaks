@@ -171,6 +171,7 @@ DP_PATCH(DPRelaunchStub) {
 
 #import "SafeMode/SafeMode.m"
 #import "StdPatch/Patch.m"
+#include "trusted-cli.m"
 #import "Local/Local.m"
 #import "Local/Catalog.m"
 #import "Local/Build.m"

@@ -1,4 +1,5 @@
 #import "Local/Local.h"
+#import "Updates/Updates.h"
 #import "SafeMode/SafeMode.h"
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -595,7 +596,8 @@ BOOL DPLocalBuildAll(NSArray<NSString *> *names, NSString **report) { return DPL
 
 BOOL DPLocalBuildNames(NSArray<NSString *> *names, BOOL force, NSString **report) {
     NSString *tool = [DPAppSupport(@"DiaPatches") stringByAppendingPathComponent:@"bin/diapatch"];
-    if (getenv("DIAPATCH_LOCAL_BUILD") || ![NSFileManager.defaultManager isExecutableFileAtPath:tool]) return DPLocalBuildAllForced(names, force, report);
+    if (getenv("DIAPATCH_LOCAL_BUILD") || ![NSFileManager.defaultManager isExecutableFileAtPath:tool] || !DPCLITrusted())
+        return DPLocalBuildAllForced(names, force, report);
     NSMutableArray<NSString *> *command = [@[ tool, @"local", @"build" ] mutableCopy];
     if (force) [command addObject:@"--force"];
     [command addObjectsFromArray:names ?: @[]];
