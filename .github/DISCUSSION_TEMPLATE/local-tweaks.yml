@@ -1,0 +1,40 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use the tweak's Settings name as the post title. Share **source** (`.m` / `.h` zipped with `diatweaks local export <name>`, or a Gist) rather than a prebuilt `.dylib` so people can read what they are running and it recompiles automatically when DiaTweaks updates. If you built this for a request, put `#123` under **Fulfills** and reply on the original request with a link to this post.
+  - type: textarea
+    id: what
+    attributes:
+      label: What it does
+      description: One or two sentences on what it changes and any options it adds.
+    validations:
+      required: true
+  - type: textarea
+    id: preview
+    attributes:
+      label: Preview
+      description: A screenshot or short screen recording in Dia. Drag it in here.
+    validations:
+      required: true
+  - type: textarea
+    id: download
+    attributes:
+      label: Download
+      description: "Attach the `.zip` from `diatweaks local export <name>`, or link your Gist."
+    validations:
+      required: true
+  - type: input
+    id: tested-on
+    attributes:
+      label: Tested on
+      description: Dia version and whether you checked both Sidebar and Top Tab Bar.
+      placeholder: Dia 1.60.0, Sidebar and Top Tab Bar
+    validations:
+      required: true
+  - type: input
+    id: fulfills
+    attributes:
+      label: Fulfills
+      description: Request number if built for a post in Local Tweak Requests (leave blank otherwise).
+      placeholder: "#123"

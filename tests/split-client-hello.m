@@ -12,13 +12,18 @@ static BOOL DPReceive(int fd, uint8_t *buffer, size_t length) {
     return YES;
 }
 
-// The first record curl sends to a listener on this Mac: a real ClientHello, for `host` unless it's an IP address.
-static NSData *DPCaptureHello(NSString *host) {
+static int DPLoopbackListener(struct sockaddr_in *address) {
     int server = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in address = { .sin_len = sizeof address, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    socklen_t size = sizeof address;
-    NSCAssert(bind(server, (struct sockaddr *)&address, size) == 0 && listen(server, 1) == 0
-                  && getsockname(server, (struct sockaddr *)&address, &size) == 0, @"listens on loopback");
+    *address = (struct sockaddr_in){ .sin_len = sizeof *address, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t size = sizeof *address;
+    NSCAssert(bind(server, (struct sockaddr *)address, size) == 0 && listen(server, 1) == 0
+                  && getsockname(server, (struct sockaddr *)address, &size) == 0, @"listens on loopback");
+    return server;
+}
+
+static NSData *DPCaptureHello(NSString *host) {
+    struct sockaddr_in address;
+    int server = DPLoopbackListener(&address);
     int port = ntohs(address.sin_port);
     NSTask *curl = [NSTask new];
     curl.executableURL = [NSURL fileURLWithPath:@"/usr/bin/curl"];
@@ -40,11 +45,10 @@ static NSData *DPCaptureHello(NSString *host) {
     return hello;
 }
 
-// Splits `data` and checks the result is its first ClientHello record cut in two inside `name`, with the rest unchanged.
-// Returns where the second record starts.
 static size_t DPCheckSplit(NSData *data, size_t record, NSString *name, uint32_t random) {
     const uint8_t *in = data.bytes;
-    uint8_t *out = malloc(data.length + 5);  // exactly what's promised, so the sanitizer catches a write past it
+    // Exact size so ASan catches any overwrite.
+    uint8_t *out = malloc(data.length + 5);
     NSCAssert(DPSplitHello(in, data.length, out, random) == data.length + 5, @"splits a ClientHello");
     size_t recordLength = in[record + 3] << 8 | in[record + 4], first = out[record + 3] << 8 | out[record + 4];
     size_t cut = record + 5 + first, second = out[cut + 3] << 8 | out[cut + 4];
@@ -58,8 +62,6 @@ static size_t DPCheckSplit(NSData *data, size_t record, NSString *name, uint32_t
     return cut;
 }
 
-// A sendto stand-in that follows a script: step i sends up to steps[i].count bytes (all of them for -1), or fails with
-// steps[i].error. Past the script it sends everything.
 typedef struct { ssize_t count; int error; uintptr_t secondary; } DPStep;
 static DPStep gSteps[8];
 static int gStepCount, gCalls;
@@ -75,13 +77,46 @@ static DPSendResult DPScriptedSend(int fd, const void *buffer, size_t length, in
     return (DPSendResult){ (ssize_t)sent, step.secondary };
 }
 
-// Sends `data` through DPSendSplit on `fd` with `steps` as the socket's answers.
 static DPSendResult DPSendScripted(int fd, NSData *data, bool checkSecondary, int count, const DPStep *steps, bool *handled) {
     if (count) memcpy(gSteps, steps, count * sizeof *steps);
     gStepCount = count, gCalls = 0, gWire = [NSMutableData data];
     DPSendResult result = { 0, 0 };
     *handled = DPSendSplit(fd, data.bytes, data.length, MSG_NOSIGNAL, 7, DPScriptedSend, checkSecondary, &result);
     return result;
+}
+
+static BOOL gStuck;
+
+static DPSendResult DPStallingSend(int fd, const void *buffer, size_t length, int flags, const struct sockaddr *address,
+                                   socklen_t addressLength) {
+    int call = gCalls++;
+    if (call > 0 && (gStuck || call == 1)) return errno = EAGAIN, (DPSendResult){ -1, 0 };
+    return (DPSendResult){ send(fd, buffer, call ? length : MIN(length, 100), flags), 0 };
+}
+
+// BoringSSL retries a -1/EAGAIN write from its first byte, so once part of the split is out nothing may report EAGAIN.
+static void DPCheckNonBlockingPartial(NSData *hello) {
+    NSMutableData *expected = [NSMutableData dataWithLength:hello.length + 5];
+    DPSplitHello(hello.bytes, hello.length, expected.mutableBytes, 7);
+    for (int stuck = 0; stuck < 2; stuck++) {
+        int pair[2];
+        NSCAssert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0 && fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0, @"non-blocking pair");
+        gStuck = stuck, gCalls = 0;
+        DPSendResult result = { 0, 0 };
+        NSCAssert(DPSendSplit(pair[0], hello.bytes, hello.length, 0, 7, DPStallingSend, true, &result), @"splits on a non-blocking pair");
+        int error = errno;
+        fcntl(pair[1], F_SETFL, O_NONBLOCK);
+        NSMutableData *wire = [NSMutableData dataWithLength:expected.length + 64];
+        ssize_t got = recv(pair[1], wire.mutableBytes, wire.length, 0);
+        if (stuck) {
+            NSCAssert(result.sent == -1 && error == ETIMEDOUT, @"a split stuck after its first chunk fails the connection instead of returning EAGAIN");
+            NSCAssert(got == 100 && !memcmp(wire.bytes, expected.bytes, 100), @"and sends nothing past what went out");
+        } else {
+            NSCAssert(result.sent == (ssize_t)hello.length && gCalls == 3, @"EAGAIN on the second chunk waits, then reports the whole ClientHello");
+            NSCAssert(got == (ssize_t)expected.length && !memcmp(wire.bytes, expected.bytes, expected.length), @"the peer gets each split byte exactly once");
+        }
+        close(pair[0]), close(pair[1]);
+    }
 }
 
 static void DPCheckSend(NSData *hello) {
@@ -106,6 +141,11 @@ static void DPCheckSend(NSData *hello) {
     NSCAssert(handled && result.sent == -1 && errno == EPIPE, @"a failure partway keeps its errno");
     result = DPSendScripted(pair[0], hello, true, 1, (DPStep[]){ { -1, 0, 1 } }, &handled);
     NSCAssert(handled && result.sent == -1 && errno == ECONNRESET, @"the kernel bug Chromium checks for fails the send");
+    result = DPSendScripted(pair[0], hello, true, 2, (DPStep[]){ { 50, 0, 0 }, { 0, 0, 0 } }, &handled);
+    NSCAssert(handled && result.sent == -1 && errno == ECONNRESET && gCalls == 2, @"zero-byte send after partial progress fails instead of spinning");
+    result = DPSendScripted(pair[0], hello, true, 1, (DPStep[]){ { 0, 0, 0 } }, &handled);
+    NSCAssert(handled && result.sent == 0 && gCalls == 1, @"zero-byte initial send returns 0 instead of spinning");
+    NSCAssert(!DPSendSplit(pair[0], NULL, hello.length, MSG_NOSIGNAL, 7, DPScriptedSend, true, &result), @"NULL buffer falls through");
 
     const char *request = "GET / HTTP/1.1\r\nHost: split-client-hello.example\r\nAccept: */*\r\n\r\n";
     DPSendScripted(pair[0], [NSData dataWithBytes:request length:strlen(request)], true, 0, NULL, &handled);
@@ -113,13 +153,9 @@ static void DPCheckSend(NSData *hello) {
     DPSendScripted(datagrams[0], hello, true, 0, NULL, &handled);
     NSCAssert(!handled && gCalls == 0, @"leaves datagram sockets alone");
 
-    // A TCP socket whose send buffer is full: the split might not go out whole, so it isn't made.
-    int server = socket(AF_INET, SOCK_STREAM, 0), client = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in address = { .sin_len = sizeof address, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    socklen_t size = sizeof address;
-    NSCAssert(bind(server, (struct sockaddr *)&address, size) == 0 && listen(server, 1) == 0
-                  && getsockname(server, (struct sockaddr *)&address, &size) == 0
-                  && connect(client, (struct sockaddr *)&address, size) == 0, @"connects over loopback");
+    struct sockaddr_in address;
+    int server = DPLoopbackListener(&address), client = socket(AF_INET, SOCK_STREAM, 0);
+    NSCAssert(connect(client, (struct sockaddr *)&address, sizeof address) == 0, @"connects over loopback");
     int peer = accept(server, NULL, NULL);
     DPSendScripted(client, hello, true, 0, NULL, &handled);
     NSCAssert(handled, @"splits on a fresh TCP socket");
@@ -165,7 +201,17 @@ int main(void) {
         ((uint8_t *)serverHello.mutableBytes)[5] = 0x02;
         NSCAssert(!DPSplitHello(serverHello.bytes, serverHello.length, out, 7), @"leaves other handshake messages alone");
 
-        // Garbled ClientHellos: the sanitizer fails the test if parsing one reads or writes out of bounds.
+        NSMutableData *badSni = [hello mutableCopy];
+        const uint8_t *found = memmem(badSni.bytes, badSni.length, name.UTF8String, strlen(name.UTF8String));
+        NSCAssert(found != NULL, @"finds SNI name in captured hello");
+        size_t listLenAt = (size_t)(found - (const uint8_t *)badSni.bytes) - 5;
+        ((uint8_t *)badSni.mutableBytes)[listLenAt] = 0x00;
+        ((uint8_t *)badSni.mutableBytes)[listLenAt + 1] = 0x04;
+        NSCAssert(!DPSplitHello(badSni.bytes, badSni.length, out, 7), @"rejects truncated SNI server_name_list length");
+        ((uint8_t *)badSni.mutableBytes)[listLenAt] = 0x7F;
+        ((uint8_t *)badSni.mutableBytes)[listLenAt + 1] = 0xFF;
+        NSCAssert(!DPSplitHello(badSni.bytes, badSni.length, out, 7), @"rejects oversized SNI server_name_list length");
+
         for (int i = 0; i < 20000; i++) {
             NSMutableData *garbled = [hello mutableCopy];
             for (int flips = 1 + arc4random_uniform(4); flips; flips--)
@@ -175,6 +221,7 @@ int main(void) {
             free(exact);
         }
         DPCheckSend(hello);
+        DPCheckNonBlockingPartial(hello);
         puts("all Split TLS ClientHello checks passed");
     }
 }

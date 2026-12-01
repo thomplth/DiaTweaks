@@ -3,6 +3,7 @@
 @interface DPPeekAddress : NSView <NSTextFieldDelegate>
 @property (nonatomic, weak) id page;
 @property (nonatomic) NSTextField *label, *field;
+@property (nonatomic, copy) NSString *shownHost, *shownRest;
 @property (nonatomic) BOOL hovered, beginning, ending;
 @end
 
@@ -31,26 +32,28 @@
 - (void)mouseDown:(NSEvent *)event { [self begin]; }
 
 - (void)updateTrackingAreas {
+    [super updateTrackingAreas];
     for (NSTrackingArea *area in self.trackingAreas) [self removeTrackingArea:area];
     [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil]];
-    [super updateTrackingAreas];
 }
 
 - (void)mouseEntered:(NSEvent *)event { self.hovered = YES; [self refresh]; }
 - (void)mouseExited:(NSEvent *)event { self.hovered = NO; [self refresh]; }
 
 - (NSURL *)url {
-    NSURL *url = [(NSObject *)self.page valueForKey:@"url"];
+    NSURL *url = DPValueForKey(self.page, @"url");
     return [url isKindOfClass:NSURL.class] ? url : nil;
 }
 
 - (void)refresh {
     BOOL open = self.hovered || self.field;
-    self.layer.backgroundColor = open ? [NSColor.labelColor colorWithAlphaComponent:0.07].CGColor : nil;
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        self.layer.backgroundColor = open ? [NSColor.labelColor colorWithAlphaComponent:0.07].CGColor : nil;
+    }];
     if (self.field) return;
     NSURL *url = self.url;
-    NSString *title = [(NSObject *)self.page valueForKey:@"title"];
+    NSString *title = DPValueForKey(self.page, @"title");
     NSString *host = url.host.lowercaseString ?: url.absoluteString ?: @"", *rest = @"";
     if ([host hasPrefix:@"www."]) host = [host substringFromIndex:4];
     if (self.hovered) {
@@ -59,15 +62,21 @@
     } else if ([title isKindOfClass:NSString.class] && title.length && ![title isEqual:url.absoluteString] && ![title isEqual:host]) {
         rest = [@" / " stringByAppendingString:title];
     }
-    NSFont *font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:host
-        attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : NSColor.labelColor}];
-    [text appendAttributedString:[[NSAttributedString alloc] initWithString:rest
-        attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : NSColor.secondaryLabelColor}]];
-    if (![self.label.attributedStringValue isEqual:text]) self.label.attributedStringValue = text;
-    self.label.toolTip = url.absoluteString;
+    if (![host isEqualToString:self.shownHost] || ![rest isEqualToString:self.shownRest]) {
+        self.shownHost = host;
+        self.shownRest = rest;
+        NSFont *font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:host
+            attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : NSColor.labelColor}];
+        [text appendAttributedString:[[NSAttributedString alloc] initWithString:rest
+            attributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : NSColor.secondaryLabelColor}]];
+        self.label.attributedStringValue = text;
+    }
+    NSString *tip = url.absoluteString;
+    if (self.label.toolTip != tip && ![self.label.toolTip isEqualToString:tip]) self.label.toolTip = tip;
     CGFloat height = ceil(self.label.intrinsicContentSize.height);
-    self.label.frame = NSMakeRect(10, round((NSHeight(self.bounds) - height) / 2), MAX(0, NSWidth(self.bounds) - 20), height);
+    NSRect frame = NSMakeRect(10, round((NSHeight(self.bounds) - height) / 2), MAX(0, NSWidth(self.bounds) - 20), height);
+    if (!NSEqualRects(self.label.frame, frame)) self.label.frame = frame;
 }
 
 - (void)setFrameSize:(NSSize)size {
@@ -106,7 +115,10 @@
     self.field = nil;
     self.label.hidden = NO;
     for (NSView *view = self.superview; view; view = view.superview)
-        if ([view isKindOfClass:DPPeekCard.class]) [self.window makeFirstResponder:((DPPeekCard *)view).host];
+        if ([view isKindOfClass:DPPeekCard.class]) {
+            DPPeekCard *card = (DPPeekCard *)view;
+            if (!card.closing && !card.isHiddenOrHasHiddenAncestor) [self.window makeFirstResponder:card.host];
+        }
     self.ending = NO;
     [self refresh];
 }

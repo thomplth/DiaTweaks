@@ -8,7 +8,7 @@ DP_PATCH(DPHideSidebarFooter) {
     .title = @"Hide Sidebar Footer",
     .detail = @"Hide the bar at the bottom of the sidebar, with its space dots and buttons, and give its room to the tabs.",
     .symbol = @"rectangle.bottomthird.inset.filled",
-    .tint = @"systemIndigoColor",
+    .tint = @"systemTealColor",
     .section = @"Sidebar & Tab Bar",
     .page = @"https://github.com/thomplth/DiaTweaks/blob/main/docs/tweaks/Hide-sidebar-footer.md",
     .classes = DPClasses(DPDiaSidebarFooter),

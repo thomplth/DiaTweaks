@@ -2,7 +2,14 @@
 set -eu
 cd "$(dirname "$0")"
 support="${DIAPATCH_HOME:-$HOME/Library/Application Support/DiaPatches}"
-dia="${DIAPATCH_APP:-/Applications/Dia.app}/Contents/MacOS/Dia"
+app=${DIAPATCH_APP:-}
+if [ -z "$app" ]; then
+    app=/Applications/Dia.app
+    for candidate in "$(cat "$support/dia-app" 2>/dev/null)" /Applications/Dia.app "$HOME/Applications/Dia.app"; do
+        if [ -x "$candidate/Contents/MacOS/Dia" ]; then app=$candidate; break; fi
+    done
+fi
+dia="$app/Contents/MacOS/Dia"
 report="$PWD/build/test-report.json"
 
 pid=$(pgrep -f "$dia\$" || true)
@@ -13,7 +20,8 @@ plutil -replace launching -bool NO "$support/safe-mode.plist" 2>/dev/null || tru
 # Dia only loads the dylib it was signed with, and the dylib only runs the diapatch built with it, so both go in and Dia
 # is signed again. macOS asks about "Dia Safe Storage" once for each new build.
 cp -f build/diapatch "$support/bin/diapatch"
-cp -f build/DiaPatches.dylib "$support/DiaPatches.dylib"
+# Replace the file rather than overwrite it, so a Dia that has the old one mapped never sees its pages change.
+cp build/DiaPatches.dylib "$support/.DiaPatches.dylib.$$" && mv -f "$support/.DiaPatches.dylib.$$" "$support/DiaPatches.dylib"
 "$support/bin/diapatch" build >/dev/null
 "$support/bin/diapatch" apply >/dev/null
 rm -f "$report"

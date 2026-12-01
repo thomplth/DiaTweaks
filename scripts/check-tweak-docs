@@ -5,21 +5,25 @@ manifest=build/patches.json
 [ -f "$manifest" ] || { echo "$manifest is missing: run make first" >&2; exit 1; }
 wiki=$(mktemp -d)
 trap 'rm -rf "$wiki"' EXIT
+trap 'exit 130' INT TERM
 git clone -q --depth 1 https://github.com/JaceThings/DiaTweaks.wiki.git "$wiki"
 
-count=$(plutil -extract patches raw -o - "$manifest")
+titles=$(python3 -c '
+import json, sys
+for p in json.load(open(sys.argv[1]))["patches"] + [p for t in json.load(open(sys.argv[2]))["tweaks"] for p in t["patches"]]:
+    print(p["title"] + "\t" + (p.get("page") or ""))
+' "$manifest" tweaks/index.json)
+count=0
 failed=0
-i=0
-while [ "$i" -lt "$count" ]; do
-    title=$(plutil -extract "patches.$i.title" raw -o - "$manifest")
+tab=$(printf '\t')
+while IFS="$tab" read -r title fork_page; do
     # A tweak only this fork has is documented in docs/tweaks, at the page its patch links to.
-    if fork_page=$(plutil -extract "patches.$i.page" raw -o - "$manifest" 2>/dev/null); then
+    if [ -n "$fork_page" ]; then
         [ -f "docs/tweaks/${fork_page##*/}" ] || { echo "$title links to ${fork_page##*/}, which isn't in docs/tweaks" >&2; failed=1; }
-        i=$((i + 1))
+        count=$((count + 1))
         continue
     fi
-    # GitHub names a wiki page's file after its title, with spaces as hyphens.
-    page=$(echo "$title" | tr ' ' '-')
+    page=$(printf '%s\n' "$title" | tr ' ' '-')
     if [ ! -f "$wiki/$page.md" ]; then
         echo "the wiki has no page called \"$title\": add one from docs/tweak-page.md" >&2
         failed=1
@@ -28,7 +32,9 @@ while [ "$i" -lt "$count" ]; do
         echo "the wiki sidebar has no link to $page: add it under its section" >&2
         failed=1
     fi
-    i=$((i + 1))
-done
+    count=$((count + 1))
+done <<TITLES
+$titles
+TITLES
 [ "$failed" -eq 0 ] && echo "all $count tweaks have a wiki page"
 exit "$failed"

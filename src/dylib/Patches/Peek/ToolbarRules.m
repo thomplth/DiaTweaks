@@ -67,6 +67,7 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
 
 - (void)check {
     DPPeekCard *peek = self.peek;
+    if (!peek || peek.isHiddenOrHasHiddenAncestor) return;
     BOOL pinned = DPPeekBarPinned(peek);
     if (pinned != self.pinned) {
         self.pinned = pinned;
@@ -77,11 +78,45 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
     BOOL editing = DPPeekEditing(self);
     if (editing && !pinned) self.revealed = YES;
     else if (self.revealed && !editing && (!canReveal || !self.hovering) && !self.hide) self.revealed = NO;
-    NSObject *page = (NSObject *)peek.page;
+    id page = peek.page;
     BOOL outOfSight = !pinned && self.reveal == 0 && DPHideToolbar.progress == 1;
     if (!DPShowLoadingProgress.on || !outOfSight || peek.closing || !page) DPRemoveProgressLine(peek.clip);
-    else if ([[page valueForKey:@"isLoading"] boolValue]) DPShowProgressLine(peek.clip, MAX(0.1, [[page valueForKey:@"loadProgress"] doubleValue]));
+    else if ([DPValueForKey(page, @"isLoading") boolValue]) DPShowProgressLine(peek.clip, MAX(0.1, [DPValueForKey(page, @"loadProgress") doubleValue]));
     else DPFinishProgressLine(peek.clip);
+}
+
+- (void)dealloc {
+    [_watch invalidate];
+    [_ease invalidate];
+    [_hide invalidate];
+    if (_patches) [NSNotificationCenter.defaultCenter removeObserver:_patches];
+}
+
+// With Hide Toolbar off or the card parked, there is nothing to poll until a setting or tab changes.
+- (void)watchIfNeeded {
+    BOOL wanted = self.window && !self.peek.isHiddenOrHasHiddenAncestor && DPHideToolbar.on;
+    if (wanted == (self.watch != nil)) return;
+    [self.watch invalidate];
+    self.watch = nil;
+    if (!wanted) return;
+    __weak DPPeekBarZone *weak = self;
+    self.watch = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        DPPeekBarZone *zone = weak;
+        if (!zone) return [timer invalidate];
+        [zone check];
+    }];
+    self.watch.tolerance = 0.05;
+}
+
+- (void)viewDidHide {
+    [super viewDidHide];
+    [self watchIfNeeded];
+}
+
+- (void)viewDidUnhide {
+    [super viewDidUnhide];
+    [self watchIfNeeded];
+    if (self.window) [self check];
 }
 
 - (void)viewDidMoveToWindow {
@@ -94,10 +129,13 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
     self.patches = nil;
     if (!self.window) return;
     __weak DPPeekBarZone *weak = self;
-    self.watch = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) { [weak check]; }];
+    [self watchIfNeeded];
     self.patches = [NSNotificationCenter.defaultCenter addObserverForName:DPPatchesDidChangeNotification object:nil
                                                                     queue:NSOperationQueue.mainQueue
-                                                               usingBlock:^(NSNotification *note) { [weak check]; }];
+                                                               usingBlock:^(NSNotification *note) {
+        [weak check];
+        [weak watchIfNeeded];
+    }];
 }
 @end
 

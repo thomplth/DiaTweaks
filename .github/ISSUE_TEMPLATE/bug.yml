@@ -18,72 +18,124 @@ body:
       multiple: true
       options:
         - Edge-to-Edge Web Pages
+        - Only in Full Screen
         - Square Corners Next to Sidebar
+        - Save Page As
+        - Mouse Back and Forward Buttons
         - Hide Toolbar
         - Show Toolbar on Hover
-        - Toggle toolbar visibility
+        - Toggle Toolbar Visibility
         - Show Toolbar on New Tabs
         - Show Toolbar with Sidebar
+        - Show Toolbar with Tabs at the Top
+        - Keep Bookmarks Bar
         - Show Loading Progress
         - Hide Site Color in Tab Bar
         - Always Show Address Field
+        - Search Engine Name in Chat Toggle
         - Hide Sidebar Button
+        - Don’t Open Downloads List
         - Extensions Shortcut
-        - Tidy Tabs
-        - Profile Emoji
-        - Switch Profiles with ⌘1–9
+        - Hide Site Not Working Prompt
+        - Sidebar Grain
+        - Window Material
+        - Compact Tab Rows
+        - Narrower Sidebar
+        - Keep Folders Open
         - Translucent Sidebar
         - Compact Sidebar Header
-        - Hide Pinned Tab Border
-        - Hide Pinned Tab Card
-        - Collapse Pinned Tabs
+        - Open Sidebar Instantly
+        - Show Repo on Pull Requests
         - Hide Group Background
+        - Hide Vertical Tab Glow
         - Hide Recent Tabs Button
-        - Don’t Open Downloads List
-        - Hide Site Not Working Prompt
-        - Close Tabs from Tab Switcher
-        - Unload Tabs
-        - Undo Closing a Tab
+        - Collapse Pinned Tabs
+        - Hide Pinned Tab Card
+        - Hide Pinned Tab Border
         - Pin Tab Shortcut
-        - Save Page As
+        - Open ⌘-Clicked Links as Regular Tabs
+        - Unload Pinned Splits
+        - Close Button on Pinned Tabs
+        - Minus Button on Open Pinned Tabs
+        - Profile Emoji
+        - Only on Current Profile
+        - Profile Color Picker
+        - Private Window Theme
+        - Switch Profiles with ⌘1–9
+        - Delete Profile from Sidebar
+        - Tidy Tabs
+        - Unload Tabs
+        - Clean Tab Titles
+        - Undo Closing a Tab
+        - Group Tabs by Domain
+        - Merge Subdomains
+        - Close Tabs from Tab Switcher
+        - Open New Tabs Next to Current
         - Hide Sleeping Tabs
+        - Open New Tabs in Command Bar
         - Compact Command Bar
         - Compact with Chat Usage Too
-        - Open New Tabs in Command Bar
+        - Hide New Tab Until Opened
+        - Open the Bar Instantly
+        - Scroll Page Behind
+        - Remember What You Typed
         - Blur Page Behind
         - Darken Page Behind
         - Shadow Behind Bar
-        - Scroll Page Behind
-        - Remember What You Typed
+        - Hide Setup Suggestions
         - Hide History Suggestions
         - Hide New Tab Logo
+        - Hide Default Browser Banner
+        - Chat Model
+        - Fall Back to Dia Default
         - Turn Off AI
         - Morning Brief Language
+        - Exclude Sites from AI History Search
         - Hide Chat Button
         - Hide Chats Button
+        - Hide Trial Button
         - Hide Upgrade Banner
         - Hide Personalize Button
         - Hide Skills Suggestions
-        - Window Material
-        - Keep Windows Active
-        - Drag Window from Page
+        - Hide Connect App Prompt
         - Window Corners
-        - App Icon
+        - Keep Windows Active
+        - Zoom on Double-Click
+        - Drag Window from Page
         - Hide Window Controls
+        - App Icon
+        - Local Tweaks
         - Skip Account
+        - Launch Flags
+        - Dock Click Shows Existing Window
         - Allow 1Password
         - Allow Bitwarden
+        - Allow Proton Pass
         - Allow iCloud Passkeys
         - Allow iCloud Passwords
-        - Group Tabs by Domain
-        - Merge Subdomains
+        - Little Dia
+        - Close with Escape
+        - Follow Link Rules
+        - Remember Size and Position
+        - Open Links from Tabs
+        - Ask Where to Go First
         - Peek on Shift-Click
         - Peek from Pinned Tabs
         - Drag Links to Peek
+        - Genie Animation for Peek
+        - AI Side Chat in Peek
+        - Preload Peek on Hover
+        - Show Peek Indicator on Tabs
         - Hide Link Address
-        - Little Dia
-        - Close with Escape
         - Split TLS ClientHello
+        - Rename shortcuts
+        - Color New Tab Groups
+        - Discard Inactive Tabs
+        - Don’t open a new tab at launch
+        - Hide Sidebar Footer
+        - Decline App Connect Prompts
+        - Reopen windows on their Spaces
+        - Release Secure Input Outside Password Fields
         - Patches pane in Settings
         - Installing, updating or restoring
         - Not sure
@@ -115,6 +167,6 @@ body:
     id: versions
     attributes:
       label: Dia and macOS versions
-      placeholder: Dia 1.55.1, macOS 26.1
+      placeholder: Dia 1.59.0, macOS 26.x
     validations:
       required: true

@@ -1,0 +1,24 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search [Local Tweak Requests](https://github.com/JaceThings/DiaTweaks/discussions/categories/local-tweak-requests) and [Local Tweaks](https://github.com/JaceThings/DiaTweaks/discussions/categories/local-tweaks) first and upvote an existing post if someone already asked for it. Use a clear title like `Hide the extensions button when nothing is pinned`. Built-in bugs and general feature requests belong in [Issues](https://github.com/JaceThings/DiaTweaks/issues).
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What the tweak should change, in a sentence or two.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: What it fixes or gets out of your way.
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference
+      description: Screenshots, a screen recording, or a mockup of how it should look. Note if it touches the sidebar or top tab bar.

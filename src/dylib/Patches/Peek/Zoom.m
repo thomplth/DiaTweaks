@@ -1,16 +1,18 @@
 #import "Patches/Peek/Peek.h"
 #import <objc/message.h>
 
-#define DPDiaWindowController "_TtC6Window24PlatformWindowController"
+enum { DPPeekZoomActionCount = 4 };
 
-static NSArray<NSString *> *DPPeekZoomActions(void) {
-    static NSArray<NSString *> *actions;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ actions = @[ @"zoomIn:", @"zoomInAlternate:", @"zoomOut:", @"resetZoom:" ]; });
-    return actions;
+static SEL DPPeekZoomAction(size_t index) {
+    SEL actions[DPPeekZoomActionCount] = {@selector(zoomIn:), @selector(zoomInAlternate:), @selector(zoomOut:), @selector(resetZoom:)};
+    return actions[index];
 }
 
-static BOOL DPPeekIsZoom(SEL action) { return action && [DPPeekZoomActions() containsObject:NSStringFromSelector(action)]; }
+static BOOL DPPeekIsZoom(SEL action) {
+    for (size_t i = 0; i < DPPeekZoomActionCount; i++)
+        if (action == DPPeekZoomAction(i)) return YES;
+    return NO;
+}
 
 static BOOL DPPeekZoomFrom(id page, SEL action, float *now, float *next) {
     BOOL reset = action == @selector(resetZoom:);
@@ -44,25 +46,29 @@ BOOL DPPeekZoomShortcut(DPPeekCard *peek, NSEvent *event) {
 }
 
 static void DPWindow_zoom(NSWindowController *self, SEL _cmd, id sender) {
-    DPPeekCard *peek = DPPeekCardIn(self.window);
+    if (DPPeek.on && DPPeekHasCards()) DPPeekSyncTabs(self.window);
+    DPPeekCard *peek = DPPeek.on ? DPPeekCardIn(self.window) : nil;
     if (!peek || !DPPeekZoom(peek, _cmd)) DPCallOriginal(DPWindow_zoom, self, sender);
 }
 
 static BOOL DPWindow_validate(NSWindowController *self, SEL _cmd, NSMenuItem *item) {
-    DPPeekCard *peek = DPPeekIsZoom(item.action) ? DPPeekCardIn(self.window) : nil;
-    float now, next;
-    if (!peek || !DPPeekZoomFrom(peek.page, item.action, &now, &next)) return DPCallOriginal(DPWindow_validate, self, item);
-    return fabsf(next - now) > 0.001;
+    if (DPPeek.on && DPPeekIsZoom(item.action)) {
+        if (DPPeekHasCards()) DPPeekSyncTabs(self.window);
+        DPPeekCard *peek = DPPeekCardIn(self.window);
+        float now, next;
+        if (peek && DPPeekZoomFrom(peek.page, item.action, &now, &next)) return fabsf(next - now) > 0.001;
+    }
+    return DPCallOriginal(DPWindow_validate, self, item);
 }
 
 void DPPeekInstallZoom(void) {
-    for (NSString *action in DPPeekZoomActions()) DPHook(DPDiaWindowController, NSSelectorFromString(action), (IMP)DPWindow_zoom);
+    for (size_t i = 0; i < DPPeekZoomActionCount; i++) DPHook(DPDiaWindowController, DPPeekZoomAction(i), (IMP)DPWindow_zoom);
     DPHook(DPDiaWindowController, @selector(validateMenuItem:), (IMP)DPWindow_validate);
 }
 
 NSString *DPPeekZoomProblem(void) {
     Class controller = objc_getClass(DPDiaWindowController);
-    for (NSString *action in DPPeekZoomActions())
-        if (class_getMethodImplementation(controller, NSSelectorFromString(action)) != (IMP)DPWindow_zoom) return @"zoom doesn't reach Peek";
-    return class_getMethodImplementation(controller, @selector(validateMenuItem:)) == (IMP)DPWindow_validate ? nil : @"zoom menu items don't reach Peek";
+    for (size_t i = 0; i < DPPeekZoomActionCount; i++)
+        if (!DPIsHooked(controller, DPPeekZoomAction(i), (IMP)DPWindow_zoom)) return @"zoom doesn't reach Peek";
+    return DPIsHooked(controller, @selector(validateMenuItem:), (IMP)DPWindow_validate) ? nil : @"zoom menu items don't reach Peek";
 }

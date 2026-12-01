@@ -1,33 +1,48 @@
 #import "BriefLanguage.h"
+#import "TweakPrefs.h"
 
 // The dylib reads this heading back to see which language the installed Dia writes in: keep the two in step.
 static NSString *const DPBriefHeading = @"## Output language: ";
 static NSString *const DPBriefPrompt = @"Contents/Resources/agent-server-resources/dist/prompts/skills/morning-brief/SKILL.md";
 
-// The choice goes into a prompt, so only the picker's English names (Patches/BriefLanguage) get through.
-static NSArray<NSString *> *DPLanguages(void) {
-    return @[ @"English", @"Japanese", @"Chinese (Simplified)", @"Chinese (Traditional)", @"Korean", @"Spanish", @"French", @"German", @"Italian",
-              @"Portuguese", @"Dutch", @"Russian", @"Turkish", @"Indonesian", @"Vietnamese", @"Thai", @"Hindi", @"Arabic" ];
+static NSArray<NSArray<NSString *> *> *DPLanguages(void) {
+    return @[
+        @[ @"English", @"en" ], @[ @"Japanese", @"ja" ], @[ @"Chinese (Simplified)", @"zh-Hans" ], @[ @"Chinese (Traditional)", @"zh-Hant" ],
+        @[ @"Korean", @"ko" ], @[ @"Spanish", @"es" ], @[ @"French", @"fr" ], @[ @"German", @"de" ], @[ @"Italian", @"it" ],
+        @[ @"Portuguese", @"pt" ], @[ @"Dutch", @"nl" ], @[ @"Russian", @"ru" ], @[ @"Turkish", @"tr" ], @[ @"Indonesian", @"id" ],
+        @[ @"Vietnamese", @"vi" ], @[ @"Thai", @"th" ], @[ @"Hindi", @"hi" ], @[ @"Arabic", @"ar" ],
+    ];
 }
 
-// nil when the tweak is off, else the saved choice (empty when there is none).
-static NSString *DPChosenLanguage(void) {
-    // DIATWEAKS_DOMAIN lets a test build read settings of its own, as it does for diatweaks.
-    NS_VALID_UNTIL_END_OF_SCOPE NSString *name = @(getenv("DIATWEAKS_DOMAIN") ?: "com.diapatches");
-    CFStringRef domain = (__bridge CFStringRef)name;
-    CFPreferencesAppSynchronize(domain);
-    if (!CFPreferencesGetAppBooleanValue(CFSTR("briefLanguage"), domain, NULL)) return nil;
-    NSString *language = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("briefLanguageChoice"), domain));
+static NSString *DPSystemLanguage(void) {
+    for (NSString *preferred in NSLocale.preferredLanguages)
+        for (NSArray<NSString *> *language in DPLanguages())
+            if ([preferred isEqual:language[1]] || [preferred hasPrefix:[language[1] stringByAppendingString:@"-"]]) return language[0];
+    return @"English";
+}
+
+static BOOL DPKnownLanguage(NSString *name) {
+    for (NSArray<NSString *> *language in DPLanguages())
+        if ([language[0] isEqual:name]) return YES;
+    return NO;
+}
+
+static NSString *DPChosenLanguage(NSString *home) {
+    if (!DPTweakOn(home, @"briefLanguage")) return nil;
+    id language = DPPref(@"briefLanguageChoice");
+    if (!language) return DPSystemLanguage();
     return [language isKindOfClass:NSString.class] ? language : @"";
 }
 
-NSString *DPPrepareBriefLanguage(NSString *app) {
-    NSString *language = DPChosenLanguage();
+NSString *DPPrepareBriefLanguage(NSString *app, NSString *home) {
+    NSString *language = DPChosenLanguage(home);
     if (!language) return nil;
-    if (![DPLanguages() containsObject:language]) return @"kept the Morning Brief's language: the saved choice isn't one of its languages";
+    if (!DPKnownLanguage(language)) return @"kept the Morning Brief's language: the saved choice isn't one of its languages";
     NSString *path = [app stringByAppendingPathComponent:DPBriefPrompt];
     NSString *prompt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
     if (!prompt) return @"kept the Morning Brief's language: this Dia has no brief prompt";
+    NSRange existing = [prompt rangeOfString:[@"\n\n" stringByAppendingString:DPBriefHeading] options:NSBackwardsSearch];
+    if (existing.location != NSNotFound) prompt = [prompt substringToIndex:existing.location];
     NSString *rule = [NSString stringWithFormat:
         @"\n\n%@%@\n"
         @"Write every piece of text the user reads in %@: titles, bodies, labels, notes, blurbs, greetings, and each cta_label and cta_prompt. "

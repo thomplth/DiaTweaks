@@ -160,7 +160,7 @@ DP_PATCH(DPColorNewTabGroups) {
     .title = @"Color New Tab Groups",
     .detail = @"Give every new tab group a random color that no other group in the profile is using.",
     .symbol = @"paintpalette.fill paintpalette",
-    .tint = @"systemPinkColor",
+    .tint = @"systemTealColor",
     .section = @"Sidebar & Tab Bar",
     .page = @"https://github.com/thomplth/DiaTweaks/blob/main/docs/tweaks/Color-new-tab-groups.md",
     .classes = DPClasses(DPDiaTabGroupCell, DPDiaTabGroupProperties),

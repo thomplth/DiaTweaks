@@ -195,11 +195,11 @@ static void DPInstallRestoreSpaces(void) {
 
 DP_PATCH(DPRestoreSpaces) {
     .key = @"restoreSpaces",
-    .order = 92,
+    .order = 99,
     .title = @"Reopen windows on their Spaces",
     .detail = @"When Dia restarts, after an update for example, each window goes back to the desktop Space it was on instead of all opening on the current one.",
     .symbol = @"rectangle.3.group",
-    .tint = @"systemTealColor",
+    .tint = @"systemBrownColor",
     .section = @"Window",
     .page = @"https://github.com/thomplth/DiaTweaks/blob/main/docs/tweaks/Reopen-windows-on-their-Spaces.md",
     .classes = DPClasses(DPDiaBrowser),

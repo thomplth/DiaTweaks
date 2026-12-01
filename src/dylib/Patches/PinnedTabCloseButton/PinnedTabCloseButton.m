@@ -3,7 +3,7 @@
 static NSHashTable *DPCleared;
 
 static void DPAllowClose(NSView *tab) {
-    id controller = DPViewModelDelegate(tab);
+    __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(tab);
     BOOL *suppress = DPIvar(controller, "suppressesCloseButton");
     if (!suppress || !*suppress) return;
     *suppress = NO;
@@ -11,8 +11,10 @@ static void DPAllowClose(NSView *tab) {
 }
 
 static void DPTracker_mouseEntered(id self, SEL _cmd, NSEvent *event) {
-    __autoreleasing id *view = DPPinnedTabCloseButton.on ? (__autoreleasing id *)DPIvar(self, "view") : NULL;
-    if (view) DPAllowClose(DPEnclosingTab(objc_loadWeak(view)));
+    if (DPPinnedTabCloseButton.on) {
+        __autoreleasing id *view = (__autoreleasing id *)DPIvar(self, "view");
+        if (view) DPAllowClose(DPEnclosingTab(objc_loadWeak(view)));
+    }
     DPCallOriginal(DPTracker_mouseEntered, self, event);
 }
 
@@ -21,16 +23,35 @@ static void DPTab_layout(NSView *self, SEL _cmd) {
     if (DPPinnedTabCloseButton.on) DPAllowClose(self);
 }
 
+static void DPCollectViewsIn(NSView *view, Class cls, NSMutableArray<NSView *> *out, NSHashTable *seen) {
+    if ([view isKindOfClass:cls] && ![seen containsObject:view]) {
+        [seen addObject:view];
+        [out addObject:view];
+    }
+    for (NSView *sub in view.subviews) DPCollectViewsIn(sub, cls, out, seen);
+}
+
+static NSArray<NSView *> *DPAllWindowViews(const char *className) {
+    NSMutableArray<NSView *> *out = [DPFindViews(className) mutableCopy];
+    Class cls = objc_getClass(className);
+    if (!cls) return out;
+    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    for (NSView *v in out) [seen addObject:v];
+    for (NSWindow *window in NSApp.windows) DPCollectViewsIn(window.contentView, cls, out, seen);
+    return out;
+}
+
 static void DPApplyPinnedTabCloseButton(DPPatch *patch) {
     DPRelayoutTabContents();
     if (patch->on) {
-        for (NSView *tab in DPFindViews(DPDiaTabView)) DPAllowClose(tab);
+        for (NSView *tab in DPAllWindowViews(DPDiaTabView)) DPAllowClose(tab);
         return;
     }
-    // A tab unpinned since has Dia's own setting; leave it showing the button.
+    if (!DPCleared.count) return;
     NSMutableSet *unpinned = [NSMutableSet set];
-    for (NSView *content in DPFindViews(DPDiaTabContentView)) {
-        BOOL *pinned = DPIvar(DPAttributes(content), "isInFavoritesOrPinnedContainer");
+    for (NSView *content in DPAllWindowViews(DPDiaTabContentView)) {
+        __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(content);
+        BOOL *pinned = DPPinnedIvar(attributes);
         id controller = pinned && !*pinned ? DPViewModelDelegate(DPEnclosingTab(content)) : nil;
         if (controller) [unpinned addObject:controller];
     }
@@ -43,11 +64,15 @@ static void DPApplyPinnedTabCloseButton(DPPatch *patch) {
 
 static NSString *DPVerifyPinnedTabCloseButton(DPPatch *patch) {
     for (NSView *tab in DPFindViews(DPDiaTabView)) {
-        id controller = DPViewModelDelegate(tab);
+        __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(tab);
         if (!controller || tab.needsLayout) continue;
         BOOL *suppress = DPIvar(controller, "suppressesCloseButton");
-        if (!suppress) return @"tab has no close button setting";
-        if (patch->on && *suppress) return @"pinned tab hides its close button";
+        if (suppress) {
+            if (patch->on && *suppress) return @"pinned tab hides its close button";
+        } else if (!DPIvar(controller, "requestedCloseButtonStyle")) {
+            // Dia 1.59 removed suppressesCloseButton and shows close buttons on all pinned tabs.
+            return @"tab has no close button setting";
+        }
     }
     return nil;
 }
@@ -60,12 +85,13 @@ static void DPInstallPinnedTabCloseButton(void) {
 
 DP_PATCH(DPPinnedTabCloseButton) {
     .key = @"pinnedTabCloseButton",
-    .order = 86,
-    .section = @"Tabs",
+    .order = 83,
+    .section = @"Sidebar & Tab Bar",
+    .group = @"pinnedTabs",
     .title = @"Close Button on Pinned Tabs",
     .detail = @"Show the close button when you point at a pinned tab outside a folder, as Dia does for tabs in a pinned folder.",
     .symbol = @"xmark.circle.fill",
-    .tint = @"systemPinkColor",
+    .tint = @"systemTealColor",
     .classes = DPClasses(DPDiaTabView, DPDiaHoverTracker),
     .install = DPInstallPinnedTabCloseButton,
     .apply = DPApplyPinnedTabCloseButton,

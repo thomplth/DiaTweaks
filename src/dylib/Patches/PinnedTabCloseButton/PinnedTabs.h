@@ -7,7 +7,15 @@ NSView *DPEnclosingTab(NSView *view);
 void DPRelayoutTabContents(void);
 
 id DPAttributes(NSView *content);
-BOOL DPIsOpenPinned(NSView *content);  // A TabContentView, not a TabView.
-// NO, without calling `click`, if the tab has no close button style.
+BOOL DPIsOpenPinned(NSView *content);
 BOOL DPClickKeepingTab(NSView *content, void (^click)(void));
 BOOL DPCloseKeepingTab(NSView *content);
+
+// Dia 1.60 renamed isInFavoritesOrPinnedContainer to isPinned and replaced activeURL with active.
+static inline BOOL *DPPinnedIvar(id attributes) {
+    return (BOOL *)(DPIvar(attributes, "isPinned") ?: DPIvar(attributes, "isInFavoritesOrPinnedContainer"));
+}
+
+static inline BOOL DPAttributesKnowOpenState(id attributes) {
+    return DPPinnedIvar(attributes) && (DPIvar(attributes, "active") || DPIvar(attributes, "activeURL"));
+}

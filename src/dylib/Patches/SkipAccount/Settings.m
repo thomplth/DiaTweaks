@@ -4,7 +4,8 @@ static NSHashTable<NSView *> *DPAccountSections;
 
 static BOOL DPIsAccountHeader(NSView *header) {
     NSTextField *title = (NSTextField *)DPFindView(header, ^BOOL(NSView *view) { return [view isKindOfClass:NSTextField.class]; });
-    return title.stringValue && [@[ @"Account", @"Morning Brief", @"Sync" ] containsObject:title.stringValue];
+    NSString *name = title.stringValue;
+    return [name isEqualToString:@"Account"] || [name isEqualToString:@"Morning Brief"] || [name isEqualToString:@"Sync"];
 }
 
 static void DPSection_setHidden(NSView *self, SEL _cmd, BOOL hidden) {
@@ -13,10 +14,9 @@ static void DPSection_setHidden(NSView *self, SEL _cmd, BOOL hidden) {
 
 static void DPHeader_layout(NSView *self, SEL _cmd) {
     DPCallOriginal(DPHeader_layout, self);
-    // Hide the arranged section, including its heading, controls, and any account error message.
     if (!DPIsAccountHeader(self) || ![self.superview isKindOfClass:NSStackView.class]) return;
     [DPAccountSections addObject:self.superview];
-    self.superview.hidden = YES;
+    if (!self.superview.hidden) self.superview.hidden = YES;
 }
 
 void DPSkipAccountSettings(void) {

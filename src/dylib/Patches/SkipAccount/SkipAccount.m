@@ -20,12 +20,11 @@ static void DPWaitForBrowser(void) {
         BOOL restored = [DPSwiftValue(controller, @"hasFinishedRestoringWindows") boolValue];
         if (!restored && ++polls < 120) return;
         [timer invalidate];
-        if (!restored) return;
+        if (!restored) return (void)NSLog(@"DiaPatches: Skip Account timed out waiting for Dia to restore windows");
         for (NSWindow *window in NSApp.windows) if (DPIsKind(window, DPDiaWindow)) return;
-        // The File item carries the default profile even before any windows have been opened.
         NSMenu *file = [NSApp.mainMenu itemWithTitle:@"File"].submenu;
         for (NSMenuItem *item in file.itemArray) {
-            if (![item.title hasPrefix:@"New Window"]) continue;
+            if (![item.title hasPrefix:@"New Window"] || !item.action) continue;
             [NSApp sendAction:item.action to:item.target from:item];
             break;
         }
@@ -58,7 +57,7 @@ static void DPInstallSkipAccount(void) {
 }
 
 static void DPApplySkipAccount(DPPatch *patch) {
-    if (patch->on == gSkipping || patch->on != DPSavedOn(patch) || DPSkipAccountProblem(patch)) return;
+    if (DPTesting || patch->on == gSkipping || patch->on != DPSavedOn(patch) || DPSkipAccountProblem(patch)) return;
     NSAlert *alert = [NSAlert new];
     alert.messageText = patch->on ? @"Relaunch Dia to skip account sign-in" : @"Relaunch Dia to use account sign-in";
     [alert addButtonWithTitle:@"Relaunch"];
@@ -67,7 +66,7 @@ static void DPApplySkipAccount(DPPatch *patch) {
 }
 
 static NSString *DPVerifySkipAccount(DPPatch *patch) {
-    if (!gSkipping || !patch->on) return nil;  // Startup changes need separate launches, not the self-test's unsaved toggles.
+    if (!gSkipping || !patch->on) return nil;
     for (NSMenuItem *item in NSApp.mainMenu.itemArray.firstObject.submenu.itemArray)
         if ([item.title hasPrefix:@"Sign In"] && !item.hidden) return @"sign-in menu item is visible";
     NSString *settings = DPSkipVerifyAccountSettings();
@@ -77,13 +76,15 @@ static NSString *DPVerifySkipAccount(DPPatch *patch) {
 
 DP_PATCH(DPSkipAccount) {
     .key = @"skipAccount",
-    .order = 120,
+    .experimental = YES,
+    .order = 99,
     .title = @"Skip Account",
-    .detail = @"Use Dia without signing in. Relaunch to apply. Hides Sign In and the Account, Morning Brief and Sync settings. Only works on a Dia that has never signed in. Chat needs an account, so pair it with Turn Off AI. Experimental.",
+    .detail = @"Use Dia without signing in. Relaunch to apply. Hides Sign In and the Account, Morning Brief and Sync settings. Only works on a Dia that has never signed in. Chat needs an account, so pair it with Turn Off AI.",
     .symbol = @"person.crop.circle.badge.minus person.crop.circle",
-    .tint = @"systemBrownColor",
-    .section = @"Window",
+    .tint = @"systemYellowColor",
+    .section = @"App",
     .classes = DPClasses(DPDiaAppDelegate, DPDiaSettingsHeader),
+    .relaunch = YES,
     .install = DPInstallSkipAccount,
     .apply = DPApplySkipAccount,
     .verify = DPVerifySkipAccount,

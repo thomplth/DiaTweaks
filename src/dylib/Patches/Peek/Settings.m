@@ -4,30 +4,32 @@
 static NSString *const DPPeekDarknessKey = @"peekDarkness", *const DPPeekSpeedKey = @"peekSpeed", *const DPPeekGenieKey = @"peekGenie",
                 *const DPPeekToolbarKey = @"peekToolbar";
 
-static NSUserDefaults *DPSettings(void) {
-    static NSUserDefaults *settings;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ settings = [[NSUserDefaults alloc] initWithSuiteName:@"com.diapatches"]; });
-    return settings;
+double DPPeekSetting(NSString *key, double fallback) {
+    id value = [DPSettingsDefaults() objectForKey:key];
+    return value ? [value doubleValue] : fallback;
 }
 
-static double DPPeekTuned(NSString *key) {
-    id value = [DPSettings() objectForKey:key];
-    if (value) return [value doubleValue];
-    return [@{ DPPeekDarknessKey : @0.45, DPPeekSpeedKey : @0.9, DPPeekGenieKey : @YES, DPPeekToolbarKey : @YES }[key] doubleValue];
-}
-
-double DPPeekDarkness(void) { return DPPeekTuned(DPPeekDarknessKey); }
-double DPPeekResponse(void) { return 0.24 / MAX(0.1, DPPeekTuned(DPPeekSpeedKey)); }
-BOOL DPPeekGenie(void) { return DPPeekTuned(DPPeekGenieKey) != 0; }
-BOOL DPPeekShowsToolbar(void) { return DPPeekTuned(DPPeekToolbarKey) != 0; }
+// The fallbacks repeat the defaults declared on DPPeek, because Settings can read these before the table is.
+double DPPeekDarkness(void) { return DPPeekSetting(DPPeekDarknessKey, 0.45); }
+double DPPeekResponse(void) { return 0.24 / MAX(0.1, DPPeekSetting(DPPeekSpeedKey, 0.9)); }
+BOOL DPPeekGenie(void) { return DPPeekSetting(DPPeekGenieKey, 1) != 0; }
+BOOL DPPeekShowsToolbar(void) { return DPPeekSetting(DPPeekToolbarKey, 1) != 0; }
 
 @interface DPPeekTuneRow : NSStackView <NSTextFieldDelegate>
 @property (copy) NSString *key;
 @property double scale;
 @property NSSlider *slider;
 @property NSTextField *field;
+@property void (*changed)(void);
 @end
+
+static double DPPeekArrowStep(SEL command) {
+    if (command == @selector(moveUp:)) return 1;
+    if (command == @selector(moveDown:)) return -1;
+    if (command == @selector(moveUpAndModifySelection:)) return 10;
+    if (command == @selector(moveDownAndModifySelection:)) return -10;
+    return 0;
+}
 
 @implementation DPPeekTuneRow
 - (void)tune:(NSControl *)control {
@@ -35,15 +37,14 @@ BOOL DPPeekShowsToolbar(void) { return DPPeekTuned(DPPeekToolbarKey) != 0; }
                                                           : round(MIN(MAX(control.doubleValue, self.slider.minValue), self.slider.maxValue));
     self.slider.doubleValue = shown;
     self.field.doubleValue = shown;
-    [DPSettings() setDouble:shown / self.scale forKey:self.key];
-    for (NSWindow *window in NSApp.windows)
-        DPPeekCardIn(window).dim.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:DPPeekDarkness()].CGColor;
+    [DPSettingsDefaults() setDouble:shown / self.scale forKey:self.key];
+    if (self.changed) self.changed();
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
-    NSNumber *step = @{ @"moveUp:" : @1, @"moveDown:" : @-1, @"moveUpAndModifySelection:" : @10, @"moveDownAndModifySelection:" : @-10 }[NSStringFromSelector(command)];
+    double step = DPPeekArrowStep(command);
     if (!step) return NO;
-    self.field.doubleValue = textView.string.doubleValue + step.doubleValue;
+    self.field.doubleValue = textView.string.doubleValue + step;
     [self tune:self.field];
     [textView selectAll:nil];
     return YES;
@@ -59,8 +60,8 @@ static DPPeekTuneRow *DPPeekRow(NSString *title, NSString *key, double scale, NS
     return row;
 }
 
-static NSView *DPPeekSlider(NSString *title, NSString *key, double min, double max, double scale, NSString *unit) {
-    double shown = round(DPPeekTuned(key) * scale);
+NSView *DPPeekSliderRow(NSString *title, NSString *key, double fallback, double min, double max, double scale, NSString *unit, void (*changed)(void)) {
+    double shown = round(DPPeekSetting(key, fallback) * scale);
     NSSlider *slider = [NSSlider sliderWithValue:shown minValue:min maxValue:max target:nil action:@selector(tune:)];
     [slider setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSNumberFormatter *whole = [NSNumberFormatter new];
@@ -78,14 +79,15 @@ static NSView *DPPeekSlider(NSString *title, NSString *key, double min, double m
     [controls.widthAnchor constraintEqualToAnchor:row.widthAnchor].active = YES;
     row.slider = slider;
     row.field = field;
+    row.changed = changed;
     slider.target = field.target = field.delegate = row;
     return row;
 }
 
-static NSView *DPPeekSwitch(NSString *title, NSString *detail, NSString *key) {
+NSView *DPPeekSwitchRow(NSString *title, NSString *detail, NSString *key, double fallback, void (*changed)(void)) {
     NSSwitch *toggle = [NSSwitch new];
     toggle.controlSize = NSControlSizeSmall;
-    toggle.state = DPPeekTuned(key) ? NSControlStateValueOn : NSControlStateValueOff;
+    toggle.state = DPPeekSetting(key, fallback) ? NSControlStateValueOn : NSControlStateValueOff;
     toggle.action = @selector(tune:);
     NSStackView *lines = DPColumn(@[DPLabel(title, 13, NSFontWeightRegular, NSColor.labelColor),
                                     DPLabel(detail, 11, NSFontWeightRegular, NSColor.secondaryLabelColor)], 2);
@@ -94,21 +96,27 @@ static NSView *DPPeekSwitch(NSString *title, NSString *detail, NSString *key) {
     DPPeekTuneRow *row = [DPPeekTuneRow stackViewWithViews:@[ lines, toggle ]];
     row.key = key;
     row.scale = 1;
+    row.changed = changed;
     row.distribution = NSStackViewDistributionFill;
     row.spacing = 12;
     toggle.target = row;
     return row;
 }
 
+static void DPPeekRetint(void) {
+    CGColorRef dim = [NSColor colorWithWhite:0 alpha:DPPeekDarkness()].CGColor;
+    for (DPPeekCard *peek in DPPeekAllCards(nil)) peek.dim.layer.backgroundColor = dim;
+}
+
 NSArray<NSView *> *DPPeekSettingsRows(void) {
-    NSView *toolbar = DPPeekSwitch(@"Show Address Toolbar",
+    NSView *toolbar = DPPeekSwitchRow(@"Show Address Toolbar",
         @"Show back, forward, reload and the address across the top of the card, like Little Dia. It hides and shows with Hide Toolbar.",
-        DPPeekToolbarKey);
+        DPPeekToolbarKey, 1, DPPeekRetint);
     toolbar.identifier = DPLeadingOption;
     return @[
         toolbar,
-        DPPeekSwitch(@"Genie Effect", @"Grow the card out of the link you clicked, and shrink it back into it as it closes.", DPPeekGenieKey),
-        DPPeekSlider(@"Darken the page behind", DPPeekDarknessKey, 0, 100, 100, @"%"),
-        DPPeekSlider(@"Speed", DPPeekSpeedKey, 25, 300, 100, @"%"),
+        DPPeekSwitchRow(@"Genie Effect", @"Grow the card out of the link you clicked, and shrink it back into it as it closes.", DPPeekGenieKey, 1, DPPeekRetint),
+        DPPeekSliderRow(@"Darken the page behind", DPPeekDarknessKey, 0.45, 0, 100, 100, @"%", DPPeekRetint),
+        DPPeekSliderRow(@"Speed", DPPeekSpeedKey, 0.9, 25, 300, 100, @"%", DPPeekRetint),
     ];
 }

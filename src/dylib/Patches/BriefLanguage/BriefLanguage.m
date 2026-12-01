@@ -1,24 +1,23 @@
 #import "StdPatch/StdPatch.h"
 #import "Updates/Updates.h"
 
-DPPatch DPBriefLanguage;
+extern DPPatch DPBriefLanguage;
 
-// diapatch writes this heading into Dia's brief prompt as it builds: keep the two in step.
+// Must match diapatch's BriefLanguage.m.
 static NSString *const DPBriefHeading = @"## Output language: ";
 static BOOL DPBuilding, DPStale, DPBuilt;
 
-static NSString *DPBriefPrompt(void) {
-    NSString *path = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"agent-server-resources/dist/prompts/skills/morning-brief/SKILL.md"];
-    return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+static NSString *DPBriefPromptPath(void) {
+    return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"agent-server-resources/dist/prompts/skills/morning-brief/SKILL.md"];
 }
 
-// The language this Dia was built to write in, or nil for Dia's own.
 static NSString *DPInstalledLanguage(void) {
-    NSString *prompt = DPBriefPrompt();
+    NSString *prompt = [NSString stringWithContentsOfFile:DPBriefPromptPath() encoding:NSUTF8StringEncoding error:NULL];
     NSRange heading = [prompt rangeOfString:DPBriefHeading options:NSBackwardsSearch];
     if (!heading.length) return nil;
     NSString *rest = [prompt substringFromIndex:NSMaxRange(heading)];
-    return [rest substringToIndex:[rest rangeOfString:@"\n"].location == NSNotFound ? rest.length : [rest rangeOfString:@"\n"].location];
+    NSUInteger end = [rest rangeOfString:@"\n"].location;
+    return end == NSNotFound ? rest : [rest substringToIndex:end];
 }
 
 static NSString *DPWantedLanguage(void) { return DPBriefLanguage.on ? DPChoice(&DPBriefLanguage) : nil; }
@@ -39,11 +38,10 @@ static void DPAlert(NSString *message, NSString *detail) {
     [alert runModal];
 }
 
-// The prompt is sealed by Dia's signature, so a new language means a new build, like a new icon catalog.
 static void DPRebuild(void) {
     if (DPBuilding) return (void)(DPStale = YES);
     DPBuilding = YES;
-    CFPreferencesAppSynchronize(CFSTR("com.diapatches"));
+    CFPreferencesAppSynchronize((__bridge CFStringRef)DPSettingsDomain());
     DPRunCLI(@[ @"build" ], ^(NSString *output) {
         DPBuilding = NO;
         DPBuilt = YES;
@@ -61,18 +59,18 @@ static void DPRebuild(void) {
     });
 }
 
+static BOOL DPHasBriefPrompt(void) { return [NSFileManager.defaultManager fileExistsAtPath:DPBriefPromptPath()]; }
+
 static void DPApplyBriefLanguage(DPPatch *patch) {
-    if (DPTesting || !DPBriefPrompt()) return;
-    // diapatch reads only saved settings, so save the language picked from macOS before it builds.
-    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:@"com.diapatches"];
-    if (patch->on && ![defaults stringForKey:patch->choice]) [defaults setObject:DPChoice(patch) forKey:patch->choice];
-    // Once a build is staged it has to follow every change, back to this Dia's own language too.
+    // Pause turns patches off without saving: keep the language Dia was built with.
+    if (DPTesting || patch->on != DPSavedOn(patch) || !DPHasBriefPrompt()) return;
+    // diapatch reads only saved settings, so persist the macOS-derived default before building.
+    if (patch->on && ![DPSettingsDefaults() stringForKey:patch->choice]) [DPSettingsDefaults() setObject:DPChoice(patch) forKey:patch->choice];
     if (DPBuilt || DPBuilding || !DPSame(DPWantedLanguage(), DPInstalledLanguage())) DPRebuild();
 }
 
-static NSString *DPVerifyBriefLanguage(DPPatch *patch) { return DPBriefPrompt() ? nil : @"Dia’s Morning Brief prompt isn’t in its bundle"; }
+static NSString *DPVerifyBriefLanguage(DPPatch *patch) { return DPHasBriefPrompt() ? nil : @"Dia’s Morning Brief prompt isn’t in its bundle"; }
 
-// Its own name, the name the prompt uses, and the macOS language that picks it before you choose.
 static NSArray<NSArray<NSString *> *> *DPLanguages(void) {
     return @[
         @[ @"English", @"English", @"en" ], @[ @"日本語", @"Japanese", @"ja" ], @[ @"简体中文", @"Chinese (Simplified)", @"zh-Hans" ],
@@ -100,10 +98,11 @@ static NSMenu *DPBriefLanguageChoices(void) {
 
 DP_PATCH(DPBriefLanguage) {
     .key = @"briefLanguage",
+    .experimental = YES,
     .order = 117,
     .title = @"Morning Brief Language",
     .detail = @"Choose the language Dia writes your Morning Brief in, whatever language your messages and documents are in. "
-              @"Dia is rebuilt with that language added to its Morning Brief prompt, then relaunches. The next brief uses it. Experimental.",
+              @"Dia is rebuilt with that language added to its Morning Brief prompt, then relaunches. The next brief uses it.",
     .symbol = @"character.bubble.fill character.bubble",
     .tint = @"systemPurpleColor",
     .section = @"AI",

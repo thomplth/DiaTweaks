@@ -1,11 +1,17 @@
 (() => {
   const credentials = navigator.credentials;
-  // A passkey manager's extension that got here first, like 1Password's, keeps the request. One that comes later wraps
-  // this one and falls back to it, so Apple Passwords stays a choice either way.
-  const native = (f) => typeof f === 'function' && /\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(f));
-  if (!native(credentials?.create) || !native(credentials?.get)) return;
-  const create = credentials.create.bind(credentials);
-  const get = credentials.get.bind(credentials);
+  const proto = typeof CredentialsContainer === 'function' ? CredentialsContainer.prototype : null;
+  if (!credentials || !proto || typeof PublicKeyCredential !== 'function') return;
+  // A manager with its own passkeys, such as Proton Pass, that got here first keeps its prompt; one that comes later wraps this.
+  const native = (fn) => typeof fn === 'function' && /\{\s*\[native code\]\s*\}/.test(Function.prototype.toString.call(fn));
+  const untouched = (name) => {
+    const descriptor = Object.getOwnPropertyDescriptor(proto, name);
+    return !Object.prototype.hasOwnProperty.call(credentials, name) && credentials[name] === proto[name] && native(proto[name]) && !!descriptor?.writable;
+  };
+  if (!untouched('get') || !untouched('create')) return;
+  const create = proto.create.bind(credentials);
+  const get = proto.get.bind(credentials);
+  const isConditional = PublicKeyCredential.isConditionalMediationAvailable?.bind(PublicKeyCredential);
   let nextId = 0;
   let pending = false;
 
@@ -83,8 +89,12 @@
     });
 
   // Autofill would start the other Dia on every page load.
-  credentials.create = (options) => (options?.publicKey ? ask('create', options.publicKey, options.signal) : create(options));
-  credentials.get = (options) => (options?.publicKey && options.mediation !== 'conditional' ? ask('get', options.publicKey, options.signal) : get(options));
-  PublicKeyCredential.isConditionalMediationAvailable = () => Promise.resolve(false);
+  const ourCreate = (options) => (options?.publicKey ? ask('create', options.publicKey, options.signal) : create(options));
+  const ourGet = (options) => (options?.publicKey && options.mediation !== 'conditional' ? ask('get', options.publicKey, options.signal) : get(options));
+  // On the prototype, where Chromium keeps them, so a manager that patches either surface later still runs.
+  proto.create = ourCreate;
+  proto.get = ourGet;
+  // A manager that wraps get after this one keeps its own autofill.
+  PublicKeyCredential.isConditionalMediationAvailable = () => (credentials.get !== ourGet && isConditional ? isConditional() : Promise.resolve(false));
   PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(true);
 })();

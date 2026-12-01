@@ -107,7 +107,7 @@ DP_PATCH(DPReleaseSecureInput) {
     .defaultOn = YES,
     .order = 103,
     .title = @"Release Secure Input Outside Password Fields",
-    .detail = @"Stop Dia blocking other apps' keyboard shortcuts after you leave a password field or switch to another app. The protection stays on while you type a password.",
+    .detail = @"Stop Dia blocking other apps’ keyboard shortcuts after you leave a password field or switch to another app. The protection stays on while you type a password.",
     .symbol = @"lock.open.fill",
     .tint = @"systemGreenColor",
     .section = @"Passwords",

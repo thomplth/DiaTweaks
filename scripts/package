@@ -3,10 +3,18 @@
 set -eu
 cd "$(dirname "$0")/.."
 tag=${1:?usage: scripts/package <tag>}
-make -s
-cargo build --release --locked --quiet --manifest-path cli/Cargo.toml
+# The two builds share no inputs, so they run side by side; both exit statuses still decide the result.
+make -s -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" &
+tweaks=$!
+cargo build --release --locked --quiet --manifest-path cli/Cargo.toml &
+rustbuild=$!
+failed=
+wait "$tweaks" || failed=1
+wait "$rustbuild" || failed=1
+[ -z "$failed" ] || exit 1
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
+trap 'exit 130' INT TERM
 cp build/diapatch build/DiaPatches.dylib build/patches.json "${CARGO_TARGET_DIR:-cli/target}/release/diatweaks" "$stage/"
 printf '%s\n' "$tag" > "$stage/VERSION"
 cp -R assets/app-icons "$stage/"
