@@ -192,7 +192,7 @@ int main(void) {
 
         [DPSettingsDefaults() setBool:YES forKey:@"showExperimentalTweaks"];
         DPLoadPatches();
-        expect(DPPatchCount == 120, @"the dylib lists 120 tweaks");
+        expect(DPPatchCount == 121, @"the dylib lists 121 tweaks");
         // Dia's classes aren't here, so every tweak would look unavailable; this test is about the layout.
         for (NSUInteger i = 0; i < DPPatchCount; i++) DPPatches[i]->unavailable = NO;
 
@@ -226,7 +226,7 @@ int main(void) {
         expectEqual(@(groups.count), @15, @"Overview has 13 sections, Paused and Experimental");
         NSUInteger rows = 0;
         for (NSUInteger i = 1; i < groups.count; i++) rows += DPRowsIn(groups[i]).count;
-        expectEqual(@(rows), @78, @"Overview has 77 tweak and folder rows and the experimental row");
+        expectEqual(@(rows), @79, @"Overview has 78 tweak and folder rows and the experimental row");
         for (NSString *folder in @[ @"Pinned Tabs", @"Hide AI Prompts & Buttons", @"Password Managers" ])
             expect(DPRowTitled(overview, folder) != nil, [NSString stringWithFormat:@"Overview has a %@ folder row", folder]);
         expect(DPRowTitled(overview, @"Allow 1Password") == nil, @"Allow 1Password has no row of its own");

@@ -50,6 +50,7 @@ body:
         - Hide Group Background
         - Hide Vertical Tab Glow
         - Hide Recent Tabs Button
+        - Back and Forward in the Sidebar
         - Collapse Pinned Tabs
         - Hide Pinned Tab Card
         - Hide Pinned Tab Border
