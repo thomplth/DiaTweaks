@@ -8,7 +8,7 @@ static BOOL DPMinusShown;
 
 static id DPMinusController(NSView *content) {
     NSView *tab = DPEnclosingTab(content);
-    if (!tab || !DPIsOpenPinned(content) || [DPSwiftValue(tab, @"contentViews") count] != 1) return nil;
+    if (!tab || !DPIsOpenPinned(content) || !DPStateSelected(DPTabState(tab)) || [DPSwiftValue(tab, @"contentViews") count] != 1) return nil;
     id controller = DPViewModelDelegate(tab);
     uint8_t *style = DPIvar(controller, "requestedCloseButtonStyle");
     return style && *style != DPDismiss ? controller : nil;
@@ -26,7 +26,7 @@ static BOOL DPNeedsCloseIcon(NSView *content, NSImage *dia) {
     if (!style || *style != 1) return NO;
     __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(content);
     BOOL *pinned = DPPinnedIvar(attributes);
-    return pinned && *pinned && (!DPPinnedTabMinusButton.on || !DPIsOpenPinned(content));
+    return pinned && *pinned && !(DPPinnedTabMinusButton.on && DPMinusController(content));
 }
 
 static NSButton *DPCloseButton(NSView *content) {
@@ -94,7 +94,7 @@ DP_PATCH(DPPinnedTabMinusButton) {
     .key = @"pinnedTabMinusButton",
     .order = 86,
     .title = @"Minus Button on Open Pinned Tabs",
-    .detail = @"Show a minus button instead on pinned tabs with a page open, in or out of a folder, as in Arc. It closes the page and keeps the tab pinned.",
+    .detail = @"Show a minus button instead on the pinned tab you’re on when it has a page open, in or out of a folder, as in Arc. It closes the page and keeps the tab pinned. Other pinned tabs keep the close button.",
     .symbol = @"minus.circle.fill",
     .tint = @"systemTealColor",
     .requires = @"pinnedTabCloseButton",

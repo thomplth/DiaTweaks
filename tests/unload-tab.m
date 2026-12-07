@@ -901,11 +901,24 @@ static void TestDia160Attributes(_TtC3ADK18WebContentChromium *chromium) {
     DPPinnedTabCloseButton.on = YES;
     DPPinnedTabMinusButton.on = YES;
     err = DPVerifyPinnedTabMinusButton(&DPPinnedTabMinusButton);
-    Check([err isEqualToString:@"open pinned tab has no minus button"], [NSString stringWithFormat:@"1.60 open pinned pane wants the minus button (got: %@)", err]);
-    openPane->$__lazy_storage_$_closeButton.image = DPMinus;
-    homePane->$__lazy_storage_$_closeButton.image = DPMinus;
+    Check(err == nil, [NSString stringWithFormat:@"1.60 open pinned panes you aren't on keep Dia's button (got: %@)", err]);
+    Check(DPMinusController(openPane) == nil && DPMinusController(homePane) == nil, @"1.60 open pinned panes you aren't on get no minus button");
+    DPTestTabState *openState = DPTabState(openTab);
+    openState.selectionStyle = @"primary";
+    Check(DPMinusController(openPane) != nil && DPMinusController(closedPane) == nil, @"1.60 only the open pinned pane you're on gets the minus button");
     err = DPVerifyPinnedTabMinusButton(&DPPinnedTabMinusButton);
-    Check(err == nil, [NSString stringWithFormat:@"1.60 minus button verifies on open pinned panes only (got: %@)", err]);
+    Check([err isEqualToString:@"open pinned tab has no minus button"], [NSString stringWithFormat:@"1.60 the open pinned pane you're on wants the minus button (got: %@)", err]);
+    openPane->$__lazy_storage_$_closeButton.image = DPMinus;
+    err = DPVerifyPinnedTabMinusButton(&DPPinnedTabMinusButton);
+    Check(err == nil, [NSString stringWithFormat:@"1.60 minus button verifies on the open pinned pane you're on (got: %@)", err]);
+
+    NSImage *remove = [NSImage imageWithSystemSymbolName:@"minus" accessibilityDescription:@"remove"];
+    for (_TtC5TabUI7TabView *tab in @[ homeTab, openTab, closedTab ]) ((DPTestTabController *)tab.retainedController)->requestedCloseButtonStyle = 1;
+    Check(DPNeedsCloseIcon(homePane, remove), @"1.60 an open pinned tab you aren't on shows a close button");
+    Check(DPNeedsCloseIcon(closedPane, remove), @"1.60 a closed pinned tab shows a close button");
+    Check(!DPNeedsCloseIcon(openPane, remove), @"1.60 the open pinned tab you're on keeps the minus button, not a close button");
+    for (_TtC5TabUI7TabView *tab in @[ homeTab, openTab, closedTab ]) ((DPTestTabController *)tab.retainedController)->requestedCloseButtonStyle = 0;
+    homePane->$__lazy_storage_$_closeButton.image = DPMinus;
     closedPane->$__lazy_storage_$_closeButton.image = DPMinus;
     err = DPVerifyPinnedTabMinusButton(&DPPinnedTabMinusButton);
     Check(err == nil, @"1.60 a closed pinned pane may keep a minus button until it lays out");
@@ -921,6 +934,7 @@ static void TestDia160Attributes(_TtC3ADK18WebContentChromium *chromium) {
               [NSString stringWithFormat:@"%@ fails minus button verify (got: %@)", NSStringFromClass([replacement class]), err]);
     }
     openPane.retainedController->attributesController = openAttrs;
+    openState.selectionStyle = @"none";
     DPPinnedTabMinusButton.on = NO;
     DPPinnedTabCloseButton.on = NO;
 
