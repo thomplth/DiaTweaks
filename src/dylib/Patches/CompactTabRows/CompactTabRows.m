@@ -256,12 +256,20 @@ static BOOL DPDropped(BOOL result) {
 static BOOL DPTabList_prepare(NSView *self, SEL _cmd, id<NSDraggingInfo> info) { return DPDropped(DPCallOriginal(DPTabList_prepare, self, DPDiaDrag(self, info))); }
 static BOOL DPTabList_perform(NSView *self, SEL _cmd, id<NSDraggingInfo> info) { return DPDropped(DPCallOriginal(DPTabList_perform, self, DPDiaDrag(self, info))); }
 
-static char DPDiaFontKey;
+static char DPDiaFontKey, DPRowTitleCacheKey;
 
 static BOOL DPIsRowTitle(NSView *label) {
-    if (DPIsKind(label.superview, DPDiaTransitioningLabel)) return NO;
-    for (NSView *view = label.superview; view; view = view.superview) if (DPIsKind(view, DPDiaTabListCollection)) return YES;
-    return NO;
+    NSView *parent = label.superview;
+    if (!parent) return NO;
+    NSArray *cached = DPGet(label, &DPRowTitleCacheKey);
+    if (cached && [cached[0] pointerValue] == (__bridge void *)parent) return [cached[1] boolValue];
+    BOOL result = NO;
+    if (!DPIsKind(parent, DPDiaTransitioningLabel)) {
+        for (NSView *view = parent; view; view = view.superview)
+            if (DPIsKind(view, DPDiaTabListCollection)) { result = YES; break; }
+    }
+    DPSet(label, &DPRowTitleCacheKey, @[ [NSValue valueWithPointer:(__bridge void *)parent], @(result) ]);
+    return result;
 }
 
 static void DPLabel_layout(NSTextField *self, SEL _cmd) {

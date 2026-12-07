@@ -1,7 +1,7 @@
 #import "DiscardInactiveTabs.h"
 
 static const CFTimeInterval DPDressBudget = 0.004;
-static const NSTimeInterval DPStatesQuietTime = 0.15, DPStatesMaxWait = 1, DPRowConfigureTime = 0.1;
+static const NSTimeInterval DPStatesQuietTime = 0.5, DPStatesMaxWait = 1.5, DPRowConfigureTime = 0.1;
 
 static NSHashTable<NSView *> *DPTabViews, *DPDressQueue, *DPDressAgain;
 static NSMapTable<NSView *, NSSet<NSString *> *> *DPPanesByView;

@@ -14,7 +14,7 @@ static void DPEnsureMinusImages(void) {
 
 static id DPMinusController(NSView *content) {
     NSView *tab = DPEnclosingTab(content);
-    if (!tab || !DPIsOpenPinned(content) || !DPStateSelected(DPTabState(tab)) || [DPSwiftValue(tab, @"contentViews") count] != 1) return nil;
+    if (!tab || !DPStateSelected(DPTabState(tab)) || !DPIsOpenPinned(content) || [DPSwiftValue(tab, @"contentViews") count] != 1) return nil;
     id controller = DPViewModelDelegate(tab);
     uint8_t *style = DPIvar(controller, "requestedCloseButtonStyle");
     return style && *style != DPDismiss ? controller : nil;
@@ -25,14 +25,15 @@ static BOOL DPMinusOn(void) { return DPPinnedTabCloseButton.on && DPPinnedTabMin
 static BOOL DPNeedsCloseIcon(NSView *content, NSImage *dia) {
     if (!DPPinnedTabCloseButton.on || ![dia.accessibilityDescription isEqualToString:@"remove"]) return NO;
     NSView *tab = DPEnclosingTab(content);
-    if (!tab || [DPSwiftValue(tab, @"contentViews") count] != 1) return NO;
+    if (!tab) return NO;
     __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(tab);
     if (!controller || DPIvar(controller, "suppressesCloseButton")) return NO;
     uint8_t *style = DPIvar(controller, "requestedCloseButtonStyle");
     if (!style || *style != 1) return NO;
     __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(content);
     BOOL *pinned = DPPinnedIvar(attributes);
-    return pinned && *pinned && !(DPPinnedTabMinusButton.on && DPMinusController(content));
+    if (!pinned || !*pinned) return NO;
+    return [DPSwiftValue(tab, @"contentViews") count] == 1 && !(DPPinnedTabMinusButton.on && DPMinusController(content));
 }
 
 static NSButton *DPCloseButton(NSView *content) {

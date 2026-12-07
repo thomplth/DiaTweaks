@@ -114,12 +114,14 @@ static BOOL DPCloseStatePointers(NSView *content, BOOL **hovered, BOOL **selecte
 }
 
 static void DPSyncContentCloseDisplay(NSView *content) {
-    NSView *tab = DPEnclosingTab(content);
-    __attribute__((objc_precise_lifetime)) id controller = tab ? DPViewModelDelegate(tab) : nil;
-    if (!controller || DPIvar(controller, "suppressesCloseButton")) return;
     BOOL *hovered = NULL, *selected = NULL;
     uint8_t *mode = NULL;
     if (!DPCloseStatePointers(content, &hovered, &selected, &mode)) return;
+    BOOL overridden = [DPGet(content, &DPDisplayModeKey) boolValue];
+    if (!overridden && (!DPPinnedTabCloseButton.on || !*hovered || *selected)) return;
+    NSView *tab = DPEnclosingTab(content);
+    __attribute__((objc_precise_lifetime)) id controller = tab ? DPViewModelDelegate(tab) : nil;
+    if (!controller || DPIvar(controller, "suppressesCloseButton")) return;
     __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(content);
     BOOL *pinned = DPPinnedIvar(attributes);
     BOOL wantHoverClose = DPPinnedTabCloseButton.on && pinned && *pinned && *hovered && !*selected;
@@ -128,7 +130,7 @@ static void DPSyncContentCloseDisplay(NSView *content) {
             *mode = DPDisplayIfSpace;
             DPSet(content, &DPDisplayModeKey, @YES);
         }
-    } else if ([DPGet(content, &DPDisplayModeKey) boolValue]) {
+    } else if (overridden) {
         if (*mode == DPDisplayIfSpace) *mode = DPDisplayNever;
         DPSet(content, &DPDisplayModeKey, nil);
     }
