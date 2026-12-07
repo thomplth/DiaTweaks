@@ -89,13 +89,42 @@ static void DPPinCurrentURL(NSWindow *window, NSURL *url, int tries) {
     }
 }
 
+// Dia fills its Tabs menu only as the menu opens.
+static NSMenuItem *DPRemoveFromGroupItem(void) {
+    NSMenu *tabs = [NSApp.mainMenu itemWithTitle:@"Tabs"].submenu;
+    id<NSMenuDelegate> delegate = tabs.delegate;
+    if ([delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [delegate menuNeedsUpdate:tabs];
+    [tabs update];
+    return DPShownItem([tabs itemWithTitle:@"Remove from Group"]);
+}
+
+static NSString *DPTabIDOf(NSView *tab) { return DPUUIDsIn([DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID") description]).firstObject; }
+
+// A tab in a pinned folder offers no Unpin, and Remove from Group lifts it only one folder, so lift it until Unpin shows.
+static BOOL DPUnpinFromFolder(NSWindow *window, NSString *tabID, int tries) {
+    NSView *tab = DPSelectedTab(window);
+    if (!DPPinTabShortcut.on || !tabID || ![DPTabIDOf(tab) isEqual:tabID]) return NO;
+    DPHeld NSMenu *menu = DPTabContextMenu(tab);
+    NSMenuItem *unpin = DPShownItem([menu itemWithTitle:@"Unpin"]);
+    if (unpin) return DPRunItem(unpin), YES;
+    NSMenuItem *lift = DPFindShownItem(menu, @"Edit Pinned Page") ? DPRemoveFromGroupItem() : nil;
+    if (lift) DPRunItem(lift);
+    if (!lift || tries <= 0) return lift != nil;
+    __weak NSWindow *weakWindow = window;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{
+        if (weakWindow) DPUnpinFromFolder(weakWindow, tabID, tries - 1);
+    });
+    return YES;
+}
+
 static void DPInstallPinTabShortcut(void) {
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         if (!DPPinTabShortcut.on || !event.window || !DPShortcutMatches(event, &DPPinTabShortcut)) return event;
         NSView *tab = DPSelectedTab(event.window);
         DPHeld NSMenu *menu = tab ? DPTabContextMenu(tab) : nil;
         NSMenuItem *item = DPPinItem(menu);
-        if (!item) return event;
+        if (!item && event.isARepeat) return DPFindShownItem(menu, @"Edit Pinned Page") ? nil : event;
+        if (!item) return DPUnpinFromFolder(event.window, DPTabIDOf(tab), 20) ? nil : event;
         if (event.isARepeat) return nil;
         BOOL pinning = [item.title isEqualToString:@"Pin as Tab"];
         NSURL *url = DPTabURL(tab);
@@ -133,7 +162,7 @@ DP_PATCH(DPPinTabShortcut) {
     .key = @"pinTabShortcut",
     .order = 83,
     .title = @"Pin Tab Shortcut",
-    .detail = @"Press a shortcut, ⌘D unless you set another, to move the tab you’re on to the bottom of your pinned tabs, as in Arc. Press it on a pinned tab to unpin it.",
+    .detail = @"Press a shortcut, ⌘D unless you set another, to move the tab you’re on to the bottom of your pinned tabs, as in Arc. Press it on a pinned tab, in a folder or not, to unpin it.",
     .symbol = @"pin.fill",
     .tint = @"systemTealColor",
     .section = @"Sidebar & Tab Bar",

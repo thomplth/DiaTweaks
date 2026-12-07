@@ -256,6 +256,7 @@ BOOL DPShortcutMatches(NSEvent *event, DPPatch *patch) {
 @property (nonatomic, strong) DPPinTabViewModel *viewModel;
 @property (nonatomic) BOOL pinned;
 @property (nonatomic) BOOL omitPinItems;
+@property (nonatomic) NSInteger folderDepth;
 @property (nonatomic) NSInteger pinCalls;
 @property (nonatomic) NSInteger replaceCalls;
 @end
@@ -278,7 +279,13 @@ BOOL DPShortcutMatches(NSEvent *event, DPPatch *patch) {
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
     if (self.omitPinItems) return menu;
-    if (self.pinned) {
+    if (self.pinned && self.folderDepth) {
+        NSMenuItem *edit = [[NSMenuItem alloc] initWithTitle:@"Edit Pinned Page" action:nil keyEquivalent:@""];
+        edit.submenu = [[NSMenu alloc] initWithTitle:@""];
+        NSMenuItem *replace = [edit.submenu addItemWithTitle:@"Replace Pinned URL with Current" action:@selector(dpTestReplaceURL:) keyEquivalent:@""];
+        replace.target = self;
+        [menu addItem:edit];
+    } else if (self.pinned) {
         NSMenuItem *unpin = [[NSMenuItem alloc] initWithTitle:@"Unpin" action:@selector(dpTestUnpin:) keyEquivalent:@""];
         unpin.target = self;
         [menu addItem:unpin];
@@ -547,6 +554,76 @@ static _TtC5TabUI7TabView *MakePinTab(NSString *tabID, NSArray<NSString *> *cont
     return tab;
 }
 
+@interface DPRemoveFromGroup : NSObject <NSMenuDelegate>
+@property (nonatomic, weak) _TtC5TabUI7TabView *tab;
+@property (nonatomic) NSInteger calls;
+@property (nonatomic) BOOL stuck;
+@end
+@implementation DPRemoveFromGroup
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [menu removeAllItems];
+    [menu addItemWithTitle:@"Remove from Group" action:@selector(removeFromGroup:) keyEquivalent:@""].target = self.stuck ? nil : self;
+}
+- (void)removeFromGroup:(id)sender {
+    self.calls++;
+    self.tab.folderDepth--;
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item { return self.tab.folderDepth > 0; }
+@end
+
+static void TestPinTabShortcutUnpinsTabsInPinnedFolders(void) {
+    DPPinTabShortcut.on = YES;
+    DPInstallPinTabShortcut();
+    NSEvent *(^keyMonitor)(NSEvent *) = gKeyMonitors.lastObject;
+    DPVisibleTestWindow *win = [[DPVisibleTestWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
+                                                                      styleMask:NSWindowStyleMaskBorderless
+                                                                        backing:NSBackingStoreBuffered defer:NO];
+    win.releasedWhenClosed = NO;
+    win.fakeVisible = YES;
+    gTestWindows = @[ win ];
+    NSEvent *cmdD = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
+                                    timestamp:1 windowNumber:win.windowNumber context:nil characters:@"d" charactersIgnoringModifiers:@"d"
+                                    isARepeat:NO keyCode:2];
+
+    DPRemoveFromGroup *remover = [DPRemoveFromGroup new];
+    NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@""];
+    NSMenu *tabsMenu = [[NSMenu alloc] initWithTitle:@"Tabs"];
+    [mainMenu addItemWithTitle:@"Tabs" action:nil keyEquivalent:@""].submenu = tabsMenu;
+    tabsMenu.delegate = remover;
+    NSMenu *diaMenu = NSApp.mainMenu;
+    NSApp.mainMenu = mainMenu;
+
+    NSString *tabID = @"44444444-4444-4444-4444-444444444444";
+    _TtC5TabUI7TabView *tab = MakePinTab(tabID, @[], @{});
+    tab.pinned = YES;
+    tab.folderDepth = 2;
+    remover.tab = tab;
+    [win.contentView addSubview:tab];
+
+    CHECK(keyMonitor(cmdD) == nil, "Cmd+D on a tab in a pinned folder is handled");
+    CHECK(DPPumpUntil(^BOOL { return !tab.pinned; }), "Cmd+D unpins a tab in a nested pinned folder");
+    CHECK(remover.calls == 2 && tab.replaceCalls == 0, "Cmd+D takes the tab out of each folder before unpinning it");
+
+    tab.pinned = YES;
+    tab.folderDepth = 1;
+    tab.omitPinItems = NO;
+    remover.stuck = YES;
+    CHECK(keyMonitor(cmdD) == cmdD && tab.pinned, "Cmd+D passes through when Dia offers no way out of the folder");
+    remover.stuck = NO;
+    NSInteger liftsBefore = remover.calls;
+    NSEvent *heldD = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
+                                     timestamp:2 windowNumber:win.windowNumber context:nil characters:@"d" charactersIgnoringModifiers:@"d"
+                                     isARepeat:YES keyCode:2];
+    CHECK(keyMonitor(heldD) == nil && remover.calls == liftsBefore && tab.pinned, "holding Cmd+D on a tab in a pinned folder neither repeats the unpin nor reaches Dia");
+
+    tab.pinned = NO;
+    tab.folderDepth = 0;
+    [tab removeFromSuperview];
+    NSApp.mainMenu = diaMenu;
+    gTestWindows = nil;
+    [win close];
+}
+
 static void TestPinTabShortcutURLResolutionAndVerify(void) {
     DPPinTabShortcut.on = YES;
     DPInstallPinTabShortcut();
@@ -667,6 +744,7 @@ int main(void) {
         DPRunTest(TestLittleDiaOverAndStackRestore);
         DPRunTest(TestMultiTweakDragOffsetNoLeak);
         DPRunTest(TestPinTabShortcutURLResolutionAndVerify);
+        DPRunTest(TestPinTabShortcutUnpinsTabsInPinnedFolders);
 
         if (failures) {
             printf("%d historical regression test(s) failed\n", failures);
