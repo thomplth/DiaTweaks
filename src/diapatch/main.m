@@ -924,6 +924,105 @@ static void forgetScreenRecordingIfResigned(NSString *before) {
             @"Privacy & Security > Screen & System Audio Recording, then reopen Dia");
 }
 
+static NSString *hexEncode(NSData *data) {
+    const uint8_t *bytes = data.bytes;
+    NSMutableString *out = [NSMutableString stringWithCapacity:data.length * 2];
+    for (NSUInteger i = 0; i < data.length; i++) [out appendFormat:@"%02x", bytes[i]];
+    return out;
+}
+
+static NSData *hexDecode(NSString *hex) {
+    NSUInteger length = hex.length;
+    if (!length || length % 2 != 0) return nil;
+    NSMutableData *out = [NSMutableData dataWithCapacity:length / 2];
+    const char *s = hex.UTF8String;
+    if (!s) return nil;
+    for (NSUInteger i = 0; i < length; i += 2) {
+        char pair[3] = { s[i], s[i + 1], 0 }, *end = NULL;
+        unsigned long byte = strtoul(pair, &end, 16);
+        if (end != pair + 2) return nil;
+        uint8_t value = (uint8_t)byte;
+        [out appendBytes:&value length:1];
+    }
+    return out;
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static NSArray<NSString *> *diaSafeStoragePartitions(void) {
+    NSDictionary *query = @{
+        (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService : @"Dia Safe Storage",
+        (__bridge id)kSecAttrAccount : @"Dia",
+        (__bridge id)kSecReturnRef : @YES,
+    };
+    CFTypeRef item = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &item) != errSecSuccess || !item) return nil;
+    NSArray<NSString *> *partitions = nil;
+    SecAccessRef access = NULL;
+    if (SecKeychainItemCopyAccess((SecKeychainItemRef)item, &access) == errSecSuccess && access) {
+        CFArrayRef acls = NULL;
+        if (SecAccessCopyACLList(access, &acls) == errSecSuccess && acls) {
+            for (id entry in (__bridge NSArray *)acls) {
+                SecACLRef acl = (__bridge SecACLRef)entry;
+                NSArray *auths = (__bridge_transfer NSArray *)SecACLCopyAuthorizations(acl);
+                if (![auths containsObject:(__bridge id)kSecACLAuthorizationPartitionID]) continue;
+                CFArrayRef apps = NULL;
+                CFStringRef description = NULL;
+                SecKeychainPromptSelector prompt = 0;
+                if (SecACLCopyContents(acl, &apps, &description, &prompt) == errSecSuccess && description) {
+                    NSData *xml = hexDecode((__bridge NSString *)description);
+                    id plist = xml ? [NSPropertyListSerialization propertyListWithData:xml options:0 format:NULL error:NULL] : nil;
+                    id list = [plist isKindOfClass:NSDictionary.class] ? plist[@"Partitions"] : nil;
+                    if ([list isKindOfClass:NSArray.class]) partitions = list;
+                    CFRelease(description);
+                }
+                if (apps) CFRelease(apps);
+                if (partitions) break;
+            }
+            CFRelease(acls);
+        }
+        CFRelease(access);
+    }
+    CFRelease(item);
+    return partitions;
+}
+#pragma clang diagnostic pop
+
+// Every build changes the dylib's cdhash and Dia's signature, so macOS would otherwise ask about "Dia Safe Storage"
+// on the next launch. When a chmod-600 password file is configured, add the new cdhash to the item's partition list
+// before Dia reopens.
+static void allowKeychainForApp(NSString *app) {
+    NSString *pwPath = env("DIAPATCH_KEYCHAIN_PASSWORD_FILE");
+    if (!pwPath && env("DIAPATCH_HOME")) return;
+    if (!pwPath) pwPath = inHome(@"keychain-password");
+    if (!exists(pwPath)) return;
+    struct stat info;
+    if (stat(pwPath.fileSystemRepresentation, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid() || (info.st_mode & 0077) != 0) {
+        say(@"warning: ignoring %@ (must be a regular file owned by you with chmod 600)", pwPath);
+        return;
+    }
+    NSString *password = [NSString stringWithContentsOfFile:pwPath encoding:NSUTF8StringEncoding error:NULL];
+    while (password.length && ([password hasSuffix:@"\n"] || [password hasSuffix:@"\r"]))
+        password = [password substringToIndex:password.length - 1];
+    if (!password.length) return;
+    NSData *hash = cdhashOf(app);
+    if (!hash.length) return;
+    NSString *entry = [@"cdhash:" stringByAppendingString:hexEncode(hash)];
+    NSArray<NSString *> *partitions = diaSafeStoragePartitions();
+    if (!partitions.count) return;
+    if ([partitions containsObject:entry]) {
+        note(@"Dia Safe Storage already allows %@", entry);
+        return;
+    }
+    NSString *updated = [[partitions arrayByAddingObject:entry] componentsJoinedByString:@","];
+    NSString *keychain = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Keychains/login.keychain-db"];
+    int status = run(@[ @"/usr/bin/security", @"set-generic-password-partition-list", @"-s", @"Dia Safe Storage",
+                        @"-a", @"Dia", @"-S", updated, @"-k", password, keychain ], NULL);
+    if (status == 0) note(@"allowed Dia Safe Storage for %@", entry);
+    else say(@"warning: couldn't allow Dia Safe Storage for %@ (%d)", entry, status);
+}
+
 static BOOL apply(void) {
     if (!exists(gStaged)) return YES;
     if (!stagedReady()) return unstage() && say(@"cleaned up an unfinished staged Dia update; run `diatweaks update` to stage it again");
@@ -935,6 +1034,7 @@ static BOOL apply(void) {
     DPRegisterApp(gApp);
     if (!env("DIAPATCH_HOME")) DPMigratePrefs();
     forgetScreenRecordingIfResigned(signature);
+    allowKeychainForApp(gApp);
     return say(@"installed patched Dia %@ at %@", versionOf(gApp), gApp);
 }
 
@@ -1125,7 +1225,7 @@ static BOOL purge(void) {
     for (NSString *name in @[ @"bin", @DYLIB, @"patches.json", @"release.plist", @"pristine", @"staged", @"identity", @"diapatch.log", @"diapatch.old.log", @"safe-mode.plist", @"paused",
                               @".diatweaks.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch",
                               @"passkey-helper", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"last-check", @"unpatchable.plist",
-                              @"methods.txt", @"views.txt", @"layout-loops.txt", @"source-dir", @"dia-app" ])
+                              @"methods.txt", @"views.txt", @"layout-loops.txt", @"source-dir", @"dia-app", @"keychain-password" ])
         if (!discard(inHome(name))) return NO;
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:gHome error:NULL])
         if (([name hasPrefix:@".update-"] || [name hasPrefix:@"little-dia-"]) && !removeTree(inHome(name))) return NO;
@@ -1256,7 +1356,8 @@ static const char kUsage[] =
     "environment: DIAPATCH_IDENTITY (codesigning identity, remembered by install),\n"
     "  DIAPATCH_HOME (DiaPatches' folder; setting it also keeps install, apply and uninstall from clearing Dia's Screen Recording permission or changing Launch Services),\n"
     "  DIAPATCH_APP (remembered by install), DIAPATCH_CACHE, DIAPATCH_FEED, DIAPATCH_RELEASES, DIAPATCH_COMMIT (the source commit installed), DIAPATCH_COMPARE, DIATWEAKS_LINK_DIR, DIATWEAKS_DOMAIN (the settings domain, instead of com.diapatches), DIAPATCH_NO_RELAUNCH (ignore --relaunch)\n"
-    "  DIAPATCH_ALLOW_ROOT (lets root run commands that change files), DIAPATCH_NO_AGENT (install leaves the background update agent alone)\n";
+    "  DIAPATCH_ALLOW_ROOT (lets root run commands that change files), DIAPATCH_NO_AGENT (install leaves the background update agent alone),\n"
+    "  DIAPATCH_KEYCHAIN_PASSWORD_FILE (chmod-600 login keychain password file to pre-allow Dia Safe Storage after re-signing)\n";
 
 static NSString *findDia(void) {
     NSString *remembered = trimmed([NSString stringWithContentsOfFile:inHome(@"dia-app") encoding:NSUTF8StringEncoding error:NULL]);
