@@ -724,8 +724,10 @@ static void DPGoBack(DPCommandBarOverlay *overlay) {
     }
     dispatch_async(dispatch_get_main_queue(), ^{ if (weak.superview && !weak.hidden) DPFocusBar(weak); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        // Refocusing an already-active tab steals focus from the bar.
-        if (!weak.superview || [DPActiveTabID(weak.host) isEqual:DPTabID(weak.returnTab)]) return;
+        // Only retry while Dia is still on the bar's own tab: refocusing an already-active tab steals focus from the bar, and any
+        // other tab is one the user switched to meanwhile.
+        NSString *active = DPActiveTabID(weak.host), *opened = DPTabID(weak.openedTab);
+        if (!weak.superview || [active isEqual:DPTabID(weak.returnTab)] || (opened && ![active isEqual:opened])) return;
         DPFocusTab(weak.returnTab);
         dispatch_async(dispatch_get_main_queue(), ^{ if (weak.superview && !weak.hidden) DPFocusBar(weak); });
     });
@@ -1052,6 +1054,9 @@ static NSEvent *DPCommandBarKey(NSEvent *event) {
         }
     }
     if (!hasShortcutMod) return event;
+    // Ctrl-Tab is Chromium's own Next Tab, with no menu item to watch.
+    if (event.keyCode == 48 && (mods & DPShortcutMods & ~NSEventModifierFlagShift) == NSEventModifierFlagControl)
+        DPNoteTabStep(window, mods & NSEventModifierFlagShift ? -1 : 1);
     BOOL newTab = DPIsShortcut(event, @"New Tab");
     if (!(newTab || DPIsShortcut(event, @"Open Command Bar"))) return event;
     DPCommandBarOverlay *overlay = DPGet(window, &DPOverlayKey);
@@ -1172,7 +1177,7 @@ static void DPNewTabPage_viewDidMoveToWindow(NSView *self, SEL _cmd) {
     id scriptWindow = DPScriptWindow(window);
     BOOL seen;
     NSString *active = DPNoteActiveTab(window, scriptWindow, &seen);
-    if (DPAdoptSpare(window, self)) return;
+    if (DPStepOverSpare(window) || DPAdoptSpare(window, self)) return;
     NSString *previous = DPPreviousTabID(window);
     NSMutableSet<NSString *> *blanks = DPGet(window, &DPBlankKey);
     DPCommandBarOverlay *overlay = DPGet(window, &DPOverlayKey);

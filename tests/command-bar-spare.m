@@ -1,7 +1,9 @@
 #import <AppKit/AppKit.h>
 
-static CFTimeInterval gIdleSeconds = 10;
+static CFTimeInterval gIdleSeconds = 10, gClockAhead;
 #define CGEventSourceSecondsSinceLastEventType(state, type) (gIdleSeconds)
+#import <QuartzCore/QuartzCore.h>
+#define CACurrentMediaTime() (CACurrentMediaTime() + gClockAhead)
 
 #import "Patches/CommandBar/HideTab.m"
 #import "Patches/CommandBar/HideTabButton.m"
@@ -38,8 +40,10 @@ const uintptr_t DPFirstFill = 4;
 @property(copy) NSString *tabId, *URL;
 @property BOOL closed;
 @end
+static NSMutableArray<NSString *> *gFocused;
 @implementation DPFakeTab
 - (void)close:(id)sender { self.closed = YES; }
+- (void)focus:(id)sender { [gFocused addObject:self.tabId]; }
 @end
 
 @interface DPFakeProfile : NSObject
@@ -356,8 +360,9 @@ int main(void) {
         DPMakeSpare();
         CHECK(gSendActionCalls == 2 && !DPWanted && DPMakingSpareIn(winA) && !DPMakingSpareIn(winB), "successful sendAction starts the spare wait in its own window");
         DPStopExpecting();
-        [DPSpareAttempts setObject:@(CACurrentMediaTime() - 1) forKey:winA];
+        gClockAhead = 6;
         DPMakeSpare();
+        gClockAhead = 0;
         CHECK(gSendActionCalls == 3, "lapsed attempt with no spare re-arms DPWanted on next tick");
         DPStopExpecting();
 
@@ -580,6 +585,96 @@ int main(void) {
         CHECK(spareBarA.hidden, "a spare made in one window still parks after another window starts one");
         DPStopExpecting();
         gKeyWindow = winA;
+
+        [DPSpareAttempts removeAllObjects];
+        [profA.appleScriptTabs removeAllObjects];
+        [profA.appleScriptTabs addObject:pageA];
+        swA.activeTab = pageA;
+        winA.fakeResponder = webA;
+        gIdleSeconds = 10;
+        DPWanted = YES;
+        DPMakeSpare();
+        DPStopExpecting();
+        gClockAhead = 1.5;
+        DPFakeTab *slowSpare = DPAddHiddenTab(winA, profA, @"slow-spare");
+        DPCommandBarOverlay *slowBar = DPMakeOverlay(winA, slowSpare, pageA);
+        DPParkIfSpare(slowBar);
+        CHECK(slowBar.hidden && DPSpareIn(winA) == slowBar, "a spare whose bar Dia builds more than a second after the hidden ⌘T still parks");
+        DPDropSpare(winA);
+        DPStopExpecting();
+        gClockAhead = 0;
+
+        [profA.appleScriptTabs removeAllObjects];
+        [profA.appleScriptTabs addObject:pageA];
+        DPFakeTab *openBefore = DPMakeTab(@"open-before", @"");
+        [profA.appleScriptTabs addObject:openBefore];
+        DPWanted = YES;
+        DPMakeSpare();
+        DPStopExpecting();
+        DPHideTabRow(@"open-before", winA);
+        DPCommandBarOverlay *oldBar = DPMakeOverlay(winA, openBefore, pageA);
+        DPParkIfSpare(oldBar);
+        CHECK(DPSpareIn(winA) != oldBar, "a bar over a tab that was open before the hidden ⌘T is never parked as the spare");
+        CHECK(DPMakingSpareIn(winA), "a bar over an older tab leaves the spare's wait running");
+        gClockAhead = 6;
+        CHECK(!DPMakingSpareIn(winA), "the spare's wait lapses once Dia has had five seconds to open it");
+        gClockAhead = 0;
+        [DPSpareAttempts removeAllObjects];
+        [DPHidden removeObject:@"open-before"];
+
+        DPFakeTab *pinnedLast = DPMakeTab(@"pinned-last", @"http://127.0.0.1/p"), *firstPage = DPMakeTab(@"first-page", @"http://127.0.0.1/1"),
+                  *secondPage = DPMakeTab(@"second-page", @"http://127.0.0.1/2");
+        [profA.appleScriptTabs removeAllObjects];
+        [profA.appleScriptTabs addObject:pinnedLast];
+        DPFakeTab *stepSpare = DPAddHiddenTab(winA, profA, @"step-spare");
+        DPStopExpecting();
+        [profA.appleScriptTabs addObjectsFromArray:@[ firstPage, secondPage ]];
+        CHECK(DPParkSpare(DPMakeOverlay(winA, stepSpare, pinnedLast)), "parks the spare between the pinned tabs and the first page");
+        gFocused = [NSMutableArray array];
+        swA.activeTab = pinnedLast;
+        DPNoteTabStep(winA, 1);
+        CHECK(!DPStepOverSpare(winA), "nothing is stepped over while the spare isn't the tab in front");
+        swA.activeTab = stepSpare;
+        DPNoteTabStep(winA, 1);
+        CHECK(DPStepOverSpare(winA), "Next Tab onto the parked spare steps over it");
+        DPDrainMainQueue(0);
+        CHECK([gFocused isEqual:@[ @"first-page" ]], "Next Tab onto the parked spare lands on the tab after it");
+        CHECK(DPSpareIn(winA) && !stepSpare.closed, "stepping over the spare keeps it parked");
+        [gFocused removeAllObjects];
+        DPNoteTabStep(winA, -1);
+        CHECK(DPStepOverSpare(winA), "Previous Tab onto the parked spare steps over it");
+        DPDrainMainQueue(0);
+        CHECK([gFocused isEqual:@[ @"pinned-last" ]], "Previous Tab onto the parked spare lands on the tab before it");
+        [gFocused removeAllObjects];
+        DPNoteTabStep(winA, 1);
+        gClockAhead = 2;
+        CHECK(!DPStepOverSpare(winA), "a Next Tab pressed long before the spare came forward doesn't step over it");
+        gClockAhead = 0;
+        CHECK(!DPStepOverSpare(winA), "reaching the spare without Next or Previous Tab doesn't step over it");
+        DPNoteTabStep(winB, 1);
+        CHECK(!DPStepOverSpare(winA), "Next Tab in another window doesn't step over this window's spare");
+        [profA.appleScriptTabs removeObject:pinnedLast];
+        [profA.appleScriptTabs addObject:pinnedLast];
+        DPNoteTabStep(winA, -1);
+        CHECK(DPStepOverSpare(winA), "Previous Tab onto a spare at the top steps over it");
+        DPDrainMainQueue(0);
+        CHECK([gFocused isEqual:@[ @"pinned-last" ]], "Previous Tab onto a spare at the top wraps round to the last tab");
+        [gFocused removeAllObjects];
+        DPInstallSpares();
+        gKeyWindow = winA;
+        NSMenuItem *nextTab = [[NSMenuItem alloc] initWithTitle:@"Next Tab" action:NULL keyEquivalent:@"]"];
+        [NSNotificationCenter.defaultCenter postNotificationName:NSMenuWillSendActionNotification object:nil userInfo:@{ @"MenuItem" : nextTab }];
+        CHECK(DPStepOverSpare(winA), "the Next Tab menu item steps over the spare");
+        DPDrainMainQueue(0);
+        CHECK([gFocused isEqual:@[ @"first-page" ]], "the Next Tab menu item onto the spare lands on the tab after it");
+        DPNoteTabStep(winA, 1);
+        CHECK(DPStepOverSpare(winA), "a step is taken once");
+        CHECK(!DPStepOverSpare(winA), "one Next Tab steps over the spare once");
+        DPDropSpare(winA);
+        gFocused = nil;
+        swA.activeTab = pageA;
+        [profA.appleScriptTabs removeAllObjects];
+        [profA.appleScriptTabs addObject:pageA];
 
         NSObject *fill = [NSObject new];
         NSView *button = [NSView new], *background = [NSView new];

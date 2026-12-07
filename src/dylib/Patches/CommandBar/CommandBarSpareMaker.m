@@ -4,22 +4,42 @@
 #import "Patches/CommandBar/AutoPip.h"
 
 extern DPPatch DPNewTabNextToCurrent, DPCommandBarSpare;
-static NSMapTable<NSWindow *, NSNumber *> *DPSpareAttempts;
+
+@interface DPSpareAttempt : NSObject
+@property CFTimeInterval until;
+@property(strong) NSSet<NSString *> *openBefore;
+@end
+
+@implementation DPSpareAttempt
+@end
+
+static NSMapTable<NSWindow *, DPSpareAttempt *> *DPSpareAttempts;
 static BOOL DPWanted = YES;
 static NSTimer *DPSpareTimer;
 
 void DPWantSpare(void) { DPWanted = YES; }
 void DPNotMakingSpare(void) { [DPSpareAttempts removeAllObjects]; }
 
-static BOOL DPMakingSpareIn(NSWindow *window) {
-    return window && [[DPSpareAttempts objectForKey:window] doubleValue] > CACurrentMediaTime();
+static DPSpareAttempt *DPSpareAttemptIn(NSWindow *window) {
+    DPSpareAttempt *attempt = window ? [DPSpareAttempts objectForKey:window] : nil;
+    return attempt.until > CACurrentMediaTime() ? attempt : nil;
 }
+
+static BOOL DPMakingSpareIn(NSWindow *window) { return DPSpareAttemptIn(window) != nil; }
 
 static BOOL DPMakingAnySpare(void) {
     CFTimeInterval now = CACurrentMediaTime();
-    for (NSNumber *until in DPSpareAttempts.objectEnumerator)
-        if (until.doubleValue > now) return YES;
+    for (DPSpareAttempt *attempt in DPSpareAttempts.objectEnumerator)
+        if (attempt.until > now) return YES;
     return NO;
+}
+
+static NSSet<NSString *> *DPTabsOpenIn(id scriptWindow) {
+    NSMutableSet<NSString *> *open = [NSMutableSet set];
+    id profiles = DPValueForKey(scriptWindow, @"appleScriptProfiles");
+    for (id space in [profiles isKindOfClass:NSArray.class] ? [profiles arrayByAddingObject:scriptWindow] : @[ scriptWindow ])
+        for (id tab in DPScriptTabs(space)) if (DPTabID(tab)) [open addObject:DPTabID(tab)];
+    return open;
 }
 
 void DPDropUnwantedSpares(void) {
@@ -58,7 +78,11 @@ static void DPMakeSpare(void) {
     NSMenuItem *item = DPMenuItemTitled(NSApp.mainMenu, @"New Tab");
     if (!item.action) return;
     if (!DPSpareAttempts) DPSpareAttempts = [NSMapTable weakToStrongObjectsMapTable];
-    [DPSpareAttempts setObject:@(CACurrentMediaTime() + 1) forKey:window];
+    DPSpareAttempt *attempt = [DPSpareAttempt new];
+    // Dia can take a second or two to build the new tab's bar when it's busy, so wait for the tab rather than the clock.
+    attempt.until = CACurrentMediaTime() + 5;
+    attempt.openBefore = DPTabsOpenIn(scriptWindow);
+    [DPSpareAttempts setObject:attempt forKey:window];
     DPWanted = NO;
     DPNoteFrontTab(window);
     DPExpectNewTab(window);
@@ -80,7 +104,9 @@ static void DPMakeSpare(void) {
 
 void DPParkIfSpare(DPCommandBarOverlay *overlay) {
     NSWindow *window = overlay.host;
-    if (!DPMakingSpareIn(window)) return;
+    NSString *tabID = DPTabID(overlay.openedTab);
+    DPSpareAttempt *attempt = DPSpareAttemptIn(window);
+    if (!attempt || (tabID && [attempt.openBefore containsObject:tabID])) return;
     [DPSpareAttempts removeObjectForKey:window];
     overlay.hidden = YES;
     if (DPParkSpare(overlay)) return;
@@ -106,6 +132,10 @@ static void DPRefreshSpares(void) {
 
 static void DPInstallSpares(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:DPPatchesDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { DPRefreshSpares(); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSMenuWillSendActionNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        NSString *title = [note.userInfo[@"MenuItem"] title];
+        if (DPSparesOn()) DPNoteTabStep(NSApp.keyWindow, [title isEqual:@"Next Tab"] ? 1 : [title isEqual:@"Previous Tab"] ? -1 : 0);
+    }];
     DPOnLaunch(^{
         DPUpdateSpareTimer();
         DPCloseLeftBarTabs();
