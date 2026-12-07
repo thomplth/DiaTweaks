@@ -235,6 +235,32 @@ void DPNoteTabStep(NSWindow *window, NSInteger direction) {
     if (window && direction) DPSet(window, &DPTabStepKey, @[ @(direction), @(CACurrentMediaTime()) ]);
 }
 
+static id DPTabBeside(NSArray *tabs, NSString *tabID, NSInteger direction) {
+    NSUInteger count = tabs.count;
+    for (NSUInteger i = 0; i < count; i++)
+        if ([DPTabID(tabs[i]) isEqual:tabID]) return tabs[(i + count + (direction > 0 ? 1 : -1)) % count];
+    return nil;
+}
+
+static NSArray *DPTabsBesideSpare(id scriptWindow, NSString *spareID) {
+    return DPScriptTabs(DPScriptProfileHolding(scriptWindow, spareID) ?: scriptWindow);
+}
+
+// Dia builds a tab's new tab page only once the tab comes forward, which stalls a Next Tab onto the hidden spare for a second or
+// more and flashes it blank, so a step that would land on it goes straight to the tab beyond.
+BOOL DPSkipSpare(NSWindow *window, NSInteger direction) {
+    NSString *spareID = DPTabID(DPSpareIn(window).openedTab);
+    id scriptWindow = DPScriptWindow(window);
+    NSString *active = DPActiveTabIDIn(scriptWindow);
+    if (!direction || !spareID || !active || [active isEqual:spareID]) return NO;
+    NSArray *tabs = DPTabsBesideSpare(scriptWindow, spareID);
+    if (![DPTabID(DPTabBeside(tabs, active, direction)) isEqual:spareID]) return NO;
+    DPSet(window, &DPTabStepKey, nil);
+    id beyond = DPTabBeside(tabs, spareID, direction);
+    if (beyond && ![DPTabID(beyond) isEqual:active]) DPFocusTab(beyond);
+    return YES;
+}
+
 // Next and Previous Tab still reach the spare's hidden row, so carry on past it the way the user was going, keeping the spare.
 BOOL DPStepOverSpare(NSWindow *window) {
     NSArray<NSNumber *> *step = DPGet(window, &DPTabStepKey);
@@ -243,13 +269,10 @@ BOOL DPStepOverSpare(NSWindow *window) {
     id scriptWindow = DPScriptWindow(window);
     if (!step || !spareID || ![DPActiveTabIDIn(scriptWindow) isEqual:spareID]) return NO;
     DPSet(window, &DPTabStepKey, nil);
-    id space = DPScriptProfileHolding(scriptWindow, spareID) ?: scriptWindow;
-    NSArray *tabs = DPScriptTabs(space);
-    NSUInteger spare = NSNotFound, count = tabs.count;
-    for (NSUInteger i = 0; i < count && spare == NSNotFound; i++)
-        if ([DPTabID(tabs[i]) isEqual:spareID]) spare = i;
-    if (spare == NSNotFound || count < 2) return NO;
-    id tab = tabs[(spare + count + (step[0].integerValue > 0 ? 1 : -1)) % count];
+    NSArray *tabs = DPTabsBesideSpare(scriptWindow, spareID);
+    if (tabs.count < 2) return NO;
+    id tab = DPTabBeside(tabs, spareID, step[0].integerValue);
+    if (!tab) return NO;
     // Switching tabs while Dia is still activating one crashes it.
     __weak NSWindow *weakWindow = window;
     dispatch_async(dispatch_get_main_queue(), ^{

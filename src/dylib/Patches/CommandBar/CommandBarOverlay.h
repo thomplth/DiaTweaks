@@ -102,5 +102,6 @@ void DPNoteOpenTab(NSString *tabID, BOOL open);
 BOOL DPAdoptSpare(NSWindow *window, NSView *page);
 void DPNoteTabStep(NSWindow *window, NSInteger direction);
 BOOL DPStepOverSpare(NSWindow *window);
+BOOL DPSkipSpare(NSWindow *window, NSInteger direction);
 void DPWantSpare(void);
 void DPNotMakingSpare(void);

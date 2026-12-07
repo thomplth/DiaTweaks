@@ -130,12 +130,24 @@ static void DPRefreshSpares(void) {
     DPUpdateSpareTimer();
 }
 
+// Dia turns Ctrl-Tab and Ctrl-Shift-Tab into these menu items' shortcuts before any key monitor sees them.
+static NSInteger DPTabStepOf(id sender) {
+    NSString *title = [sender isKindOfClass:NSMenuItem.class] ? [sender title] : nil;
+    return [title isEqual:@"Next Tab"] ? 1 : [title isEqual:@"Previous Tab"] ? -1 : 0;
+}
+
+static BOOL DPTabStep_sendAction(NSApplication *self, SEL _cmd, SEL action, id target, id sender) {
+    NSInteger step = DPSparesOn() ? DPTabStepOf(sender) : 0;
+    if (step && DPSkipSpare(NSApp.keyWindow, step)) return YES;
+    return DPCallOriginal(DPTabStep_sendAction, self, action, target, sender);
+}
+
 static void DPInstallSpares(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:DPPatchesDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { DPRefreshSpares(); }];
     [NSNotificationCenter.defaultCenter addObserverForName:NSMenuWillSendActionNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
-        NSString *title = [note.userInfo[@"MenuItem"] title];
-        if (DPSparesOn()) DPNoteTabStep(NSApp.keyWindow, [title isEqual:@"Next Tab"] ? 1 : [title isEqual:@"Previous Tab"] ? -1 : 0);
+        if (DPSparesOn()) DPNoteTabStep(NSApp.keyWindow, DPTabStepOf(note.userInfo[@"MenuItem"]));
     }];
+    DPHookClass(NSApplication.class, @selector(sendAction:to:from:), (IMP)DPTabStep_sendAction);
     DPOnLaunch(^{
         DPUpdateSpareTimer();
         DPCloseLeftBarTabs();

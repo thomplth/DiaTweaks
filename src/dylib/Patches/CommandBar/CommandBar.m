@@ -1068,9 +1068,6 @@ static NSEvent *DPCommandBarKey(NSEvent *event) {
         }
     }
     if (!hasShortcutMod) return event;
-    // Ctrl-Tab is Chromium's own Next Tab, with no menu item to watch.
-    if (event.keyCode == 48 && (mods & DPShortcutMods & ~NSEventModifierFlagShift) == NSEventModifierFlagControl)
-        DPNoteTabStep(window, mods & NSEventModifierFlagShift ? -1 : 1);
     BOOL newTab = DPIsShortcut(event, @"New Tab");
     if (!(newTab || DPIsShortcut(event, @"Open Command Bar"))) return event;
     DPCommandBarOverlay *overlay = DPGet(window, &DPOverlayKey);

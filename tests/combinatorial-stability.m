@@ -179,6 +179,7 @@ void DPNoteOpenTab(NSString *tabID, BOOL open) {}
 BOOL DPAdoptSpare(NSWindow *window, NSView *page) { return NO; }
 BOOL DPStepOverSpare(NSWindow *window) { return NO; }
 void DPNoteTabStep(NSWindow *window, NSInteger direction) {}
+BOOL DPSkipSpare(NSWindow *window, NSInteger direction) { return NO; }
 void DPNotMakingSpare(void) {}
 NSView *DPCommandBarPart(NSView *commandBar, const char *className) { return nil; }
 NSView *DPGoButton(NSView *toolbar) { return nil; }

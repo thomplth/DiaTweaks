@@ -84,8 +84,6 @@ BOOL DPStepOverSpare(NSWindow *window) {
     gStepOverCalls++;
     return gStepOver;
 }
-static NSMutableArray<NSNumber *> *gTabSteps;
-void DPNoteTabStep(NSWindow *window, NSInteger direction) { [gTabSteps addObject:@(direction)]; }
 void DPNotMakingSpare(void) {}
 NSView *DPCommandBarPart(NSView *commandBar, const char *className) {
     return DPFindView(commandBar, ^BOOL(NSView *view) { return DPIsKind(view, className); });
@@ -378,11 +376,6 @@ static NSEvent *DPKey(NSWindow *window, NSString *ch, unsigned short code) {
     return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
                            timestamp:1 windowNumber:window.windowNumber context:nil
                           characters:ch charactersIgnoringModifiers:ch isARepeat:NO keyCode:code];
-}
-
-static NSEvent *DPKeyWith(NSWindow *window, NSString *ch, unsigned short code, NSEventModifierFlags mods) {
-    return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:mods timestamp:1 windowNumber:window.windowNumber
-                             context:nil characters:ch charactersIgnoringModifiers:ch isARepeat:NO keyCode:code];
 }
 
 static NSEvent *DPTyped(NSWindow *window, NSString *chars, NSEventModifierFlags mods) {
@@ -1162,12 +1155,6 @@ int main(void) {
         CHECK(gAdoptSpareCalls == 0 && !DPGet(stepWindow, &DPOverlayKey), "a stepped-over spare is neither adopted nor given a bar");
         [stepPage removeFromSuperview];
         gStepOver = NO;
-        gTabSteps = [NSMutableArray array];
-        DPCommandBarKey(DPKeyWith(stepWindow, @"\t", 48, NSEventModifierFlagControl));
-        DPCommandBarKey(DPKeyWith(stepWindow, @"\t", 48, NSEventModifierFlagControl | NSEventModifierFlagShift));
-        DPCommandBarKey(DPKeyWith(stepWindow, @"\t", 48, NSEventModifierFlagControl | NSEventModifierFlagOption));
-        DPCommandBarKey(DPKeyWith(stepWindow, @"\t", 48, NSEventModifierFlagCommand | NSEventModifierFlagOption));
-        CHECK([gTabSteps isEqual:(@[ @1, @-1 ])], "Ctrl-Tab notes a step forward and Ctrl-Shift-Tab a step back, and nothing else on Tab does");
 
         DPFakeTab *raceBack = DPTab(@"race-back", @"https://example.org"), *raceBar = DPTab(@"race-bar", @""),
                   *raceNext = DPTab(@"race-next", @"https://example.com");
