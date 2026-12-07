@@ -58,11 +58,22 @@ BOOL DPListsTab(NSView *view, NSString *tabID) {
     return listed;
 }
 
+static BOOL DPInInactiveSidebarPage(NSView *view) {
+    for (NSView *cur = view; cur; cur = cur.superview) {
+        const char *name = class_getName(object_getClass(cur));
+        if (strstr(name, "PageHostingView")) {
+            BOOL *accepts = DPIvar(cur, "acceptsHitTesting");
+            return accepts && !*accepts;
+        }
+    }
+    return NO;
+}
+
 // Pinned tabs sit above SectionID.pinned, so resetting regular there leaves only unpinned tabs.
 BOOL DPOnlyListedTab(NSString *tab, NSString *closing, NSWindow *window) {
     NSMutableArray<NSString *> *regular = [NSMutableArray array];
     for (NSCollectionView *list in DPFindViews(DPDiaTabListCollection)) {
-        if (list.window != window) continue;
+        if (list.window != window || DPInInactiveSidebarPage(list)) continue;
         DPEachRow(list, ^(NSString *name, BOOL *stop) {
             if ([name containsString:@"SectionID.pinned"]) return [regular removeAllObjects];
             NSString *rowTab = DPTabIn(name);
@@ -74,7 +85,7 @@ BOOL DPOnlyListedTab(NSString *tab, NSString *closing, NSWindow *window) {
 
 NSString *DPVerifyHiddenRows(void) {
     for (NSCollectionView *list in DPFindViews(DPDiaTabListCollection)) {
-        if (list.isHiddenOrHasHiddenAncestor) continue;
+        if (list.isHiddenOrHasHiddenAncestor || DPInInactiveSidebarPage(list)) continue;
         for (NSIndexPath *path in list.indexPathsForVisibleItems) {
             NSView *row = [list itemAtIndexPath:path].view;
             NSString *tab = DPTabIn(DPRowName(list, path));

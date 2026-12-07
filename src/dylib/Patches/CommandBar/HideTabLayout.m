@@ -16,9 +16,20 @@ static NSInteger DPItemCount(NSCollectionView *list) {
     return count;
 }
 
+static BOOL DPListOnInactivePage(NSView *view) {
+    for (NSView *cur = view; cur; cur = cur.superview) {
+        const char *name = class_getName(object_getClass(cur));
+        if (strstr(name, "PageHostingView")) {
+            BOOL *accepts = DPIvar(cur, "acceptsHitTesting");
+            return accepts && !*accepts;
+        }
+    }
+    return NO;
+}
+
 void DPFreezeLists(NSWindow *window) {
     for (NSCollectionView *list in DPFindViews(DPDiaTabListCollection)) {
-        if (list.window != window || DPGet(list, &DPFrozenKey)) continue;
+        if (list.window != window || DPGet(list, &DPFrozenKey) || DPListOnInactivePage(list)) continue;
         NSMutableDictionary<NSString *, NSValue *> *frames = [NSMutableDictionary dictionary];
         for (NSInteger section = 0; section < list.numberOfSections; section++)
             for (NSInteger item = 0; item < [list numberOfItemsInSection:section]; item++) {
