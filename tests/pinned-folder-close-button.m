@@ -152,6 +152,13 @@ int main(void) {
         [folder mouseExited:Move()];
         CHECK(!ShowsButton(folder), "leaving the folder hides the close button");
 
+        PointAt(window, folder, 19);
+        [folder mouseEntered:Move()];
+        PointAt(window, folder, 60);
+        DPHeaderHover *hover = DPGet(folder->$__lazy_storage_$_headerContentView, &DPHeaderHoverKey);
+        [hover mouseExited:Move()];
+        CHECK(!ShowsButton(folder), "leaving the header for a tab inside the folder hides the close button");
+
         PointAt(window, group, 19);
         [group mouseEntered:Move()];
         CHECK(!ShowsButton(group), "an unpinned group keeps only Dia's own close button");

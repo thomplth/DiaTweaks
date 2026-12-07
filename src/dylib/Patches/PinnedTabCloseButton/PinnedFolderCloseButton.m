@@ -1,6 +1,6 @@
 #import "Patches/PinnedTabCloseButton/PinnedTabs.h"
 
-static char DPFolderButtonKey;
+static char DPFolderButtonKey, DPHeaderHoverKey;
 static BOOL DPCapturingMenu;
 static NSMenu *DPCapturedMenu;
 
@@ -61,6 +61,28 @@ static NSColor *DPFolderTint(NSView *cell) {
     return [chevron isKindOfClass:NSImageView.class] ? [chevron contentTintColor] : nil;
 }
 
+static void DPSyncFolderButton(NSView *cell);
+
+@interface DPHeaderHover : NSObject
+@property(weak) NSView *cell;
+@end
+
+@implementation DPHeaderHover
+- (void)mouseEntered:(NSEvent *)event { if (self.cell) DPSyncFolderButton(self.cell); }
+- (void)mouseExited:(NSEvent *)event { if (self.cell) DPSyncFolderButton(self.cell); }
+@end
+
+// The cell's own tracking misses the pointer leaving the header for a tab inside the folder, leaving the button up.
+static void DPTrackHeader(NSView *cell, NSView *header) {
+    DPHeaderHover *hover = DPGet(header, &DPHeaderHoverKey);
+    if (hover) return (void)(hover.cell = cell);
+    hover = [DPHeaderHover new];
+    hover.cell = cell;
+    DPSet(header, &DPHeaderHoverKey, hover);
+    NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    [header addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:hover userInfo:nil]];
+}
+
 static NSButton *DPMakeFolderButton(void) {
     static DPFolderCloseTarget *target;
     if (!target) target = [DPFolderCloseTarget new];
@@ -78,7 +100,9 @@ static NSButton *DPMakeFolderButton(void) {
 static void DPSyncFolderButton(NSView *cell) {
     NSView *header = DPFolderHeader(cell);
     NSButton *button = DPGet(cell, &DPFolderButtonKey);
-    BOOL show = DPPinnedTabCloseButton.on && header && DPIsPinnedFolder(cell) && DPPointerOn(header);
+    BOOL folder = DPPinnedTabCloseButton.on && header && DPIsPinnedFolder(cell);
+    if (folder) DPTrackHeader(cell, header);
+    BOOL show = folder && DPPointerOn(header);
     if (show) {
         if (!button) DPSet(cell, &DPFolderButtonKey, button = DPMakeFolderButton());
         if (button.superview != header) [header addSubview:button];
