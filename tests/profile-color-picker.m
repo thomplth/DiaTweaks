@@ -176,54 +176,147 @@ typedef struct {
 @implementation _TtC12ColorPalette22NeutralThemeSwatchView
 @end
 
-// Dia's ThemeOptionButton: 24pt circle, ring layer outset 3pt, isSelected/showsEditIcon stored as plain ivars.
-@interface _TtC12ColorPalette17ThemeOptionButton : NSButton {
-@public
-    uint8_t theme[33];
-    CALayer *selectionRingLayer;
-    NSView *neutralFillView;
-    NSImageView *editIconView;
-    BOOL isSelected;
-    BOOL showsEditIcon;
-}
-@end
+static BOOL gDia161;
 
-@implementation _TtC12ColorPalette17ThemeOptionButton
-- (instancetype)initWithTag:(uint8_t)tag dimension:(CGFloat)dimension {
-    if (!(self = [super initWithFrame:NSMakeRect(0, 0, dimension, dimension)])) return nil;
-    theme[32] = tag;
-    self.wantsLayer = YES;
-    self.layer.masksToBounds = NO;
-    selectionRingLayer = [CALayer layer];
-    selectionRingLayer.borderColor = NSColor.controlAccentColor.CGColor;
-    selectionRingLayer.opacity = 0;
-    [self.layer addSublayer:selectionRingLayer];
-    neutralFillView = [[_TtC12ColorPalette22NeutralThemeSwatchView alloc] initWithFrame:self.bounds];
-    [self addSubview:neutralFillView];
-    editIconView = [NSImageView new];
-    [self addSubview:editIconView];
-    return self;
+static uint8_t *DPTestIvarBytes(id object, const char *name) {
+    Ivar ivar = class_getInstanceVariable(object_getClass(object), name);
+    return ivar ? (uint8_t *)(__bridge void *)object + ivar_getOffset(ivar) : NULL;
 }
-- (id)safeSwiftValueForKey:(NSString *)key {
-    if ([key isEqualToString:@"isSelected"]) return @(isSelected);
-    if ([key isEqualToString:@"showsEditIcon"]) return @(showsEditIcon);
+
+static id DPTestGetObjIvar(id object, const char *name) {
+    uint8_t *slot = DPTestIvarBytes(object, name);
+    if (!slot) return nil;
+    void *ptr = NULL;
+    memcpy(&ptr, slot, sizeof(ptr));
+    return (__bridge id)ptr;
+}
+
+static void DPTestSetObjIvar(id object, const char *name, id value) {
+    uint8_t *slot = DPTestIvarBytes(object, name);
+    if (!slot) return;
+    void *ptr = (__bridge void *)value;
+    memcpy(slot, &ptr, sizeof(ptr));
+}
+
+static BOOL DPTestButtonSelected(NSButton *button) {
+    BOOL *flag = (BOOL *)DPTestIvarBytes(button, "isSelected");
+    return flag ? *flag : NO;
+}
+
+static void DPTestButtonSetSelected(NSButton *button, BOOL selected) {
+    BOOL *flag = (BOOL *)DPTestIvarBytes(button, "isSelected");
+    if (flag) *flag = selected;
+}
+
+static BOOL DPTestButtonEditsIntensity(NSButton *button) {
+    BOOL *flag = (BOOL *)DPTestIvarBytes(button, gDia161 ? "editsThemeIntensity" : "showsEditIcon");
+    return flag ? *flag : NO;
+}
+
+static void DPTestButtonSetEditsIntensity(NSButton *button, BOOL edits) {
+    BOOL *flag = (BOOL *)DPTestIvarBytes(button, gDia161 ? "editsThemeIntensity" : "showsEditIcon");
+    if (flag) *flag = edits;
+}
+
+static CALayer *DPTestButtonRingLayer(NSButton *button) {
+    return (CALayer *)DPTestGetObjIvar(button, "$__lazy_storage_$_selectionRingLayer");
+}
+
+static uint8_t DPTestButtonEffectiveTag(NSButton *button) {
+    uint8_t *theme = DPTestIvarBytes(button, "theme");
+    if (!theme) return 0xff;
+    if (gDia161) {
+        uint64_t payload = 0;
+        memcpy(&payload, theme, sizeof(payload));
+        return payload == 0 ? 9 : theme[56];
+    }
+    return theme[32];
+}
+
+static id DPTestThemeOption_safeSwiftValueForKey(id self, SEL _cmd, NSString *key) {
+    if ([key isEqualToString:@"isSelected"]) return @(DPTestButtonSelected(self));
+    if ([key isEqualToString:@"showsEditIcon"] || [key isEqualToString:@"editsThemeIntensity"]) {
+        BOOL *flag = (BOOL *)DPTestIvarBytes(self, key.UTF8String);
+        return flag ? @(*flag) : nil;
+    }
     return nil;
 }
-- (BOOL)wantsUpdateLayer { return YES; }
-- (void)layout {
-    [super layout];
+
+static BOOL DPTestThemeOption_wantsUpdateLayer(id self, SEL _cmd) { return YES; }
+
+static void DPTestThemeOption_layout(NSButton *self, SEL _cmd) {
+    struct objc_super sup = {.receiver = self, .super_class = NSButton.class};
+    ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, @selector(layout));
     CGFloat side = NSHeight(self.bounds);
     self.layer.cornerRadius = side / 2;
+    NSView *neutralFillView = DPTestGetObjIvar(self, "neutralFillView");
     neutralFillView.frame = self.bounds;
-    selectionRingLayer.bounds = CGRectMake(0, 0, side + 6, side + 6);
-    selectionRingLayer.position = CGPointMake(NSMidX(self.bounds), NSMidY(self.bounds));
-    selectionRingLayer.cornerRadius = (side + 6) / 2;
-    selectionRingLayer.borderWidth = 0.5;
+    CALayer *ring = DPTestButtonRingLayer(self);
+    ring.bounds = CGRectMake(0, 0, side + 6, side + 6);
+    ring.position = CGPointMake(NSMidX(self.bounds), NSMidY(self.bounds));
+    ring.cornerRadius = (side + 6) / 2;
+    ring.borderWidth = 0.5;
 }
-- (void)updateLayer {
-    selectionRingLayer.opacity = isSelected ? 1 : 0;
+
+static void DPTestThemeOption_updateLayer(NSButton *self, SEL _cmd) {
+    DPTestButtonRingLayer(self).opacity = DPTestButtonSelected(self) ? 1 : 0;
 }
-@end
+
+static void DPRegisterThemeOptionButtonClass(BOOL dia161) {
+    Class cls = objc_allocateClassPair(NSButton.class, "_TtC12ColorPalette17ThemeOptionButton", 0);
+    Check(cls != Nil, @"allocate _TtC12ColorPalette17ThemeOptionButton");
+    if (dia161) {
+        class_addIvar(cls, "theme", 57, 3, "[57C]");
+        class_addIvar(cls, "$__lazy_storage_$_selectionRingLayer", sizeof(id), 3, "@");
+        class_addIvar(cls, "neutralFillView", sizeof(id), 3, "@");
+        class_addIvar(cls, "isSelected", sizeof(BOOL), 0, "B");
+        class_addIvar(cls, "editsThemeIntensity", sizeof(BOOL), 0, "B");
+    } else {
+        class_addIvar(cls, "theme", 33, 3, "[33C]");
+        class_addIvar(cls, "$__lazy_storage_$_selectionRingLayer", sizeof(id), 3, "@");
+        class_addIvar(cls, "neutralFillView", sizeof(id), 3, "@");
+        class_addIvar(cls, "editIconView", sizeof(id), 3, "@");
+        class_addIvar(cls, "isSelected", sizeof(BOOL), 0, "B");
+        class_addIvar(cls, "showsEditIcon", sizeof(BOOL), 0, "B");
+    }
+    class_addMethod(cls, @selector(safeSwiftValueForKey:), (IMP)DPTestThemeOption_safeSwiftValueForKey, "@@:@");
+    class_addMethod(cls, @selector(wantsUpdateLayer), (IMP)DPTestThemeOption_wantsUpdateLayer, "B@:");
+    class_addMethod(cls, @selector(layout), (IMP)DPTestThemeOption_layout, "v@:");
+    class_addMethod(cls, @selector(updateLayer), (IMP)DPTestThemeOption_updateLayer, "v@:");
+    objc_registerClassPair(cls);
+}
+
+static NSButton *DPMakeThemeOptionButton(uint8_t tag, uint64_t payload, CGFloat dimension) {
+    Class cls = objc_getClass("_TtC12ColorPalette17ThemeOptionButton");
+    NSButton *button = [[cls alloc] initWithFrame:NSMakeRect(0, 0, dimension, dimension)];
+    uint8_t *theme = DPTestIvarBytes(button, "theme");
+    if (gDia161) {
+        memset(theme, 0, 57);
+        memcpy(theme, &payload, sizeof(payload));
+        if (payload != 0) theme[32] = (uint8_t)(tag ^ 0x55);
+        theme[56] = tag;
+    } else {
+        memset(theme, 0, 33);
+        memcpy(theme, &payload, sizeof(payload));
+        theme[32] = tag;
+    }
+    button.wantsLayer = YES;
+    button.layer.masksToBounds = NO;
+    CALayer *ring = [CALayer layer];
+    ring.borderColor = NSColor.controlAccentColor.CGColor;
+    ring.opacity = 0;
+    [button.layer addSublayer:ring];
+    DPTestSetObjIvar(button, "$__lazy_storage_$_selectionRingLayer", ring);
+    NSView *neutralFillView = [[_TtC12ColorPalette22NeutralThemeSwatchView alloc] initWithFrame:button.bounds];
+    [button addSubview:neutralFillView];
+    DPTestSetObjIvar(button, "neutralFillView", neutralFillView);
+    if (!gDia161) {
+        NSImageView *editIconView = [NSImageView new];
+        [button addSubview:editIconView];
+        DPTestSetObjIvar(button, "editIconView", editIconView);
+    }
+    return button;
+}
 
 // Dia's ThemePickerView: NSStackView of ThemeOptionButtons, spacing 12, EqualSpacing, pinned to its edges.
 @interface _TtC12ColorPalette15ThemePickerView : NSView {
@@ -262,8 +355,10 @@ typedef struct {
         [_stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
     ]];
     NSMutableArray *made = [NSMutableArray array];
-    for (uint8_t tag = 0; tag < 8; tag++) {
-        _TtC12ColorPalette17ThemeOptionButton *button = [[_TtC12ColorPalette17ThemeOptionButton alloc] initWithTag:tag dimension:dimension];
+    for (uint8_t i = 0; i < 8; i++) {
+        uint8_t tag = gDia161 ? (i == 0 ? 0 : (uint8_t)(i - 1)) : i;
+        uint64_t payload = (gDia161 && i > 0) ? 1 : 0;
+        NSButton *button = DPMakeThemeOptionButton(tag, payload, dimension);
         button.translatesAutoresizingMaskIntoConstraints = NO;
         [NSLayoutConstraint activateConstraints:@[
             [button.widthAnchor constraintEqualToConstant:dimension],
@@ -279,13 +374,13 @@ typedef struct {
 }
 - (BOOL)isFlipped { return YES; }
 - (void)themeClicked:(id)sender {
-    _TtC12ColorPalette17ThemeOptionButton *button = sender;
-    if (button->isSelected && button->showsEditIcon) {
+    NSButton *button = sender;
+    if (DPTestButtonSelected(button) && DPTestButtonEditsIntensity(button)) {
         self.dialCount++;
         return;
     }
-    selectedThemeName = button->theme[32];
-    for (_TtC12ColorPalette17ThemeOptionButton *other in buttons) other->isSelected = (other->theme[32] == selectedThemeName);
+    selectedThemeName = DPTestButtonEffectiveTag(button);
+    for (NSButton *other in buttons) DPTestButtonSetSelected(other, DPTestButtonEffectiveTag(other) == selectedThemeName);
     self.selectCount++;
 }
 @end
@@ -321,8 +416,8 @@ typedef struct {
 
     [group addSubview:stack];
     [self.view addSubview:group];
-    picker->selectedThemeName = 0;
-    ((_TtC12ColorPalette17ThemeOptionButton *)picker->buttons[0])->isSelected = YES;
+    picker->selectedThemeName = gDia161 ? 9 : 0;
+    DPTestButtonSetSelected(picker->buttons[0], YES);
     self.themePicker = picker;
     self.formRows = stack;
 }
@@ -339,7 +434,7 @@ static BOOL DPColorsMatchHex(NSArray *cgColors, NSString *hex) {
     return [[DPHexFromColor(bottom) uppercaseString] isEqualToString:[hex uppercaseString]];
 }
 
-static _TtC12ColorPalette17ThemeOptionButton *DPPreset(_TtC12ColorPalette15ThemePickerView *picker, NSUInteger index) {
+static NSButton *DPPreset(_TtC12ColorPalette15ThemePickerView *picker, NSUInteger index) {
     return picker->buttons[index];
 }
 
@@ -368,9 +463,20 @@ static BOOL DPCircleShowsPlus(DPProfileColorCircle *circle) {
 }
 
 static void DPAssertPresetsUnselected(_TtC12ColorPalette15ThemePickerView *picker, NSString *what) {
-    for (_TtC12ColorPalette17ThemeOptionButton *button in picker->buttons) {
+    for (NSButton *button in picker->buttons) {
         [button updateLayer];
-        Check(button->isSelected == NO && button->selectionRingLayer.opacity == 0, [NSString stringWithFormat:@"%@: preset %d ring hidden", what, button->theme[32]]);
+        Check(DPTestButtonSelected(button) == NO && DPTestButtonRingLayer(button).opacity == 0,
+              [NSString stringWithFormat:@"%@: preset %d ring hidden", what, DPTestButtonEffectiveTag(button)]);
+    }
+}
+
+static void DPAssertOnlyPresetSelected(_TtC12ColorPalette15ThemePickerView *picker, NSUInteger expected, NSString *what) {
+    for (NSUInteger i = 0; i < picker->buttons.count; i++) {
+        NSButton *button = picker->buttons[i];
+        [button updateLayer];
+        BOOL want = (i == expected);
+        Check(DPTestButtonSelected(button) == want && DPTestButtonRingLayer(button).opacity == (want ? 1 : 0),
+              [NSString stringWithFormat:@"%@: preset %lu selected=%d", what, (unsigned long)i, want]);
     }
 }
 
@@ -602,7 +708,7 @@ static void TestTint(void) {
     tintA.diaAlpha = 0.0;
     [tintA updateLayer];
     tintA.diaAlpha = 0.75;
-    [pane.themePicker themeClicked:((_TtC12ColorPalette17ThemeOptionButton *)pane.themePicker->buttons[3])];
+    [pane.themePicker themeClicked:DPPreset(pane.themePicker, 3)];
     [tintA updateLayer];
     Check(fabs(gradA.alphaValue - 0.75) < 0.01, @"clicking Colored preset after Neutral+Custom keeps preset alpha 0.75");
 
@@ -655,7 +761,7 @@ static void TestCircleAndSelection(void) {
 
     Check(DPCircleShowsPlus(circle), @"unset: plus glyph shown");
     Check(DPRingOf(circle).opacity == 0, @"unset: ninth circle has no ring");
-    Check(DPPreset(picker, 0)->isSelected == YES, @"unset: Dia's preset keeps its selection");
+    Check(DPTestButtonSelected(DPPreset(picker, 0)) == YES, @"unset: Dia's preset keeps its selection");
 
     [circle applyHex:@"#2A9D8F" fromField:NO];
     Check([DPProfileHexForSpace(@"space-A") isEqualToString:@"#2A9D8F"], @"custom hex persisted");
@@ -669,22 +775,22 @@ static void TestCircleAndSelection(void) {
     [circle applyHex:@"#2A9D8F" fromField:NO];
     DPAssertPresetsUnselected(picker, @"active");
 
-    _TtC12ColorPalette17ThemeOptionButton *neutral = DPPreset(picker, 0);
-    neutral->showsEditIcon = YES;
+    NSButton *neutral = DPPreset(picker, 0);
+    DPTestButtonSetEditsIntensity(neutral, YES);
     [picker themeClicked:neutral];
     Check(picker.dialCount == 0, @"switch-back click does not open Dia's intensity dial");
     Check(DPProfileHexForSpace(@"space-A") == nil, @"switch-back click clears the custom color");
     Check(DPCircleShowsPlus(circle) && DPRingOf(circle).opacity == 0, @"switch-back click returns the ninth circle to plus without a ring");
-    Check(neutral->isSelected == YES, @"switch-back click selects the clicked preset");
+    Check(DPTestButtonSelected(neutral) == YES, @"switch-back click selects the clicked preset");
 
     [picker themeClicked:neutral];
     Check(picker.dialCount == 1, @"already-selected preset still opens the intensity dial when no custom color is set");
 
     [circle applyHex:@"#2A9D8F" fromField:NO];
-    _TtC12ColorPalette17ThemeOptionButton *other = DPPreset(picker, 3);
+    NSButton *other = DPPreset(picker, 3);
     [picker themeClicked:other];
     Check(DPProfileHexForSpace(@"space-A") == nil, @"preset click clears the custom color");
-    Check(other->isSelected == YES && neutral->isSelected == NO, @"preset click moves Dia's selection");
+    Check(DPTestButtonSelected(other) == YES && DPTestButtonSelected(neutral) == NO, @"preset click moves Dia's selection");
     Check(DPCircleShowsPlus(circle), @"preset click empties the ninth circle");
 
     [pane rebuildForm];
@@ -776,7 +882,7 @@ static void TestPopover(void) {
     [circle applyHex:@"#2A9D8F" fromField:NO];
     [circle clearColor];
     Check(DPProfileHexForSpace(@"space-A") == nil && !circle.popoverOpen, @"clear button empties the color and closes the popover");
-    Check(DPPreset(picker, 0)->isSelected == YES, @"clearing restores Dia's preset selection");
+    Check(DPTestButtonSelected(DPPreset(picker, 0)) == YES, @"clearing restores Dia's preset selection");
 
     [circle applyHex:@"#2A9D8F" fromField:NO];
     [circle mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1]];
@@ -1062,13 +1168,75 @@ static void TestTintCachingAndPerf(void) {
     method_exchangeImplementations(origBlend, swizBlend);
 }
 
-int main(void) {
+static void TestDia161PresetSelection(void) {
+    Class cls = objc_getClass("_TtC12ColorPalette17ThemeOptionButton");
+    Ivar themeIvar = class_getInstanceVariable(cls, "theme");
+    Ivar ringIvar = class_getInstanceVariable(cls, "$__lazy_storage_$_selectionRingLayer");
+    Check(themeIvar && ringIvar && ivar_getOffset(ringIvar) - ivar_getOffset(themeIvar) == 64,
+          @"Dia 1.61 ThemeOptionButton theme ivar spans 64 bytes (tag at byte 56)");
+
+    DPProfileColorPicker.on = NO;
+    DPSetProfileHexForSpace(@"space-A", nil);
+    NSWindow *settingsWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 500)
+                                                        styleMask:NSWindowStyleMaskTitled
+                                                          backing:NSBackingStoreBuffered defer:NO];
+    settingsWin.releasedWhenClosed = NO;
+    _TtC11Preferences44DiaProfileDetailPreferencePaneViewController *pane = [_TtC11Preferences44DiaProfileDetailPreferencePaneViewController new];
+    pane.spaceID = @"space-A";
+    [settingsWin.contentView addSubview:pane.view];
+    DPProfileColorPicker.on = YES;
+    DPProfileColorPicker.apply(&DPProfileColorPicker);
+
+    _TtC12ColorPalette15ThemePickerView *picker = pane.themePicker;
+    DPProfileColorCircle *circle = (DPProfileColorCircle *)picker.stack.arrangedSubviews.lastObject;
+    Check(picker->selectedThemeName == 9, @"1.61 initial preset is Neutral (selectedThemeName == 9)");
+    DPAssertOnlyPresetSelected(picker, 0, @"1.61 initial Neutral");
+
+    // Neutral active -> opening popover hides Neutral's ring; closing restores only Neutral (not Colored 0).
+    [circle mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1]];
+    DPAssertPresetsUnselected(picker, @"1.61 Neutral popover open");
+    [circle closePopover];
+    DPAssertOnlyPresetSelected(picker, 0, @"1.61 Neutral restored on popover close");
+
+    // Neutral active -> custom color hides Neutral's ring; clearing restores only Neutral (Colored 0 stays unselected).
+    [circle applyHex:@"#2A9D8F" fromField:NO];
+    DPAssertPresetsUnselected(picker, @"1.61 Neutral custom color active");
+    [circle clearColor];
+    DPAssertOnlyPresetSelected(picker, 0, @"1.61 Neutral restored on clear");
+
+    // Colored 0 active -> custom color hides all; clearing restores ONLY Colored 0 (button 1), Neutral (button 0) stays unselected.
+    [picker themeClicked:DPPreset(picker, 1)];
+    Check(picker->selectedThemeName == 0, @"1.61 clicking button 1 selects Colored 0");
+    DPAssertOnlyPresetSelected(picker, 1, @"1.61 Colored 0 selected");
+    [circle applyHex:@"#E76F51" fromField:NO];
+    DPAssertPresetsUnselected(picker, @"1.61 Colored 0 custom color active");
+    [circle clearColor];
+    DPAssertOnlyPresetSelected(picker, 1, @"1.61 Colored 0 restored on clear");
+
+    // Clicking any preset (Neutral or Colored 0..6) while custom color is active clears custom color and selects ONLY that preset.
+    for (NSUInteger i = 0; i < 8; i++) {
+        [circle applyHex:@"#264653" fromField:NO];
+        DPAssertPresetsUnselected(picker, [NSString stringWithFormat:@"1.61 custom active before preset %lu", (unsigned long)i]);
+        [picker themeClicked:DPPreset(picker, i)];
+        Check(DPProfileHexForSpace(@"space-A") == nil,
+              [NSString stringWithFormat:@"1.61 clicking preset %lu clears custom color", (unsigned long)i]);
+        DPAssertOnlyPresetSelected(picker, i, [NSString stringWithFormat:@"1.61 clicked preset %lu", (unsigned long)i]);
+    }
+
+    DPProfileColorPicker.on = NO;
+    DPProfileColorPicker.apply(&DPProfileColorPicker);
+    [settingsWin close];
+}
+
+int main(int argc, char **argv) {
     @autoreleasepool {
+        gDia161 = argc > 1 && strcmp(argv[1], "--dia-161") == 0;
         unsetenv("DIATWEAKS_DOMAIN");
         Method orig = class_getInstanceMethod(NSUserDefaults.class, @selector(initWithSuiteName:));
         Method swiz = class_getInstanceMethod(NSUserDefaults.class, @selector(dp_testInitWithSuiteName:));
         method_exchangeImplementations(orig, swiz);
 
+        DPRegisterThemeOptionButtonClass(gDia161);
         [NSApplication sharedApplication];
         TestHexParsingAndFormatting();
         TestTint();
@@ -1077,13 +1245,31 @@ int main(void) {
         TestPopover();
         TestRingRendersOutsideTheSwatch();
         TestWheelIsAngular();
+        if (gDia161) TestDia161PresetSelection();
 
         [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:DPTestSuiteName()];
         if (failures) {
-            printf("%d profile-color-picker test(s) failed\n", failures);
+            printf("%d profile-color-picker%s test(s) failed\n", failures, gDia161 ? " (--dia-161)" : "");
             return 1;
         }
-        printf("all profile-color-picker tests passed\n");
+        if (!gDia161 && argc == 1) {
+            fflush(stdout);
+            NSString *exe = NSBundle.mainBundle.executablePath ?: @(argv[0]);
+            NSTask *task = [NSTask new];
+            task.executableURL = [NSURL fileURLWithPath:exe];
+            task.arguments = @[ @"--dia-161" ];
+            NSError *error = nil;
+            if (![task launchAndReturnError:&error]) {
+                printf("FAIL: launch --dia-161: %s\n", error.localizedDescription.UTF8String);
+                return 1;
+            }
+            [task waitUntilExit];
+            if (task.terminationReason != NSTaskTerminationReasonExit || task.terminationStatus != 0) {
+                printf("FAIL: --dia-161 exited with status %d\n", task.terminationStatus);
+                return 1;
+            }
+        }
+        printf("all profile-color-picker%s tests passed\n", gDia161 ? " (--dia-161)" : "");
         return 0;
     }
 }

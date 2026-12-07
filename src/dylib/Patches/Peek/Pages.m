@@ -287,6 +287,26 @@ static id DPPeekMakePage(NSWindow *window, id source, void (^attach)(id page)) {
     return page;
 }
 
+// A page for Dia's own Peek, made from the source's factory like a warm page but handed straight to Dia, so it counts as a tab page.
+id DPPeekMakeNativePage(NSWindow *window, id source, NSURL *url) {
+    id page = DPPeekMakePage(window, source, ^(id page) {});
+    if (!page) return nil;
+    DPPeekMarkNonTab(page, NO);
+    DPPeekTrackPage(page);
+    DPPeekLoad(page, url);
+    return page;
+}
+
+// Dia's Shift-click ends with its delegate taking a new page with Peek's disposition, and Dia opens its own Peek over the source.
+BOOL DPPeekOpenInDia(id delegate, id source, NSURL *url) {
+    SEL adopt = @selector(webContents:didCreateNewWebContent:targetURL:disposition:);
+    if (!source || !DPIsWebURL(url) || ![delegate respondsToSelector:adopt]) return NO;
+    id page = DPPeekMakeNativePage(DPPeekWindowOf(source), source, url);
+    if (!page) return NO;
+    ((void (*)(id, SEL, id, id, NSURL *, NSInteger))objc_msgSend)(delegate, adopt, source, page, url, (NSInteger)DPPeekDisposition);
+    return YES;
+}
+
 // A warmed page holds a hidden renderer, and Chromium only reports a link once, so leaving it unopened must not keep it alive.
 static void DPPeekArmCool(NSWindow *window, DPPeekWarmSlot *slot) {
     NSUInteger stamp = ++slot.stamp;

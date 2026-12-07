@@ -1,7 +1,23 @@
 #import <objc/runtime.h>
 
-// Dia 1.60 renamed Peek's host view and controller. A test built with -DDP_TEST_DIA_160 stands in for them under the 1.60 names,
-// and one built without it under the 1.59 names, so the same checks run against both.
+// Dia 1.60 renamed Peek's host view and controller; Dia 1.61 made four host view ivars lazy and renamed expanded to isExpanded.
+#ifdef DP_TEST_DIA_161
+#ifndef DP_TEST_DIA_160
+#define DP_TEST_DIA_160 1
+#endif
+#define DPTestHostTransition(h) ((h)->$__lazy_storage_$_transitionView)
+#define DPTestHostCard(h)       ((h)->$__lazy_storage_$_cardView)
+#define DPTestHostContainer(h)  ((h)->$__lazy_storage_$_contentContainerView)
+#define DPTestHostSource(h)     ((h)->$__lazy_storage_$_transitionSourceImageView)
+#define DPTestHostExpanded(h)   ((h)->isExpanded)
+#else
+#define DPTestHostTransition(h) ((h)->transitionView)
+#define DPTestHostCard(h)       ((h)->cardView)
+#define DPTestHostContainer(h)  ((h)->contentContainerView)
+#define DPTestHostSource(h)     ((h)->transitionSourceImageView)
+#define DPTestHostExpanded(h)   ((h)->expanded)
+#endif
+
 #ifdef DP_TEST_DIA_160
 #define DPTestPeekHostView       _TtC15TabPresentation12PeekHostView
 #define DPTestPeekViewController _TtC15TabPresentation18PeekViewController

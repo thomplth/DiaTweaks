@@ -187,6 +187,7 @@ BOOL DPShowSpare(NSWindow *window) {
     overlay.returnTab = front;
     overlay.picked = NO;
     overlay.startURL = DPValueForKey(overlay.openedTab, @"URL");
+    DPNoteBarStart(overlay);
     NSTextView *text = DPBarText(overlay);
     if (DPCommandBarKeepText.on) [text selectAll:nil];
     else [text insertText:@"" replacementRange:NSMakeRange(0, text.string.length)];

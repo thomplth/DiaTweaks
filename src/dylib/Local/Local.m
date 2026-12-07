@@ -257,9 +257,9 @@ static NSString *DPLocalPrepareDylib(NSString *path, NSString *identifier, NSStr
     [files createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
     [files removeItemAtPath:temporary error:NULL];
     if (![files copyItemAtPath:path toPath:temporary error:NULL]) return DPLocalFail(error, @"Couldn’t copy it into the cache.", nil);
-    removexattr(temporary.fileSystemRepresentation, "com.apple.quarantine", 0);
     if (!DPLocalRun(@[ @"/usr/bin/codesign", @"--force", @"--sign", @"-", temporary ]))
         return DPLocalFail(error, @"Couldn’t sign it, so macOS won’t load it.", temporary);
+    removexattr(temporary.fileSystemRepresentation, "com.apple.quarantine", 0);
     if (rename(temporary.fileSystemRepresentation, copy.fileSystemRepresentation) != 0)
         return DPLocalFail(error, @"Couldn’t put the signed tweak in place.", temporary);
     return copy;
@@ -277,8 +277,10 @@ static void DPLocalMake(NSMutableDictionary *job, NSString *pch) {
     [NSFileManager.defaultManager createDirectoryAtPath:output.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:NULL];
     [NSFileManager.defaultManager removeItemAtPath:temporary error:NULL];
     // Rename over the old file: a running Dia may still have it mapped, and rename never disturbs that.
-    if (DPLocalCompile(job[@"sources"], job[@"includeDirs"], job[@"defines"], pch, temporary, &error)
-        && rename(temporary.fileSystemRepresentation, output.fileSystemRepresentation) == 0) {
+    BOOL built = DPLocalCompile(job[@"sources"], job[@"includeDirs"], job[@"defines"], pch, temporary, &error);
+    // Dia quarantines what clang writes for it, and macOS won't load a quarantined ad-hoc dylib.
+    if (built) removexattr(temporary.fileSystemRepresentation, "com.apple.quarantine", 0);
+    if (built && rename(temporary.fileSystemRepresentation, output.fileSystemRepresentation) == 0) {
         job[@"dylib"] = output;
         return;
     }
@@ -321,6 +323,7 @@ static const struct mach_header_64 *DPLocalImageFor(NSString *path) {
 }
 
 static NSArray<NSValue *> *DPLocalOpen(NSString *dylib, NSString **error) {
+    removexattr(dylib.fileSystemRepresentation, "com.apple.quarantine", 0);
     void *handle = dlopen(dylib.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
     if (!handle) return DPLocalFail(error, [NSString stringWithFormat:@"Couldn’t load it: %s", dlerror()], nil);
     const struct mach_header_64 *header = DPLocalImageFor(dylib);

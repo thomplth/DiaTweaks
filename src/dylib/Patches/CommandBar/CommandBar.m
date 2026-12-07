@@ -1,4 +1,5 @@
 #import "StdPatch/StdPatch.h"
+#import <dlfcn.h>
 #import <objc/message.h>
 #import "Patches/CommandBar/Tabs.h"
 #import "Patches/CommandBar/AutoPip.h"
@@ -518,10 +519,71 @@ static void DPCloseOnNewLayout(NSWindow *window) {
     if (DPSpareIn(window) && DPHasStrip(window)) DPDropSpare(window);
 }
 
-// A result is opening in the bar's tab; a chat loads no page, so Dia emptying the bar counts too.
+static void *DPIvarSpan(id object, const char *name, size_t size) {
+    Class cls = object ? object_getClass(object) : Nil;
+    Ivar ivar = cls ? class_getInstanceVariable(cls, name) : NULL;
+    ptrdiff_t offset = ivar ? ivar_getOffset(ivar) : -1;
+    if (offset < 0 || (size_t)offset + size > class_getInstanceSize(cls)) return NULL;
+    return (uint8_t *)(__bridge void *)object + offset;
+}
+
+static id DPWeakExistential(void *slot) {
+    if (!slot) return nil;
+    static void *(*loadStrong)(void *);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ loadStrong = (void *(*)(void *))dlsym(RTLD_DEFAULT, "swift_unknownObjectWeakLoadStrong"); });
+    return loadStrong ? (__bridge_transfer id)loadStrong(slot) : *(__unsafe_unretained id *)slot;
+}
+
+static id DPBarController(DPCommandBarOverlay *overlay) {
+    NSView *bar = DPCommandBarPart(overlay.panel, DPDiaCommandBar)
+               ?: DPFindView(overlay.panel, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaCommandBar); });
+    __unsafe_unretained id *vmSlot = (__unsafe_unretained id *)DPIvarSpan(bar, "viewModel", sizeof(id));
+    id vm = vmSlot ? *vmSlot : nil;
+    return DPWeakExistential(DPIvarSpan(vm, "delegate", sizeof(id)));
+}
+
+static id DPPageController(id barController) {
+    return DPWeakExistential(DPIvarSpan(barController, "delegate", sizeof(id)));
+}
+
+static NSData *DPIvarData(id object, const char *name, size_t length) {
+    void *slot = DPIvarSpan(object, name, length);
+    return slot ? [NSData dataWithBytes:slot length:length] : nil;
+}
+
+void DPNoteBarStart(DPCommandBarOverlay *overlay) {
+    id cbc = DPBarController(overlay), ntpc = DPPageController(cbc);
+    overlay.startSessionID = DPIvarData(cbc, "supertabSessionID", 16);
+    overlay.startPending = DPIvarData(ntpc, "pendingCliaCommandBarResult", 16);
+}
+
+static BOOL DPChatStarted(DPCommandBarOverlay *overlay) {
+    id cbc = DPBarController(overlay);
+    if (overlay.startSessionID) {
+        NSData *now = DPIvarData(cbc, "supertabSessionID", 16);
+        if (now && ![now isEqualToData:overlay.startSessionID]) return YES;
+    }
+    id ntpc = DPPageController(cbc);
+    if (!ntpc) return NO;
+    if (overlay.startPending) {
+        NSData *now = DPIvarData(ntpc, "pendingCliaCommandBarResult", 16);
+        if (now && ![now isEqualToData:overlay.startPending]) return YES;
+    }
+    BOOL *tornDown = DPIvarSpan(ntpc, "isTornDown", sizeof(BOOL));
+    if (tornDown && *tornDown) return YES;
+    __unsafe_unretained id *vmSlot = (__unsafe_unretained id *)DPIvarSpan(ntpc, "viewModel", sizeof(id));
+    id vm = vmSlot ? *vmSlot : nil;
+    __unsafe_unretained id *onboard = (__unsafe_unretained id *)DPIvarSpan(vm, "cliaOnboardingViewModel", sizeof(id));
+    if (onboard && *onboard) return YES;
+    return NO;
+}
+
+// A result is opening in the bar's tab; a chat loads no page, so Dia emptying the bar or starting a chat counts too.
 static BOOL DPTaken(DPCommandBarOverlay *overlay, id tab) {
     NSString *url = DPValueForKey(tab, @"URL");
-    return (overlay.picked && !DPBarText(overlay).string.length) || !(url == overlay.startURL || [url isEqual:overlay.startURL]);
+    return (overlay.picked && !DPBarText(overlay).string.length) || !(url == overlay.startURL || [url isEqual:overlay.startURL])
+        || DPChatStarted(overlay);
 }
 
 // Midway through a swipe between spaces Dia lists no tabs at all. Wait it out, but not for good.
@@ -586,7 +648,14 @@ static void DPWatchSoon(DPCommandBarOverlay *overlay, int checks) {
 
 static BOOL DPClickSubmits(DPCommandBarOverlay *overlay, NSEvent *event) {
     NSView *hit = [overlay hitTest:[overlay.superview convertPoint:event.locationInWindow fromView:nil]];
-    NSView *suggestions = DPCommandBarPart(overlay.panel, DPDiaCommandBarSuggestions), *go = DPGoButton(DPCommandBarPart(overlay.panel, DPDiaCommandBarToolbar));
+    for (NSView *view = hit; view && view != overlay.panel; view = view.superview)
+        if (DPIsKind(view, "_TtC5ARCUI15HoverableButton")) return NO;
+    NSView *suggestions = DPCommandBarPart(overlay.panel, DPDiaCommandBarSuggestions);
+    NSView *toolbar = DPCommandBarPart(overlay.panel, DPDiaCommandBarToolbar), *go = DPGoButton(toolbar);
+    NSView *group = DPCommandBarPart(overlay.panel, "_TtC15BoostCommandBar24ResponseCommandGroupView");
+    if (group && [hit isDescendantOf:group])
+        for (NSView *view = hit; view && view != group; view = view.superview)
+            if (DPIsKind(view, DPDiaCommandBarButton)) return YES;
     return (suggestions && [hit isDescendantOf:suggestions]) || (go && [hit isDescendantOf:go]);
 }
 
@@ -715,6 +784,7 @@ static DPCommandBarOverlay *DPLiftBar(NSView *page, id tabBehind) {
     DPHidePage(page, YES);
     DPFocusBar(overlay);
     overlay.keyMonitor = DPWatchKeys(overlay);
+    DPNoteBarStart(overlay);
     return overlay;
 }
 
@@ -803,6 +873,7 @@ static void DPPresentCommandBar(NSView *page, BOOL overBlank) {
     overlay.overBlank = overBlank;
     overlay.openedTab = openedTab;
     overlay.startURL = DPValueForKey(openedTab, @"URL");
+    DPNoteBarStart(overlay);
     DPSet(overlay, &DPLayoutKey, @(DPHasStrip(window)));
     DPHoldBarTab(overlay);
     if (!openedID) DPHoldBarTabOnceNamed(overlay, 10);

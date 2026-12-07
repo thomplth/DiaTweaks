@@ -31,10 +31,19 @@ BOOL DPAnimating(void) { return NO; }
 @public
     CGFloat cornerRadius;
 }
+@property BOOL syncsLayerRadiusInLayout;
 @end
 @implementation _TtC6Window20ContentContainerView
-- (void)layout {}
+- (void)layout {
+    if (self.syncsLayerRadiusInLayout) DPRoundedContent(self).layer.cornerRadius = self->cornerRadius;
+}
 - (void)updateLayer {}
+@end
+
+@interface DPTestFlippedView : NSView
+@end
+@implementation DPTestFlippedView
+- (BOOL)isFlipped { return YES; }
 @end
 
 @interface _TtC5ARCUI10ShadowView : NSView
@@ -52,6 +61,14 @@ BOOL DPAnimating(void) { return NO; }
 @end
 @implementation _TtCC14DynamicPopover28DynamicPopoverViewControllerP33_AB0357A1429F4D6D7F128058B713C93F8RootView
 @end
+
+@interface _TtC10TabSidebar17SidebarHeaderView : NSView
+@end
+@implementation _TtC10TabSidebar17SidebarHeaderView
+- (void)layout {}
+@end
+
+CGFloat DPRowLift(NSRect row, NSRect toolbar, CGFloat moved);
 
 static int failures;
 
@@ -380,6 +397,146 @@ static void TestOffCost(void) {
     [f.container removeFromSuperview];
 }
 
+static CGFloat TopOf(NSView *view, NSWindow *window) {
+    return NSHeight(window.contentView.bounds) - NSMidY([view convertRect:view.bounds toView:nil]);
+}
+
+// #644: in the sidebar layout the header's row (window buttons, sidebar toggle, profile label) sits level with the toolbar
+// beside it, so when Edge-to-Edge lifts the toolbar the row must follow it, and be put back exactly when it's off.
+static void TestSidebarHeaderFollowsToolbar(void) {
+    Check(DPRowLift(NSMakeRect(0, 557, 10, 34), NSMakeRect(0, 560, 10, 40), 6) == 6, @"row lift: up to the toolbar's centre");
+    Check(DPRowLift(NSMakeRect(0, 557, 10, 34), NSMakeRect(0, 559, 10, 40), 6) == 5, @"row lift: measured, not the padding");
+    Check(DPRowLift(NSMakeRect(0, 557, 10, 34), NSMakeRect(0, 580, 10, 40), 6) == 0, @"row lift: never past the toolbar's own lift");
+    Check(DPRowLift(NSMakeRect(0, 557, 10, 34), NSMakeRect(0, 550, 10, 40), 6) == 0, @"row lift: never down");
+
+    SetPatches(NO, NO);
+    _TtC6Window14PlatformWindow *window = MakeWindow(NSMakeSize(900, 600), NO);
+    Fixture f = MakeFixture(window, NSMakeRect(220, 6, 674, 588));
+    f.rounded.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;  // Dia keeps its toolbar at the content's top.
+    f.bar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    _TtC10TabSidebar17SidebarHeaderView *header = [[_TtC10TabSidebar17SidebarHeaderView alloc] initWithFrame:NSMakeRect(0, 550, 128, 50)];
+    NSRect stock = NSMakeRect(18, 7, 104, 34);
+    NSStackView *row = [[NSStackView alloc] initWithFrame:stock];
+    [header addSubview:row];
+    [window.contentView addSubview:header];
+    [header layout];
+    Check(NSEqualRects(row.frame, stock), @"header: off leaves Dia's row alone");
+    Check(fabs(TopOf(row, window) - TopOf(f.bar, window)) < 0.01, @"header: the fixture starts with the row level with the toolbar");
+
+    SetPatches(YES, NO);
+    [header layout];  // Dia lays the header out before it places the page.
+    Check(NSEqualRects(row.frame, stock), @"header: nothing to follow until the toolbar is lifted");
+    header.needsLayout = NO;
+    f.container.frame = NSMakeRect(220, 6, 674, 588);  // Dia places the page with Edge-to-Edge on.
+    Check(header.needsLayout, @"header: lifting the toolbar lays the header out again");
+    [header layout];
+    CGFloat lifted = 26 - TopOf(f.bar, window);
+    Check(fabs(lifted - DPWindowPadding) < 0.01, ([NSString stringWithFormat:@"header: Edge-to-Edge lifted the toolbar by its padding (%.1f)", lifted]));
+    Check(fabs(TopOf(row, window) - TopOf(f.bar, window)) < 0.01,
+          ([NSString stringWithFormat:@"header: the row follows the toolbar up (row %.1f, toolbar %.1f)", TopOf(row, window), TopOf(f.bar, window)]));
+    NSRect up = row.frame;
+    [header layout];
+    Check(NSEqualRects(row.frame, up), @"header: laying out again doesn't lift it twice");
+    row.frame = stock;
+    [header layout];
+    Check(NSEqualRects(row.frame, up), @"header: lifts the row again after Dia puts it back");
+
+    SetPatches(NO, NO);
+    header.needsLayout = NO;
+    Relayout(&DPEdgeToEdge);
+    Check(header.needsLayout, @"header: turning Edge-to-Edge off lays the header out again");
+    [header layout];
+    Check(NSEqualRects(row.frame, stock), @"header: off puts Dia's exact row frame back");
+    [header removeFromSuperview];
+    [f.container removeFromSuperview];
+}
+
+static void TestSidebarCollapseAndTopTabs(void) {
+    for (NSView *c in DPFindViews(DPDiaContentContainer)) [c removeFromSuperview];
+
+    SetPatches(YES, NO);
+    _TtC6Window14PlatformWindow *window = MakeWindow(NSMakeSize(900, 600), NO);
+    Fixture f = MakeFixture(window, NSMakeRect(220, 6, 674, 588));
+    Check(!DPCornersRound(f.rounded.layer, NO) && DPCornersRound(f.rounded.layer, YES), @"sidebar open: left corners square, right round");
+    Check(DPEdgeToEdge.verify(&DPEdgeToEdge) == nil, @"sidebar open: edge-to-edge verify passes");
+    Check(DPSquareSidebarCorners.verify(&DPSquareSidebarCorners) == nil, @"sidebar open: square corners verify passes");
+
+    [CATransaction flush];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.25;
+        context.allowsImplicitAnimation = YES;
+        f.container->cornerRadius = 10;
+        f.container.frame = NSMakeRect(6, 6, 888, 588);
+    } completionHandler:nil];
+    Check(NSEqualRects(f.container.frame, NSMakeRect(0, 0, 900, 600)), @"sidebar collapse: container expands to full window");
+    Check(!DPCornersRound(f.rounded.layer, NO) && DPCornersRound(f.rounded.layer, YES), @"sidebar collapse: left corners stay square, right round");
+    Check([f.rounded.layer animationForKey:@"cornerRadii"] == nil, @"sidebar collapse: no mid-slide cornerRadii animation");
+
+    f.container->cornerRadius = 10;
+    f.container.syncsLayerRadiusInLayout = YES;
+    [f.container layout];
+    Check(f.container->cornerRadius == 16 && f.rounded.layer.cornerRadius == 16,
+          @"sidebar collapse: layout restores 16pt cornerRadius after Dia resets ivar");
+    f.container.syncsLayerRadiusInLayout = NO;
+    f.container->cornerRadius = 10;
+    f.rounded.layer.cornerRadius = 10;
+    [f.container layout];
+    Check(f.container->cornerRadius == 16 && f.rounded.layer.cornerRadius == 16,
+          @"sidebar collapse: layout restores both ivar and layer cornerRadius without Dia syncing the layer");
+    Check(DPEdgeToEdge.verify(&DPEdgeToEdge) == nil, @"sidebar collapse: edge-to-edge verify passes");
+    Check(DPSquareSidebarCorners.verify(&DPSquareSidebarCorners) == nil, @"sidebar collapse: square corners verify passes");
+
+    DrainMain();
+    for (int i = 0; i < 6; i++) {
+        for (int j = 0; j < (i < 4 ? 3 : 2); j++) [f.container layout];
+        f.container->cornerRadius = 10;
+        f.rounded.layer.cornerRadius = 10;
+        f.container.frame = NSMakeRect(220, 6, 674, 588);
+    }
+    Check(NSEqualRects(f.container.frame, NSMakeRect(220, 0, 680, 600)) && f.rounded.layer.cornerRadius == 16,
+          @"sidebar reopen: repeated layouts interleaved with frame updates do not exhaust DPMayAdjust");
+    DrainMain();
+    f.container.frame = NSMakeRect(6, 6, 888, 588);
+
+    DPSquareSidebarCorners.on = NO;
+    DPSquareSidebarCorners.progress = 0;
+    Relayout(&DPSquareSidebarCorners);
+    Check(DPCornersRound(f.rounded.layer, NO), @"sidebar collapsed + square corners off: left corners are round");
+    Check(DPEdgeToEdge.verify(&DPEdgeToEdge) == nil && DPSquareSidebarCorners.verify(&DPSquareSidebarCorners) == nil,
+          @"sidebar collapsed + square corners off: verifies pass");
+
+    SetFullScreen(window, YES);
+    f.container.frame = NSMakeRect(6, 6, 888, 588);
+    Check(!DPCornersRound(f.rounded.layer, NO), @"sidebar collapsed + full screen + square corners off: left corners square at monitor edge");
+    Check(DPEdgeToEdge.verify(&DPEdgeToEdge) == nil && DPSquareSidebarCorners.verify(&DPSquareSidebarCorners) == nil,
+          @"sidebar collapsed + full screen + square corners off: verifies pass");
+    [f.container removeFromSuperview];
+    [window close];
+
+    SetPatches(YES, NO);
+    _TtC6Window14PlatformWindow *topWindow = MakeWindow(NSMakeSize(900, 600), NO);
+    Fixture unflipped = MakeFixture(topWindow, NSMakeRect(6, 6, 888, 552));
+    Check(!DPSidebarPage(unflipped.container), @"top tabs (unflipped): not treated as sidebar page");
+    Check(DPCornersRound(unflipped.rounded.layer, NO) && DPCornersRound(unflipped.rounded.layer, YES),
+          @"top tabs (unflipped): corners below 42pt tab strip stay round");
+    Check(DPEdgeToEdge.verify(&DPEdgeToEdge) == nil && DPSquareSidebarCorners.verify(&DPSquareSidebarCorners) == nil,
+          @"top tabs (unflipped): verifies pass");
+    [unflipped.container removeFromSuperview];
+
+    DPTestFlippedView *flippedHost = [[DPTestFlippedView alloc] initWithFrame:topWindow.contentView.bounds];
+    [topWindow.contentView addSubview:flippedHost];
+    Fixture flipped = MakeFixture(topWindow, NSMakeRect(6, 42, 888, 552));
+    [flippedHost addSubview:flipped.container];
+    flipped.container.frame = NSMakeRect(6, 42, 888, 552);
+    Check(!DPSidebarPage(flipped.container), @"top tabs (flipped): not treated as sidebar page");
+    Check(DPCornersRound(flipped.rounded.layer, NO) && DPCornersRound(flipped.rounded.layer, YES),
+          @"top tabs (flipped): corners below 42pt tab strip stay round");
+    Check(DPEdgeToEdge.verify(&DPEdgeToEdge) == nil && DPSquareSidebarCorners.verify(&DPSquareSidebarCorners) == nil,
+          @"top tabs (flipped): verifies pass");
+    [flipped.container removeFromSuperview];
+    [topWindow close];
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -395,6 +552,8 @@ int main(void) {
         TestOffLeavesDiaAlone();
         TestWindowClose();
         TestOffCost();
+        TestSidebarHeaderFollowsToolbar();
+        TestSidebarCollapseAndTopTabs();
     }
     if (failures) return 1;
     puts("PASS: per-window full-screen edge-to-edge, transitions, live toggles, corners, chat card, popover, pause, verify, and off");

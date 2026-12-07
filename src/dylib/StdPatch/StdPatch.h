@@ -175,6 +175,16 @@ BOOL DPHasLabel(NSView *view, NSString *accessibilityLabel);
 void DPRelayoutViews(NSHashTable<NSView *> *views);
 // Call before changing a frame during layout: if Dia keeps restoring it, the two loop until AppKit aborts Dia.
 BOOL DPMayAdjust(NSView *view);
+
+#define DPTopTabsButtonInset ((CGFloat)14)
+
+NSRect DPCloseButtonRect(NSRect lights, NSSize close);
+NSRect DPCloseButtonInWindow(NSView *lights);
+BOOL DPNearWindowCorner(NSRect close);
+NSRect DPSidebarRowDiaFrameFor(NSView *row, NSRect current);
+NSRect DPSidebarRowDiaFrame(NSView *row);
+void DPAssignSidebarRowFrame(NSView *row, NSRect dia, NSRect target, BOOL applyFrame);
+NSRect DPCorneredButtonsRow(NSView *row, NSView *lights, NSRect dia);
 void *DPIvar(id object, const char *name);
 id DPSwiftValue(id object, NSString *key);
 static inline id DPValueForKey(id object, NSString *key) {

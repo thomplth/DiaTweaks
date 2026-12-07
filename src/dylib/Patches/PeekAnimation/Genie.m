@@ -19,10 +19,32 @@ static CABasicAnimation *DPPeekHold(NSString *keyPath, id value, DPPeekState *st
     return hold;
 }
 
+static NSRect DPPeekDragged;
+static __weak NSWindow *DPPeekDraggedWindow;
+static CFTimeInterval DPPeekDraggedAt;
+
+void DPPeekNoteDraggedLink(NSWindow *window, NSRect screenLink) {
+    DPPeekDragged = screenLink;
+    DPPeekDraggedWindow = window;
+    DPPeekDraggedAt = CACurrentMediaTime();
+}
+
+// Only the next Peek to open in the window the link was dropped from, and only soon after, grows out of the dragged link.
+static NSRect DPPeekTakeDragged(NSWindow *window) {
+    if (!window || window != DPPeekDraggedWindow) return NSZeroRect;
+    DPPeekDraggedWindow = nil;
+    return CACurrentMediaTime() - DPPeekDraggedAt < 2 ? DPPeekDragged : NSZeroRect;
+}
+
+static BOOL DPPeekUsable(NSRect rect) { return NSWidth(rect) >= 1 && NSHeight(rect) >= 1 && isfinite(NSMinX(rect)) && isfinite(NSMinY(rect)); }
+
 // A link with no size, or none at all, still gets a card that grows from somewhere sensible.
 NSRect DPPeekLink(NSView *host, DPPeekHostInfo *info) {
     NSRect link = [host convertRect:info->sourceRect fromView:nil], card = info->expandedFrame;
-    if (NSWidth(link) >= 1 && NSHeight(link) >= 1 && isfinite(NSMinX(link)) && isfinite(NSMinY(link))) return link;
+    // Dia aims its Peek at the pointer, which for a dropped link is over the drop card, so the link the drag began on wins.
+    NSRect dragged = DPPeekStateOf(host, NO).draggedLink;
+    if (DPPeekUsable(dragged) && host.window) return [host convertRect:[host.window convertRectFromScreen:dragged] fromView:nil];
+    if (DPPeekUsable(link)) return link;
     CGFloat width = MIN(80, NSWidth(card)), height = MIN(20, NSHeight(card));
     return NSMakeRect(NSMidX(card) - width / 2, NSMidY(card) - height / 2, width, height);
 }
@@ -148,6 +170,7 @@ static DPPeekState *DPPeekPass(NSView *host, DPPeekHostInfo *info, uint64_t bit)
     DPPeekStripHost(host, info);
     state.handled = 0;
     state.opening = info->expanded;
+    if (state.opening && !reopening) state.draggedLink = DPPeekTakeDragged(host.window);
     for (int r = 0; r < 3; r++) state->startAway[r] = flying ? away[r] : rest;
     if (state.opening || !state.known) {
         CALayer *resting = state.opening ? card : card.presentationLayer ?: card;

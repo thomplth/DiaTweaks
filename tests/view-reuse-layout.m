@@ -71,8 +71,8 @@ void DPProgressColors(NSView *pane, NSString *choice, simd_float3 *primary, simd
 void DPDrawProgressShader(CAMetalLayer *layer, CGFloat progress, CGFloat cycle, simd_float3 primary, simd_float3 secondary) { gProgressDrawCalls++; }
 void DPEnforceHides(NSView *host) {}
 void DPApplyHides(DPPatch *patch) {}
+NSString *DPVerifyHides(DPPatch *patch) { return nil; }
 void DPDismissConnectAppPrompts(void) {}
-BOOL DPIsSingleAppUpsellBar(NSView *view) { return NO; }
 void DPAddLaunchFlag(NSString *flag) {}
 void DPDropLaunchFlag(NSString *flag) {}
 BOOL DPSavedOn(DPPatch *patch) { return NO; }
@@ -342,13 +342,42 @@ static void DrainMain(void) {
 - (id)safeSwiftValueForKey:(NSString *)key { return [self valueForKey:key]; }
 @end
 
+@interface DPFakePRLiveItemController : NSObject
+@property (copy) NSString *liveItem;
+@end
+@implementation DPFakePRLiveItemController
+- (id)safeSwiftValueForKey:(NSString *)key { return [self respondsToSelector:NSSelectorFromString(key)] ? [self valueForKey:key] : nil; }
+@end
+
+@interface DPFakePR160Delegate : NSObject
+@property DPFakePRLiveItemController *liveItemController;
+@property (copy) NSString *tabID;
+@end
+@implementation DPFakePR160Delegate
+- (id)safeSwiftValueForKey:(NSString *)key { return [self respondsToSelector:NSSelectorFromString(key)] ? [self valueForKey:key] : nil; }
+@end
+
+@interface DPFakeBrokenPRDelegate : NSObject
+@property (copy) NSString *tabID;
+@end
+@implementation DPFakeBrokenPRDelegate
+- (id)safeSwiftValueForKey:(NSString *)key { return [self respondsToSelector:NSSelectorFromString(key)] ? [self valueForKey:key] : nil; }
+@end
+
+@interface DPFakeAnyVM : NSObject
+@property id delegate;
+@end
+@implementation DPFakeAnyVM
+- (id)safeSwiftValueForKey:(NSString *)key { return [self valueForKey:key]; }
+@end
+
 @interface _TtC5TabUI14TabContentView : NSView {
 @public
     NSView *$__lazy_storage_$_titleView;
     NSView *subtitleView;
     NSView *subtitleIconView;
 }
-@property DPFakePRVM *viewModel;
+@property id viewModel;
 @end
 @implementation _TtC5TabUI14TabContentView
 - (id)safeSwiftValueForKey:(NSString *)key { return [self valueForKey:key]; }
@@ -815,6 +844,46 @@ static void TestPullRequestRepoAndCompactTabRows(void) {
     [layout prepareLayout];
     Check(statusLine.superview == nil && fabs(NSHeight(attrs[0].frame) - 37) < 0.1 && fabs(layout->contentHeight - 111) < 0.1,
           @"PullRequestRepo: toggle-off removes DPPRStatusLine in minimized window and restores cached layout");
+
+    _TtC6Window14PlatformWindow *win160 = [[_TtC6Window14PlatformWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 300, 200)
+                                                                                         styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    win160.fakeVisible = YES;
+    gFakeWindows = @[ win160 ];
+
+    _TtC5TabUI14TabContentView *content160 = [[_TtC5TabUI14TabContentView alloc] initWithFrame:NSMakeRect(0, 0, 220, 44)];
+    DPFakeAnyVM *vm160 = [DPFakeAnyVM new];
+    DPFakePR160Delegate *del160 = [DPFakePR160Delegate new];
+    DPFakePRLiveItemController *lic160 = [DPFakePRLiveItemController new];
+    del160.tabID = uuidA;
+    del160.liveItemController = lic160;
+    vm160.delegate = del160;
+    content160.viewModel = vm160;
+    _TtC5ARCUI27FeatheredTransitioningLabel *subWrap160 = [[_TtC5ARCUI27FeatheredTransitioningLabel alloc] initWithFrame:NSMakeRect(30, 14, 160, 14)];
+    _TtC5ARCUI24FeatheredTruncatingLabel *subLabel160 = [[_TtC5ARCUI24FeatheredTruncatingLabel alloc] initWithFrame:subWrap160.bounds];
+    [subWrap160 addSubview:subLabel160];
+    [content160 addSubview:subWrap160];
+    [win160.contentView addSubview:content160];
+
+    DPPullRequestRepo.on = YES;
+    lic160.liveItem = @".pullRequest(url: https://github.com/org/diatweaks/pull/99, author: \"alice\", status: PullRequest.Status.open(draft: false))";
+    subLabel160.stringValue = @"alice • Approved";
+    Check([subLabel160.stringValue isEqualToString:@"diatweaks #99 · Open • Approved"],
+          @"PullRequestRepo: reads Dia 1.60 liveItemController.liveItem with PullRequest.Status.open(draft: false)");
+
+    lic160.liveItem = @".pullRequest(url: https://github.com/org/diatweaks/pull/100, author: \"bob\", status: .merged)";
+    subLabel160.stringValue = @"bob • Merged";
+    Check([subLabel160.stringValue isEqualToString:@"diatweaks #100 · Merged"],
+          @"PullRequestRepo: reads Dia 1.60 liveItemController.liveItem with status: .merged");
+    Check(DPPullRequestRepo.verify(&DPPullRequestRepo) == nil,
+          @"PullRequestRepo: verify passes when liveItemController.liveItem is present");
+
+    vm160.delegate = [DPFakeBrokenPRDelegate new];
+    Check([DPPullRequestRepo.verify(&DPPullRequestRepo) isEqualToString:@"tabs have no live-item state"],
+          @"PullRequestRepo: verify fails when visible TabContentView lacks live-item state");
+
+    DPPullRequestRepo.on = NO;
+    DPPullRequestRepo.apply(&DPPullRequestRepo);
+    gFakeWindows = @[ win ];
 
     _TtC5TabUI16TabGroupCellView *group = [[_TtC5TabUI16TabGroupCellView alloc] initWithFrame:NSMakeRect(0, 0, 220, 100)];
     NSView *header = [[NSView alloc] initWithFrame:NSMakeRect(0, 62, 220, 34)];

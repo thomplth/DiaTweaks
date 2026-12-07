@@ -1,4 +1,7 @@
 #import "StdPatch/StdPatch.h"
+#import "Patches/CommandBar/Tabs.h"
+#import "Patches/PinnedTabCloseButton/PinnedTabs.h"
+#import "Patches/UnloadTab/Pages.h"
 
 extern DPPatch DPPinTabShortcut;
 
@@ -34,11 +37,34 @@ static NSMenuItem *DPFindShownItem(NSMenu *menu, NSString *title) {
 #define DPHeld __attribute__((objc_precise_lifetime))
 static void DPRunItem(NSMenuItem *item) { [item.menu performActionForItemAtIndex:[item.menu indexOfItem:item]]; }
 
+static id DPContentController(NSView *contentView) {
+    return DPViewModelDelegate(contentView) ?: DPSwiftValue(DPSwiftValue(contentView, @"viewModel"), @"delegate");
+}
+
 static NSURL *DPTabURL(NSView *tab) {
     NSDictionary *views = DPSwiftValue(tab, @"contentViews");
-    if (![views isKindOfClass:NSDictionary.class] || views.count != 1) return nil;
-    NSURL *url = DPSwiftValue(DPSwiftValue(DPSwiftValue(views.allValues.firstObject, @"viewModel"), @"delegate"), @"webContentURL");
-    return [url isKindOfClass:NSURL.class] ? url : nil;
+    if ([views isKindOfClass:NSDictionary.class]) {
+        if (views.count > 1) return nil;
+        if (views.count == 1) {
+            NSView *contentView = views.allValues.firstObject;
+            id controller = DPContentController(contentView);
+            id url = DPSwiftValue(controller, @"webContentURL");
+            if ([url isKindOfClass:NSURL.class]) return url;
+            id attributes = DPAttributes(contentView);
+            id active = attributes ? DPSwiftValue(attributes, @"active") : nil;
+            url = active ? DPSwiftValue(active, @"url") : nil;
+            if ([url isKindOfClass:NSURL.class]) return url;
+            NSString *tabID = DPUUIDsIn([DPSwiftValue(controller, @"tabID") description]).firstObject
+                ?: DPUUIDsIn([DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID") description]).firstObject;
+            if (tabID && tab.window) return DPScriptTabURL(tab.window, tabID);
+            return nil;
+        }
+    }
+    id vm = DPSwiftValue(tab, @"viewModel");
+    id state = DPSwiftValue(DPSwiftValue(vm, @"stateSubject"), @"currentValue");
+    if (DPUUIDsIn([DPSwiftValue(state, @"contentIDs") description]).count != 1) return nil;
+    NSString *tabID = DPUUIDsIn([DPSwiftValue(vm, @"tabID") description]).firstObject;
+    return tabID && tab.window ? DPScriptTabURL(tab.window, tabID) : nil;
 }
 
 static NSView *DPSelectedTab(NSWindow *window) {
@@ -81,13 +107,26 @@ static void DPInstallPinTabShortcut(void) {
 
 static NSString *DPVerifyPinTabShortcut(DPPatch *patch) {
     if (!patch->on) return nil;
-    BOOL any = NO;
+    BOOL any = NO, hasPinItem = NO;
     for (NSView *tab in DPFindViews(DPDiaTabView)) {
         if (!DPTabShown(tab)) continue;
         any = YES;
-        if (DPPinItem(DPTabContextMenu(tab))) return nil;
+        if (!hasPinItem && DPPinItem(DPTabContextMenu(tab))) hasPinItem = YES;
+        NSDictionary *views = DPSwiftValue(tab, @"contentViews");
+        if (![views isKindOfClass:NSDictionary.class] || views.count != 1) continue;
+        NSView *contentView = views.allValues.firstObject;
+        id controller = DPContentController(contentView);
+        if (!controller) continue;
+        BOOL hasWebURL = DPIvar(controller, "webContentURL") || [controller respondsToSelector:NSSelectorFromString(@"webContentURL")];
+        BOOL hasAttrs = DPIvar(controller, "attributesController") || [controller respondsToSelector:NSSelectorFromString(@"attributesController")];
+        if (!hasWebURL && !hasAttrs && !DPTabURL(tab)) return @"can't read a tab's URL";
+        if (DPTabSelected(tab)) {
+            NSString *tabID = DPUUIDsIn([DPSwiftValue(controller, @"tabID") description]).firstObject;
+            NSURL *scriptURL = tabID && tab.window ? DPScriptTabURL(tab.window, tabID) : nil;
+            if ([scriptURL.scheme hasPrefix:@"http"] && !DPTabURL(tab)) return @"can't read the selected tab's URL";
+        }
     }
-    return any ? @"no tab's menu has Pin as Tab or Unpin" : nil;
+    return any && !hasPinItem ? @"no tab's menu has Pin as Tab or Unpin" : nil;
 }
 
 DP_PATCH(DPPinTabShortcut) {

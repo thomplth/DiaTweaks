@@ -47,6 +47,8 @@ void DPPeekCool(void) {}
 void DPPeekCloseAll(void) {}
 NSArray<DPPeekCard *> *DPPeekAllCards(NSWindow *window) { return @[]; }
 BOOL DPPeekHasCards(void) { return NO; }
+BOOL DPPeekOpenInDia(id delegate, id source, NSURL *url) { return NO; }
+BOOL DPPeekKnowsHost(void) { return NO; }
 void DPPeekInstallPages(void) {}
 void DPPeekInstallSelection(void) {}
 void DPPeekInstallZoom(void) {}

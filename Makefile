@@ -254,6 +254,10 @@ check-chat-models:
 check: check-chat-models
 .PHONY: check-chat-models
 
+HIDE_PEEK_URL_BAR := $(addprefix $(HIDE_TOOLBAR_DIR)/,HideToolbar.h HideToolbar.m Layout.m Hover.m Permission.m KeepBookmarks.m) $(wildcard src/dylib/Patches/PeekURLBar/*)
+build/hide-peek-url-bar: tests/hide-peek-url-bar.m $(HIDE_PEEK_URL_BAR) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/hide-peek-url-bar.m $(S_HOOK) $(S_VIEWS)
+
 build/hide-connect-app-prompt: tests/hide-connect-app-prompt.m tests/runloop.h src/dylib/Patches/HideConnectAppPrompts/HideConnectAppPrompts.m src/dylib/Patches/HideConnectAppPrompts/HideConnectAppPrompts.h src/dylib/Patches/TurnOffAI/TurnOffAI.m src/dylib/Patches/TurnOffAI/TurnOffAI.h src/dylib/StdPatch/Hide.m src/dylib/StdPatch/HideHosts.m $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ tests/hide-connect-app-prompt.m $(S_HOOK) $(S_VIEWS)
 
@@ -385,6 +389,15 @@ check-peek-native-preload: build/peek-native-preload
 check: check-peek-native-preload
 .PHONY: check-peek-native-preload
 
+build/peek-drag-links: tests/peek-drag-links.m tests/peek-classes.h tests/runloop.h src/dylib/Patches/Peek/DragLinks.m src/dylib/Patches/Peek/PinnedLinks.m $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/PeekAnimation/*.h) | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-drag-links.m $(S_HOOK) $(S_VIEWS)
+
+check-peek-drag-links: build/peek-drag-links
+	build/peek-drag-links
+
+check: check-peek-drag-links
+.PHONY: check-peek-drag-links
+
 PEEK_TAB_INDICATOR := $(call OBJSAN,src/dylib/Patches/Peek/Tab.m src/dylib/Patches/PeekAnimation/Host.m src/dylib/Patches/PeekTabIndicator/PeekTabIndicator.m) $(S_HOOK) $(S_VIEWS)
 
 build/peek-tab-indicator: tests/peek-tab-indicator.m tests/peek-classes.h $(PEEK_TAB_INDICATOR) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/PeekAnimation/*.h src/dylib/Patches/PeekTabIndicator/*.h) | build
@@ -396,11 +409,11 @@ check-peek-tab-indicator: build/peek-tab-indicator
 check: check-peek-tab-indicator
 .PHONY: check-peek-tab-indicator
 
-HIDE_TOOLBAR_OFF := $(addprefix $(HIDE_TOOLBAR_DIR)/,HideToolbar.h HideToolbar.m Layout.m Hover.m Permission.m KeepBookmarks.m PlainTab.m ProgressLine.m ProgressColors.m LoadingProgress.m)
+HIDE_TOOLBAR_OFF := $(addprefix $(HIDE_TOOLBAR_DIR)/,HideToolbar.h HideToolbar.m Layout.m Hover.m Permission.m KeepBookmarks.m PlainTab.m ProgressLine.m ProgressColors.m LoadingProgress.m) src/dylib/Patches/PeekURLBar/PeekURLBar.h
 build/hide-toolbar-off: tests/hide-toolbar-off.m $(HIDE_TOOLBAR_OFF) $(O_HOOK) $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -framework QuartzCore -framework Metal -o $@ tests/hide-toolbar-off.m $(O_HOOK) $(O_VIEWS)
 
-HIDE_TOOLBAR_FOCUS := $(addprefix $(HIDE_TOOLBAR_DIR)/,HideToolbar.h HideToolbar.m Layout.m Hover.m Permission.m RevealOnHover.m KeepBookmarks.m ShowWithSidebar.m ShowOnNewTab.m ShowWithTopTabs.m)
+HIDE_TOOLBAR_FOCUS := $(addprefix $(HIDE_TOOLBAR_DIR)/,HideToolbar.h HideToolbar.m Layout.m Hover.m Permission.m RevealOnHover.m KeepBookmarks.m ShowWithSidebar.m ShowOnNewTab.m ShowWithTopTabs.m) src/dylib/Patches/PeekURLBar/PeekURLBar.h
 build/hide-toolbar-focus-bookmarks: tests/hide-toolbar-focus-bookmarks.m $(HIDE_TOOLBAR_FOCUS) $(O_HOOK) $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/hide-toolbar-focus-bookmarks.m $(O_HOOK) $(O_VIEWS)
 
@@ -473,6 +486,29 @@ $(eval $(call DIA_160_CHECK,peek-animation,com.diapatches.peek-animation.%s,))
 $(eval $(call DIA_160_CHECK,peek-native-chat,com.diapatches.peek-native-chat-test-dia160,DIATWEAKS_DOMAIN=com.diapatches.peek-native-chat-test-dia160))
 $(eval $(call DIA_160_CHECK,peek-native-preload,com.diapatches.peek-native-preload-test-dia160,DIATWEAKS_DOMAIN=com.diapatches.peek-native-preload-test-dia160))
 $(eval $(call DIA_160_CHECK,peek-tab-indicator,com.diapatches.peek-tab-indicator-test.%s,))
+
+# Dia 1.61 made four Peek host view ivars lazy and renamed expanded to isExpanded.
+define DIA_161_TEST
+build/$(1)-dia161: tests/$(1).m tests/peek-classes.h build/$(1) | build
+	clang $$(CFLAGS) $$(SANITIZE) -DDP_TEST_DIA_161 -Isrc/dylib -framework AppKit -framework QuartzCore -o $$@ tests/$(1).m $(2)
+endef
+
+define DIA_161_CHECK
+check-$(1)-dia161: build/$(1)-dia161
+	$$(call CLEAN_PLIST,$(2),$(3) build/$(1)-dia161)
+
+check: check-$(1)-dia161
+.PHONY: check-$(1)-dia161
+endef
+
+$(eval $(call DIA_161_TEST,peek-animation,$(PEEK_ANIMATION)))
+$(eval $(call DIA_161_TEST,peek-native-chat,$(S_HOOK) $(S_VIEWS)))
+$(eval $(call DIA_161_TEST,peek-native-preload,$(PEEK_NATIVE_PRELOAD)))
+$(eval $(call DIA_161_TEST,peek-tab-indicator,$(PEEK_TAB_INDICATOR)))
+$(eval $(call DIA_161_CHECK,peek-animation,com.diapatches.peek-animation.%s,))
+$(eval $(call DIA_161_CHECK,peek-native-chat,com.diapatches.peek-native-chat-test-dia161,DIATWEAKS_DOMAIN=com.diapatches.peek-native-chat-test-dia161))
+$(eval $(call DIA_161_CHECK,peek-native-preload,com.diapatches.peek-native-preload-test-dia161,DIATWEAKS_DOMAIN=com.diapatches.peek-native-preload-test-dia161))
+$(eval $(call DIA_161_CHECK,peek-tab-indicator,com.diapatches.peek-tab-indicator-test.%s,))
 
 PROFILE_COLOR_PICKER := $(call OBJSAN,$(wildcard src/dylib/Patches/ProfileColorPicker/*.m)) $(S_HOOK) $(S_VIEWS)
 
@@ -564,6 +600,7 @@ COMBINATORIAL := $(S_HOOK) $(S_VIEWS) $(S_APP) $(S_MESSAGES) $(S_BARTABS) \
 	src/dylib/Patches/Peek/Tab.m src/dylib/Patches/Peek/Zoom.m \
 	$(wildcard src/dylib/Patches/PeekAnimation/*.m) src/dylib/Patches/PeekChat/PeekChat.m \
 	src/dylib/Patches/PeekPreload/PeekPreload.m src/dylib/Patches/PeekTabIndicator/PeekTabIndicator.m \
+	src/dylib/Patches/PeekURLBar/PeekURLBar.m \
 	$(LAUNCH_FLAGS) src/dylib/Patches/SplitClientHello/SplitClientHello.m \
 	src/dylib/Patches/SplitClientHello/Split.m src/dylib/Patches/SplitClientHello/Write.m src/dylib/Patches/SplitClientHello/Send.m \
 	$(LOCAL_CORE))
@@ -611,7 +648,7 @@ check-delete-profile-menu: build/delete-profile-menu
 check: check-delete-profile-menu
 .PHONY: check-delete-profile-menu
 
-check: build/diapatch build/diapatch-tests build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/discard-tab-tracking build/discard-policy build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
+check: build/diapatch build/diapatch-tests build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/discard-tab-tracking build/discard-policy build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
 	tests/tweaks-update
 	build/diapatch-tests
 	build/group-tabs
@@ -658,6 +695,7 @@ check: build/diapatch build/diapatch-tests build/group-tabs build/mouse-back-for
 	build/destination-toggle-engine-name
 	build/hide-chat-button
 	build/hide-connect-app-prompt
+	build/hide-peek-url-bar
 	build/hide-ntp-prompts
 	build/open-sidebar-instantly
 	build/ai-history-search

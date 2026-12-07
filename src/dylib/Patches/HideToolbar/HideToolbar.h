@@ -11,6 +11,7 @@ extern NSHashTable<NSView *> *DPPanes;
 @property (nonatomic, strong) NSTimer *animation, *hideTimer, *inPlaceAnimation;
 @property (nonatomic, strong) NSHashTable<NSPopover *> *permissionPopovers;
 @property (nonatomic) BOOL revealed, inPlace, touched, barsLowered;
+@property (nonatomic) BOOL inPeek;  // In a Peek while Hide URL Bar in Peek is on or fading, which hides the bar whatever keeps it in place.
 @property (nonatomic) CGFloat progress, inPlaceProgress;
 + (DPToolbarHover *)forPane:(NSView *)pane;
 + (DPToolbarHover *)attachToPane:(NSView *)pane;
@@ -30,10 +31,15 @@ NSString *DPVerifyKeptInPlace(DPPatch *patch);
 void DPApplyToolbar(NSView *pane);
 void DPApplyToolbarOpacity(DPToolbarHover *hover);
 BOOL DPToolbarHasPermissionRequest(DPToolbarHover *hover);
+NSString *DPVerifyToolbarHidden(NSView *pane, NSView *bar, BOOL hidden);
 void DPInstallToolbarPermissionReveal(void);
 void DPRelayoutPanes(void);
 void DPApplyRelayoutPanes(DPPatch *patch);
 void DPRepaintTabs(NSWindow *window);
+extern NSHashTable<NSView *> *DPToolbarHeaders;
+void DPInstallToolbarHeaderHook(void);
+CGFloat DPHiddenToolbarHeaderAmount(NSWindow *window);
+void DPRelayoutToolbarHeaders(NSWindow *window);
 
 void DPShowCopyToast(NSView *pane, NSString *message);
 

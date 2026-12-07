@@ -55,24 +55,35 @@ static void DPCountRequest(void) {
 
 @interface _TtC15BoostCommandBar15SuggestionsView : NSView <NSTableViewDataSource, NSTableViewDelegate>
 @property(nonatomic, copy) NSArray<NSString *> *titles;
+@property(nonatomic, copy) NSArray<NSString *> *subtitles;
 @property(nonatomic, copy) NSString *hiddenByDia;  // A title whose cell Dia hides itself.
 @end
 @implementation _TtC15BoostCommandBar15SuggestionsView
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return (NSInteger)self.titles.count; }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     NSTableCellView *cell = [table makeViewWithIdentifier:@"suggestion" owner:nil];
-    NSTextField *label;
+    _TtC15BoostCommandBar19SuggestionTitleView *title;
+    NSTextField *label, *subtitle;
     if (cell) {
-        label = (NSTextField *)DPFindView(cell, ^BOOL(NSView *view) { return [view isKindOfClass:NSTextField.class]; });
+        title = (_TtC15BoostCommandBar19SuggestionTitleView *)DPFindView(cell, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSuggestionTitle); });
+        label = (NSTextField *)DPFindView(title, ^BOOL(NSView *view) { return [view isKindOfClass:NSTextField.class]; });
+        subtitle = (NSTextField *)DPFindView(cell, ^BOOL(NSView *view) {
+            return [view isKindOfClass:NSTextField.class] && (!title || ![view isDescendantOf:title]);
+        });
     } else {
         cell = [[_TtC15BoostCommandBar23SuggestionTableViewCell alloc] initWithFrame:NSMakeRect(0, 0, 400, 28)];
         cell.identifier = @"suggestion";
-        _TtC15BoostCommandBar19SuggestionTitleView *title = [[_TtC15BoostCommandBar19SuggestionTitleView alloc] initWithFrame:NSMakeRect(0, 0, 300, 20)];
+        title = [[_TtC15BoostCommandBar19SuggestionTitleView alloc] initWithFrame:NSMakeRect(0, 0, 200, 20)];
         label = [NSTextField labelWithString:@""];
         [title addSubview:label];
+        subtitle = [NSTextField labelWithString:@""];
+        subtitle.frame = NSMakeRect(200, 0, 200, 20);
         [cell addSubview:title];
+        [cell addSubview:subtitle];
     }
     label.stringValue = self.titles[row];
+    subtitle.stringValue = row >= 0 && row < (NSInteger)self.subtitles.count ? self.subtitles[row] : @"";
+    cell.needsLayout = YES;
     cell.hidden = [self.titles[row] isEqual:self.hiddenByDia];
     return cell;
 }
@@ -90,9 +101,14 @@ static CGFloat Probe_heightOfRow(NSView *self, SEL _cmd, NSTableView *table, NSI
 }
 
 @interface DPTestWindow : NSWindow
+@property(nonatomic) BOOL closed;
 @end
 @implementation DPTestWindow
-- (BOOL)isVisible { return YES; }
+- (BOOL)isVisible { return !self.closed; }
+- (void)close {
+    self.closed = YES;
+    [super close];
+}
 @end
 
 static int failures;
@@ -419,6 +435,99 @@ static void testDiaHiddenCell(void) {
     [bar.window close];
 }
 
+static BOOL patchHasClass(const DPPatch *patch, const char *name) {
+    for (const char *const *cls = patch->classes; cls && *cls; cls++)
+        if (strcmp(*cls, name) == 0) return YES;
+    return NO;
+}
+
+static void testMetadataAndCLIA(void) {
+    check("classes lists command bar suggestions, cell and title without P33 table class",
+          patchHasClass(&DPHideSetupSuggestions, DPDiaCommandBarSuggestions)
+          && patchHasClass(&DPHideSetupSuggestions, DPDiaSuggestionCell)
+          && patchHasClass(&DPHideSetupSuggestions, DPDiaSuggestionTitle)
+          && !patchHasClass(&DPHideSetupSuggestions, DPDiaSuggestionsTable));
+
+    NSArray<NSString *> *titles = @[
+        @"Slack",
+        @"GitHub",
+        @"Chat",
+        @"Morning Brief",
+        @"Calendar",
+        @"Logins",
+        @"Browser Data",
+        @"— Connect your tools to get more from Chat",
+    ];
+    NSArray<NSString *> *subtitles = @[
+        @"— Connect Slack to get a morning brief of everything you missed",
+        @"— Switch to Tab",
+        @"— Connect your tools to get more from Chat",
+        @"— Connect your tools to get a morning brief of everything you missed",
+        @"— Unlock meeting reminders",
+        @"— Stay logged in to your sites",
+        @"— Bring over your passwords, history and more",
+        @"— Switch to Tab",
+    ];
+    DPBar bar = makeBar(DPPlainTable.class, titles);
+    bar.suggestions.subtitles = subtitles;
+    [bar.table reloadData];
+    settle(bar.window);
+
+    setTweak(NO);
+    settle(bar.window);
+    check("CLIA off: every row shows at 28pt", allReal(bar.table, titles));
+    check("CLIA off: verify passes", DPHideSetupSuggestions.verify(&DPHideSetupSuggestions) == nil);
+    checkQuiet("CLIA rows, tweak off");
+
+    setTweak(YES);
+    settle(bar.window);
+    for (NSInteger row = 0; row < (NSInteger)titles.count; row++) {
+        BOOL setup = [DPOnboardingSubtitles() containsObject:subtitles[row]];
+        NSTableCellView *cell = cellAt(bar.table, row);
+        BOOL picked = [bar.table.delegate tableView:bar.table shouldSelectRow:row];
+        char what[160];
+        snprintf(what, sizeof what, "CLIA on: row %ld (%s) %s", (long)row, titles[row].UTF8String,
+                 setup ? "collapses, hides and can't be picked" : "keeps its height, shows and can be picked");
+        check(what, cell && cell.hidden == setup && (setup ? heightOf(bar.table, row) > 0 && heightOf(bar.table, row) < 1 : heightOf(bar.table, row) == 28) && picked == !setup);
+        if (!setup) continue;
+        snprintf(what, sizeof what, "CLIA on: row %ld reads as collapsed and still measures 28pt", (long)row);
+        check(what, DPIsCollapsedSetupRow(bar.table, row) && DPUncollapsedSuggestionRowHeight(bar.table, row) == 28);
+    }
+    check("CLIA on: verify passes", DPHideSetupSuggestions.verify(&DPHideSetupSuggestions) == nil);
+    cellAt(bar.table, 0).hidden = NO;
+    check("CLIA on: verify catches a visible setup suggestion", DPHideSetupSuggestions.verify(&DPHideSetupSuggestions) != nil);
+    cellAt(bar.table, 0).hidden = YES;
+    check("CLIA on: verify passes again once hidden", DPHideSetupSuggestions.verify(&DPHideSetupSuggestions) == nil);
+    checkQuiet("CLIA rows, tweak on");
+
+    // Reuse rows for real tabs ("— Switch to Tab") with the same row count.
+    NSMutableArray<NSString *> *realSubtitles = [NSMutableArray array];
+    for (NSUInteger i = 0; i < titles.count; i++) [realSubtitles addObject:@"— Switch to Tab"];
+    bar.suggestions.subtitles = realSubtitles;
+    [bar.table reloadData];
+    remeasure(bar.table);
+    checkQuiet("CLIA rows reused before layout");
+    settle(bar.window);
+    check("CLIA rows reused for real rows restore height, visibility and selection", allReal(bar.table, titles));
+    check("CLIA rows reused: verify passes", DPHideSetupSuggestions.verify(&DPHideSetupSuggestions) == nil);
+    checkQuiet("CLIA rows reused for real suggestions");
+
+    // Restore CLIA subtitles, verify collapse, then toggle off.
+    bar.suggestions.subtitles = subtitles;
+    [bar.table reloadData];
+    settle(bar.window);
+    check("CLIA rows collapse again when subtitles return",
+          cellAt(bar.table, 0).hidden && heightOf(bar.table, 0) < 1 && DPUncollapsedSuggestionRowHeight(bar.table, 0) == 28
+          && cellAt(bar.table, 2).hidden && heightOf(bar.table, 2) < 1 && DPUncollapsedSuggestionRowHeight(bar.table, 2) == 28);
+
+    setTweak(NO);
+    settle(bar.window);
+    check("CLIA toggled off: every row restores height, visibility and selection", allReal(bar.table, titles));
+    check("CLIA toggled off: verify passes", DPHideSetupSuggestions.verify(&DPHideSetupSuggestions) == nil);
+    checkQuiet("CLIA rows, tweak turned off");
+    [bar.window close];
+}
+
 static void testCollapseOnDiaTable(void) { testCollapseAndRestore(DiaTable(), "Dia's table"); }
 // Not Dia's table class, so the reloadData hook never runs: the rows the patch collapsed must be let go by what is in them.
 static void testCollapseOnPlainTable(void) { testCollapseAndRestore(DPPlainTable.class, "a plain table"); }
@@ -444,6 +553,7 @@ int main(void) {
         DPRunTest(testTableGoesAway);
         DPRunTest(testScrolledAway);
         DPRunTest(testDiaHiddenCell);
+        DPRunTest(testMetadataAndCLIA);
 
         if (failures) printf("%d failure(s)\n", failures);
         else printf("hide-setup-suggestions: all checks passed\n");

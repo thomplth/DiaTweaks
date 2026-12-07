@@ -3,6 +3,8 @@
 #import "Patches/HideToolbar/HideToolbar.h"
 
 BOOL DPBesideSidebar(NSView *container) { return NO; }
+DPPatch DPHidePeekURLBar;
+BOOL DPPaneInPeek(NSView *pane) { return NO; }
 BOOL DPLittleDiaIsOver(NSWindow *window) { return NO; }
 void DPRepaintTabs(NSWindow *window) {}
 void DPOnLaunch(void (^block)(void)) {}

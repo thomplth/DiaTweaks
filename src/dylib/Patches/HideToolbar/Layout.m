@@ -1,9 +1,13 @@
 #import "HideToolbar.h"
 #import "Patches/EdgeToEdge/EdgeToEdge.h"
 #import "Patches/LittleDia/LittleDia.h"
+#import "Patches/PeekURLBar/PeekURLBar.h"
 
 NSHashTable<NSView *> *DPPanes;
+NSHashTable<NSView *> *DPToolbarHeaders;
+static NSHashTable *DPToolbarRowClasses;
 static char DPFrameKey, DPFillsKey, DPLittleDiaHidKey;
+static char DPToolbarButtonsKey, DPToolbarHeaderRowKey, DPToolbarHeaderRetriesKey, DPWindowHeaderAmountKey, DPWindowTabsAtTopKey;
 
 NSRect DPLaidOutFrame(NSView *view) {
     NSArray *saved = DPGet(view, &DPFrameKey);
@@ -55,6 +59,7 @@ NSString *DPVerifyKeptInPlace(DPPatch *patch) {
         DPToolbarHover *hover = [DPToolbarHover forPane:pane];
         NSView *bar = DPSubview(pane, DPDiaToolbar);
         if (!DPHideToolbar.on || !bar || bar.hiddenOrHasHiddenAncestor || hover.revealed || DPToolbarHasPermissionRequest(hover)) continue;
+        if (DPHidePeekURLBar.on && DPPaneInPeek(pane)) continue;
         BOOL kept = DPKeptInPlace(pane);
         if (kept && bar.alphaValue < 0.99) return @"toolbar stays hidden where an option keeps it";
         if (!kept && bar.alphaValue > 0.01) return @"toolbar shows where nothing keeps it";
@@ -63,7 +68,9 @@ NSString *DPVerifyKeptInPlace(DPPatch *patch) {
 }
 
 static CGFloat DPHidden(DPToolbarHover *hover) {
-    return DPToolbarHasPermissionRequest(hover) ? 0 : DPHideToolbar.progress * (1 - hover.inPlaceProgress);
+    if (DPToolbarHasPermissionRequest(hover)) return 0;
+    CGFloat hidden = DPHideToolbar.progress * (1 - hover.inPlaceProgress);
+    return hover.inPeek ? MAX(hidden, DPHidePeekURLBar.progress) : hidden;
 }
 
 void DPApplyToolbarOpacity(DPToolbarHover *hover) {
@@ -78,8 +85,11 @@ void DPApplyToolbarOpacity(DPToolbarHover *hover) {
 }
 
 void DPApplyToolbar(NSView *pane) {
-    BOOL active = DPHideToolbar.on || DPHideToolbar.progress > 0;
+    // Hide URL Bar in Peek hides a Peek pane's bar on its own; the ancestor walk only runs while it is on or fading.
+    BOOL peek = (DPHidePeekURLBar.on || DPHidePeekURLBar.progress > 0) && DPPaneInPeek(pane);
+    BOOL active = DPHideToolbar.on || DPHideToolbar.progress > 0 || peek;
     DPToolbarHover *hover = [DPToolbarHover forPane:pane];
+    hover.inPeek = peek;
     BOOL over = DPLittleDiaIsOver(pane.window);
     if (!active && !hover.touched && !over && !DPGet(pane, &DPLittleDiaHidKey)) return;
     NSView *bar = DPSubview(pane, DPDiaToolbar);
@@ -100,6 +110,7 @@ void DPApplyToolbar(NSView *pane) {
     NSView *bars[2] = {bar, bookmarks};
     NSUInteger barCount = bookmarks && !keep ? 2 : 1;
     hover = [DPToolbarHover attachToPane:pane];
+    hover.inPeek = peek;
     [hover updateForBar:bar bookmarks:bookmarks];
 
     CGFloat progress = active ? DPHidden(hover) : 0;
@@ -181,8 +192,193 @@ void DPApplyToolbar(NSView *pane) {
     }
     hover.touched = active;
     if (!active && !DPToolbarHasPermissionRequest(hover)) [hover detach];
+    if (!peek && pane.window) {
+        CGFloat headerAmount = DPHiddenToolbarHeaderAmount(pane.window);
+        BOOL tabsAtTop = DPTabsAtTop(pane.window);
+        NSNumber *prev = DPGet(pane.window, &DPWindowHeaderAmountKey);
+        NSNumber *prevTop = DPGet(pane.window, &DPWindowTabsAtTopKey);
+        BOOL layoutChanged = prevTop && prevTop.boolValue != tabsAtTop;
+        DPSet(pane.window, &DPWindowTabsAtTopKey, @(tabsAtTop));
+        if (headerAmount <= 0) {
+            if (prev || layoutChanged) {
+                DPSet(pane.window, &DPWindowHeaderAmountKey, nil);
+                DPRelayoutToolbarHeaders(pane.window);
+            }
+        } else if (!prev || fabs(prev.doubleValue - headerAmount) > 0.001 || layoutChanged) {
+            DPSet(pane.window, &DPWindowHeaderAmountKey, @(headerAmount));
+            DPRelayoutToolbarHeaders(pane.window);
+            if (layoutChanged) {
+                __weak NSWindow *weakWindow = pane.window;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (weakWindow) DPRelayoutToolbarHeaders(weakWindow);
+                });
+            }
+        }
+    }
 }
 
-void DPRelayoutPanes(void) { DPRelayoutViews(DPPanes); }
+CGFloat DPHiddenToolbarHeaderAmount(NSWindow *window) {
+    if ((!DPHideToolbar.on && DPHideToolbar.progress <= 0) || !window || (window.styleMask & NSWindowStyleMaskFullScreen))
+        return 0;
+    NSView *best = nil;
+    CGFloat bestX = CGFLOAT_MAX;
+    for (NSView *pane in DPPanes) {
+        if (pane.window != window || pane.hiddenOrHasHiddenAncestor || DPPaneInPeek(pane)) continue;
+        CGFloat x = NSMinX([pane convertRect:pane.bounds toView:nil]);
+        if (!best || x < bestX) { best = pane; bestX = x; }
+    }
+    if (!best) {
+        best = DPFindView(window.contentView, ^BOOL(NSView *v) {
+            return DPIsKind(v, DPDiaContentPane) && !v.hiddenOrHasHiddenAncestor && !DPPaneInPeek(v);
+        });
+    }
+    if (best) {
+        DPToolbarHover *hover = [DPToolbarHover forPane:best];
+        CGFloat inPlace = hover ? hover.inPlaceProgress : (DPKeptInPlace(best) ? 1 : 0);
+        return DPHideToolbar.progress * (1 - inPlace);
+    }
+    if (DPShowToolbarWithTopTabs.on && DPTabsAtTop(window)) return 0;
+    return DPHideToolbar.progress;
+}
+
+static void DPCollectSidebarHeaders(NSView *view, Class cls, NSMutableSet<NSView *> *out) {
+    if (!view || !cls) return;
+    if ([view isKindOfClass:cls]) [out addObject:view];
+    for (NSView *sub in view.subviews) DPCollectSidebarHeaders(sub, cls, out);
+}
+
+void DPRelayoutToolbarHeaders(NSWindow *window) {
+    NSMutableSet<NSView *> *headers = [NSMutableSet set];
+    for (NSView *header in DPToolbarHeaders)
+        if (!window || header.window == window) [headers addObject:header];
+    if (DPHideToolbar.on || DPHideToolbar.progress > 0) {
+        Class cls = objc_getClass(DPDiaSidebarHeader);
+        if (cls) {
+            if (window) DPCollectSidebarHeaders(window.contentView, cls, headers);
+            else {
+                for (NSView *header in DPFindAllViews(DPDiaSidebarHeader)) [headers addObject:header];
+                for (NSView *pane in DPPanes)
+                    if (pane.window) DPCollectSidebarHeaders(pane.window.contentView, cls, headers);
+            }
+        }
+    }
+    for (NSView *header in headers) {
+        header.needsLayout = YES;
+        [header layoutSubtreeIfNeeded];
+    }
+}
+
+static void DPToolbarButtonsRow_setFrame(NSView *self, SEL _cmd, NSRect frame) {
+    if (DPHideToolbar.on && DPHiddenToolbarHeaderAmount(self.window) >= 1) {
+        NSView *lights = DPGet(self, &DPToolbarButtonsKey);
+        if (lights && !lights.hiddenOrHasHiddenAncestor) {
+            NSRect dia = DPSidebarRowDiaFrameFor(self, frame), cornered = DPCorneredButtonsRow(self, lights, dia);
+            if (!NSEqualRects(dia, cornered)) {
+                DPAssignSidebarRowFrame(self, dia, cornered, NO);
+                if (self.superview) DPSet(self.superview, &DPToolbarHeaderRowKey, self);
+                frame = cornered;
+            }
+        }
+    }
+    DPCallOriginal(DPToolbarButtonsRow_setFrame, self, frame);
+}
+
+static NSView *DPNoteToolbarButtons(NSView *header) {
+    NSView *lights = DPFindView(header, ^BOOL(NSView *v) { return DPIsKind(v, DPDiaTrafficLights); });
+    NSView *row = lights.superview;
+    if (!lights || !row || row == header) return lights;
+    DPSet(row, &DPToolbarButtonsKey, lights);
+    if (DPHideToolbar.on || DPHideToolbar.progress > 0) {
+        if (!DPToolbarRowClasses) {
+            NSPointerFunctionsOptions opaque = NSPointerFunctionsOpaqueMemory | NSPointerFunctionsObjectPointerPersonality;
+            DPToolbarRowClasses = [NSHashTable hashTableWithOptions:opaque];
+        }
+        Class cls = row.class;
+        if (![DPToolbarRowClasses containsObject:cls]) {
+            [DPToolbarRowClasses addObject:cls];
+            DPHookClass(cls, @selector(setFrame:), (IMP)DPToolbarButtonsRow_setFrame);
+        }
+    }
+    return lights;
+}
+
+static void DPToolbarHeader_layout(NSView *self, SEL _cmd) {
+    if (!DPHideToolbar.on && DPHideToolbar.progress <= 0 && !DPGet(self, &DPToolbarHeaderRowKey)) {
+        if (DPGet(self, &DPToolbarHeaderRetriesKey)) DPSet(self, &DPToolbarHeaderRetriesKey, nil);
+        return DPCallOriginal(DPToolbarHeader_layout, self);
+    }
+    if (!DPToolbarHeaders) DPToolbarHeaders = [NSHashTable weakObjectsHashTable];
+    [DPToolbarHeaders addObject:self];
+    CGFloat amount = DPHiddenToolbarHeaderAmount(self.window);
+    if (amount <= 0) {
+        if (DPGet(self, &DPToolbarHeaderRetriesKey)) DPSet(self, &DPToolbarHeaderRetriesKey, nil);
+        NSView *row = DPGet(self, &DPToolbarHeaderRowKey);
+        if (row) {
+            DPSet(self, &DPToolbarHeaderRowKey, nil);
+            NSRect dia = DPSidebarRowDiaFrame(row);
+            DPAssignSidebarRowFrame(row, dia, dia, row.superview == self);
+        }
+        DPCallOriginal(DPToolbarHeader_layout, self);
+        return;
+    }
+    DPNoteToolbarButtons(self);
+    DPCallOriginal(DPToolbarHeader_layout, self);
+    NSView *lights = DPNoteToolbarButtons(self), *row = (lights && lights.superview && lights.superview != self) ? lights.superview : nil;
+    if (!row) {
+        for (NSView *sub in self.subviews)
+            if ([sub isKindOfClass:NSStackView.class]) { row = sub; break; }
+    }
+    if (!row || self.hiddenOrHasHiddenAncestor) return;
+    NSRect dia = DPSidebarRowDiaFrame(row), base = row.frame, fullTarget = dia;
+    BOOL visibleLights = lights && !lights.hiddenOrHasHiddenAncestor;
+    if (visibleLights) {
+        fullTarget = DPCorneredButtonsRow(row, lights, dia);
+    } else if (self.window && !(self.window.styleMask & NSWindowStyleMaskFullScreen) && !DPTabsAtTop(self.window)) {
+        NSView *close = [self.window standardWindowButton:NSWindowCloseButton];
+        CGFloat closeHeight = close ? NSHeight(close.frame) : 14;
+        NSView *frameView = self.window.contentView.superview ?: self.window.contentView;
+        if (frameView) {
+            CGFloat cornerMidY = NSHeight(frameView.bounds) - (DPTopTabsButtonInset + closeHeight / 2);
+            CGFloat lift = cornerMidY - NSMidY([self convertRect:dia toView:nil]);
+            if (lift >= 0.5 && lift <= 6.5) fullTarget.origin.y += self.isFlipped ? -lift : lift;
+        }
+    }
+    NSRect target = amount >= 1
+        ? fullTarget
+        : NSMakeRect(NSMinX(base) + (NSMinX(fullTarget) - NSMinX(base)) * amount,
+                     NSMinY(base) + (NSMinY(fullTarget) - NSMinY(base)) * amount,
+                     NSWidth(fullTarget), NSHeight(fullTarget));
+    DPSet(self, &DPToolbarHeaderRowKey, NSEqualRects(dia, target) ? nil : row);
+    DPAssignSidebarRowFrame(row, dia, target, !NSEqualRects(row.frame, target) && DPMayAdjust(row));
+    NSUInteger retries = [DPGet(self, &DPToolbarHeaderRetriesKey) unsignedIntegerValue];
+    BOOL settled = visibleLights ? DPNearWindowCorner(DPCloseButtonInWindow(lights))
+                                 : ([self.window standardWindowButton:NSWindowCloseButton] != nil);
+    if (settled) {
+        if (retries) DPSet(self, &DPToolbarHeaderRetriesKey, nil);
+    } else if (DPHideToolbar.on && self.window && !(self.window.styleMask & NSWindowStyleMaskFullScreen) && retries < 8) {
+        DPSet(self, &DPToolbarHeaderRetriesKey, @(retries + 1));
+        __weak NSView *header = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ header.needsLayout = YES; });
+    }
+}
+
+static void DPToolbarHeader_viewDidMoveToWindow(NSView *self, SEL _cmd) {
+    DPCallOriginal(DPToolbarHeader_viewDidMoveToWindow, self);
+    if (self.window && (DPHideToolbar.on || DPHideToolbar.progress > 0)) self.needsLayout = YES;
+}
+
+void DPInstallToolbarHeaderHook(void) {
+    DPToolbarHeaders = [NSHashTable weakObjectsHashTable];
+    NSPointerFunctionsOptions opaque = NSPointerFunctionsOpaqueMemory | NSPointerFunctionsObjectPointerPersonality;
+    DPToolbarRowClasses = [NSHashTable hashTableWithOptions:opaque];
+    DPHook(DPDiaSidebarHeader, @selector(layout), (IMP)DPToolbarHeader_layout);
+    if (objc_getClass(DPDiaSidebarHeader))
+        DPHook(DPDiaSidebarHeader, @selector(viewDidMoveToWindow), (IMP)DPToolbarHeader_viewDidMoveToWindow);
+}
+
+void DPRelayoutPanes(void) {
+    DPRelayoutViews(DPPanes);
+    DPRelayoutToolbarHeaders(nil);
+}
 
 void DPApplyRelayoutPanes(DPPatch *patch) { DPRelayoutPanes(); }

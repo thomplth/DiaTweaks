@@ -33,11 +33,20 @@ CATransform3D DPPeekScaled(NSView *view, CGFloat scale) { return CATransform3DMa
 
 @interface DPTestPeekHostView : NSView {
   @public
+#ifdef DP_TEST_DIA_161
+    NSView *$__lazy_storage_$_transitionView, *$__lazy_storage_$_cardView, *$__lazy_storage_$_contentContainerView, *$__lazy_storage_$_transitionSourceImageView,
+        *contentView;
+    NSRect expandedFrame, sourceRectInWindow;
+    CGFloat sourceCornerRadius, dismissalProgress;
+    NSInteger animationGeneration;
+    BOOL isExpanded, isAnimating;
+#else
     NSView *transitionView, *cardView, *contentContainerView, *transitionSourceImageView, *contentView;
     NSRect expandedFrame, sourceRectInWindow;
     CGFloat sourceCornerRadius, dismissalProgress;
     NSInteger animationGeneration;
     BOOL expanded, isAnimating;
+#endif
 }
 @end
 
@@ -109,8 +118,8 @@ static int gMeshAdds;
 static NSString *Key(NSString *role, NSString *key) { return [NSString stringWithFormat:@"%@.%@", role, key]; }
 
 static CALayer *Layer(Host *host, NSString *role) {
-    NSView *view = [role isEqual:@"T"] ? host->transitionView : [role isEqual:@"C"] ? host->cardView
-                 : [role isEqual:@"X"] ? host->contentContainerView : host->transitionSourceImageView;
+    NSView *view = [role isEqual:@"T"] ? DPTestHostTransition(host) : [role isEqual:@"C"] ? DPTestHostCard(host)
+                 : [role isEqual:@"X"] ? DPTestHostContainer(host) : DPTestHostSource(host);
     return view.layer;
 }
 
@@ -163,7 +172,7 @@ static void DiaSetModel(Host *host, BOOL expanded) {
 
 // Dia's setExpanded: the model changes first, then each spring runs from the old value to the new one, in one transaction whose completion ends the animation.
 static void DiaSetExpanded(Host *host, BOOL expanded, BOOL reduceMotion, void (^completion)(void)) {
-    if (host->expanded == expanded) return;
+    if (DPTestHostExpanded(host) == expanded) return;
     NSMutableDictionary *from = [DiaValues(host, !expanded) mutableCopy];
     NSDictionary *to = DiaValues(host, expanded);
     CALayer *shown = Layer(host, @"T").presentationLayer;
@@ -174,7 +183,7 @@ static void DiaSetExpanded(Host *host, BOOL expanded, BOOL reduceMotion, void (^
     if (gClearFirst)
         for (NSString *role in @[ @"T", @"C", @"X", @"S" ]) [Layer(host, role) removeAllAnimations];
     [CATransaction begin];
-    host->expanded = expanded;
+    DPTestHostExpanded(host) = expanded;
     if (reduceMotion) {
         DiaSetModel(host, expanded);
         [CATransaction commit];
@@ -214,21 +223,21 @@ static Host *MakeHost(NSWindow *window, NSRect sourceInWindow, BOOL collapse) {
     host->expandedFrame = NSMakeRect(100, 0, kWidth, kHeight);
     host->sourceRectInWindow = sourceInWindow;
     host->sourceCornerRadius = 9;
-    host->transitionView = [[DPTestFlipped alloc] initWithFrame:host->expandedFrame];
-    host->cardView = [[DPTestFlipped alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
-    host->contentContainerView = [[DPTestFlipped alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
-    host->transitionSourceImageView = [[DPTestFlipped alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
+    DPTestHostTransition(host) = [[DPTestFlipped alloc] initWithFrame:host->expandedFrame];
+    DPTestHostCard(host) = [[DPTestFlipped alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
+    DPTestHostContainer(host) = [[DPTestFlipped alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
+    DPTestHostSource(host) = [[DPTestFlipped alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
     host->contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
-    NSArray<NSView *> *chain = @[ host->transitionView, host->cardView, host->contentContainerView ];
+    NSArray<NSView *> *chain = @[ DPTestHostTransition(host), DPTestHostCard(host), DPTestHostContainer(host) ];
     NSView *parent = host;
     for (NSView *view in chain) {
         view.wantsLayer = YES;
         [parent addSubview:view];
         parent = view;
     }
-    for (NSView *view in @[ host->transitionSourceImageView, host->contentView ]) {
+    for (NSView *view in @[ DPTestHostSource(host), host->contentView ]) {
         view.wantsLayer = YES;
-        [host->contentContainerView addSubview:view];
+        [DPTestHostContainer(host) addSubview:view];
     }
     [window.contentView addSubview:host];
     for (NSString *role in @[ @"T", @"C", @"X", @"S" ]) Layer(host, role).anchorPoint = CGPointMake(0.5, 0.5);
@@ -341,7 +350,7 @@ static void TestUnseen(void) {
     DPPeekAnimation.on = YES;
     NSWindow *window = MakeWindow();
     Host *host = MakeHost(window, NSMakeRect(220, 380, 300, 40), NO);
-    host->expanded = YES;
+    DPTestHostExpanded(host) = YES;
     DiaSetModel(host, YES);
     DiaSetExpanded(host, NO, NO, nil);
     CAKeyframeAnimation *radius = Keyframes(Layer(host, @"C"), @"dpPeekcornerRadius"), *shadow = Keyframes(Layer(host, @"C"), @"dpPeekshadowOpacity");
@@ -408,7 +417,7 @@ static void TestOpen(void) {
           "the link snapshot is left to Dia's own cross-fade and carries nothing of ours");
     CHECK(Basic(card, @"dpPeekbounds") && Basic(container, @"dpPeekposition"), "every layer Dia animated is held");
     DPPeekDimView *dim = DPPeekDimFor(host, NO);
-    CHECK(dim && host.subviews.firstObject == dim && [host.subviews indexOfObject:dim] < [host.subviews indexOfObject:host->transitionView],
+    CHECK(dim && host.subviews.firstObject == dim && [host.subviews indexOfObject:dim] < [host.subviews indexOfObject:DPTestHostTransition(host)],
           "the backdrop sits at the bottom of the host, behind the card");
     CHECK([dim hitTest:NSMakePoint(10, 10)] == nil && [host hitTest:NSMakePoint(50, 100)] == host, "the backdrop passes clicks to the host");
     CHECK(fabs(Alpha(dim.layer.backgroundColor) - 0.45) < 1e-6 && NSEqualRects(dim.frame, host.bounds), "the backdrop is 45%% dark and covers the host");
@@ -561,7 +570,7 @@ static void TestClose(void) {
     CHECK(took >= mesh.duration * 0.85 && took < mesh.duration + 0.5, "it fires when the warp ends, %.3f s for a %.3f s warp", took, mesh.duration);
     Settle();
     CHECK(Keyframes(transition, @"dpPeekmeshTransform") && Basic(transition, @"dpPeekbounds"), "the collapsed end is still held once Dia's completion has run");
-    CHECK(host->expanded == NO && host->isAnimating == NO, "Dia's state ends closed");
+    CHECK(DPTestHostExpanded(host) == NO && host->isAnimating == NO, "Dia's state ends closed");
 
     DiaSetExpanded(host, YES, NO, nil);
     CHECK(!Keyframes(transition, @"dpPeekopacity"), "reopening the same host drops the old fade");
@@ -613,7 +622,7 @@ static void LandAfterTurns(NSView *content, NSView *destination, int turns) {
 // Dia hides the host, ends the expansion, hides it again and takes it away, with the page moving into its tab before that, just after it, four turns later or never.
 static void Teardown(Host *host, NSView *destination, Landing landing) {
     [host setHidden:YES];
-    host->expanded = NO;
+    DPTestHostExpanded(host) = NO;
     host->isAnimating = NO;
     [host setHidden:YES];
     [host layout];
@@ -769,7 +778,7 @@ static void TestBothRemovals(void) {
     OpenAndSettle(host);
     NSView *content = host->contentView;
     [host setHidden:YES];
-    host->expanded = NO;
+    DPTestHostExpanded(host) = NO;
     host->contentView = nil;
     [content removeFromSuperview];
     [destination addSubview:content];
@@ -846,7 +855,7 @@ static void TestReduceMotion(void) {
     DiaSetExpanded(host, YES, YES, nil);
     DPPeekDimView *dim = DPPeekDimFor(host, NO);
     CHECK(dim && dim.alphaValue == 1 && OurCount(host) == 0 && DiaCount(host) == 0, "reduce motion shows the backdrop at once with no animation");
-    CHECK([host.subviews indexOfObject:dim] < [host.subviews indexOfObject:host->transitionView], "behind the card");
+    CHECK([host.subviews indexOfObject:dim] < [host.subviews indexOfObject:DPTestHostTransition(host)], "behind the card");
     DiaSetExpanded(host, NO, YES, nil);
     CHECK(OurCount(host) == 0, "and closes without any");
     [window close];
@@ -869,6 +878,56 @@ static void TestDegenerate(void) {
         [host removeFromSuperview];
     }
     [window close];
+}
+
+// Dia's own Peek opened by dropping a dragged link has no link of Dia's to grow out of, so Genie grows out of where the drag began.
+static void TestDraggedLink(void) {
+    DPPeekAnimation.on = YES;
+    NSWindow *window = MakeWindow(), *other = MakeWindow();
+    NSRect inWindow = NSMakeRect(300, 200, 80, 20), onScreen = [window convertRectToScreen:inWindow];
+    DPPeekHostInfo info;
+
+    // Dia's collapsed model needs a link to shrink to, so the fake Dia uses the card's centre, as TestDegenerate does.
+    Host *host = MakeHost(window, NSZeroRect, NO);
+    gLink = NSMakeRect(NSMidX(host->expandedFrame) - 40, NSMidY(host->expandedFrame) - 10, 80, 20);
+    DiaSetModel(host, NO);
+    DPPeekNoteDraggedLink(window, onScreen);
+    OpenAndSettle(host);
+    NSRect expected = [host convertRect:inWindow fromView:nil];
+    CHECK(DPPeekReadHost(host, &info) && NSEqualRects(DPPeekLink(host, &info), expected),
+          "a Peek Dia opens with no link of its own grows out of the dragged link, got %@", NSStringFromRect(DPPeekLink(host, &info)));
+    __block BOOL closed = NO;
+    DiaSetExpanded(host, NO, NO, ^{ closed = YES; });
+    CHECK(DPPeekReadHost(host, &info) && NSEqualRects(DPPeekLink(host, &info), expected), "and closes back into the dragged link");
+    CHECK(DPPumpUntil(^BOOL { return closed; }), "the dragged Peek closes");
+    Settle();
+    OpenAndSettle(host);
+    NSRect centre = NSMakeRect(NSMidX(host->expandedFrame) - 40, NSMidY(host->expandedFrame) - 10, 80, 20);
+    CHECK(DPPeekReadHost(host, &info) && NSEqualRects(DPPeekLink(host, &info), centre), "the next Peek, not dragged, grows from the centre again");
+    [host removeFromSuperview];
+
+    // Dia aims a dropped link's Peek at the pointer, which is over the drop card.
+    Host *aimed = MakeHost(window, NSMakeRect(220, 380, 80, 40), YES);
+    DPPeekNoteDraggedLink(window, onScreen);
+    OpenAndSettle(aimed);
+    CHECK(DPPeekReadHost(aimed, &info) && NSEqualRects(DPPeekLink(aimed, &info), [aimed convertRect:inWindow fromView:nil]),
+          "the dragged link wins over the pointer Dia aimed at");
+    [aimed removeFromSuperview];
+    Host *own = MakeHost(window, NSMakeRect(220, 380, 300, 40), YES);
+    OpenAndSettle(own);
+    CHECK(DPPeekReadHost(own, &info) && NSEqualRects(DPPeekLink(own, &info), gLink), "a Peek that wasn't dragged keeps Dia's own link");
+    [own removeFromSuperview];
+
+    Host *elsewhere = MakeHost(other, NSZeroRect, NO);
+    gLink = NSMakeRect(NSMidX(elsewhere->expandedFrame) - 40, NSMidY(elsewhere->expandedFrame) - 10, 80, 20);
+    DiaSetModel(elsewhere, NO);
+    DPPeekNoteDraggedLink(window, onScreen);
+    OpenAndSettle(elsewhere);
+    NSRect otherCentre = NSMakeRect(NSMidX(elsewhere->expandedFrame) - 40, NSMidY(elsewhere->expandedFrame) - 10, 80, 20);
+    CHECK(DPPeekReadHost(elsewhere, &info) && NSEqualRects(DPPeekLink(elsewhere, &info), otherCentre), "a Peek in another window ignores the dragged link");
+    [elsewhere removeFromSuperview];
+    [window close];
+    [other close];
 }
 
 static void TestToggle(void) {
@@ -895,7 +954,7 @@ static void TestToggle(void) {
     DPPeekAnimation.on = YES;
     DPPeekAnimation.apply(&DPPeekAnimation);
     DPPeekDimView *dim = DPPeekDimFor(host, NO);
-    CHECK(dim && dim.alphaValue == 1 && [host.subviews indexOfObject:dim] < [host.subviews indexOfObject:host->transitionView], "turning on while Peek is open darkens it");
+    CHECK(dim && dim.alphaValue == 1 && [host.subviews indexOfObject:dim] < [host.subviews indexOfObject:DPTestHostTransition(host)], "turning on while Peek is open darkens it");
     CHECK(DPPeekAnimation.verify(&DPPeekAnimation) == nil, "and verifies");
     [dim removeFromSuperview];
     DPPeekDimView *above = [[DPPeekDimView alloc] initWithFrame:host.bounds];
@@ -921,7 +980,7 @@ static void TestUnknown(void) {
     NSWindow *window = MakeWindow();
     Host *host = MakeHost(window, NSMakeRect(220, 380, 300, 40), YES);
     host->isAnimating = YES;
-    host->expanded = YES;
+    DPTestHostExpanded(host) = YES;
     CALayer *layer = Layer(host, @"T");
     [layer addAnimation:[CABasicAnimation animationWithKeyPath:@"opacity"] forKey:@"opacity"];
     [Layer(host, @"C") addAnimation:[CABasicAnimation animationWithKeyPath:@"borderWidth"] forKey:@"borderWidth"];
@@ -1158,7 +1217,7 @@ static void TestGrowFlipped(void) {
             [host->contentView removeFromSuperview];
             host->contentView = [[DPTestFlipped alloc] initWithFrame:NSMakeRect(0, 0, kWidth, kHeight)];
             host->contentView.wantsLayer = YES;
-            [host->contentContainerView addSubview:host->contentView];
+            [DPTestHostContainer(host) addSubview:host->contentView];
         }
         Controller *controller = [Controller new];
         controller.view = host;
@@ -1186,15 +1245,15 @@ static void TestMounted(void) {
     CHECK(DPPeekMountedCount == 1, "a host in a window is mounted, %ld", (long)DPPeekMountedCount);
     CABasicAnimation *probe = [CABasicAnimation animationWithKeyPath:@"position"];
     host->isAnimating = YES;
-    host->expanded = YES;
+    DPTestHostExpanded(host) = YES;
     [Layer(host, @"T") addAnimation:probe forKey:@"position"];
     CHECK(Basic(Layer(host, @"T"), @"dpPeekposition") && ![Layer(host, @"T") animationForKey:@"position"], "while one is, its animations are looked at");
     host->isAnimating = NO;
-    host->expanded = NO;
+    DPTestHostExpanded(host) = NO;
     [host removeFromSuperview];
     CHECK(DPPeekMountedCount == 0, "taking it out of the window unmounts it, %ld", (long)DPPeekMountedCount);
     host->isAnimating = YES;
-    host->expanded = YES;
+    DPTestHostExpanded(host) = YES;
     [Layer(host, @"T") addAnimation:probe forKey:@"position"];
     CHECK([Layer(host, @"T") animationForKey:@"position"] && OurCount(host) == 0, "with none mounted, no animation is looked at");
     host->isAnimating = NO;
@@ -1332,7 +1391,7 @@ static void TestUnseenOnce(void) {
     DPPeekAnimation.on = YES;
     NSWindow *window = MakeWindow();
     Host *host = MakeHost(window, NSMakeRect(220, 380, 300, 40), NO);
-    host->expanded = YES;
+    DPTestHostExpanded(host) = YES;
     DiaSetModel(host, YES);
     gMeshAdds = 0;
     DiaSetExpanded(host, NO, NO, nil);
@@ -1368,7 +1427,7 @@ static void TestParking(void) {
     [host removeFromSuperview];
     CHECK(GhostCount(root) == 0 && !state.handedOff && state.hiddenAt == 0, "leaving for another tab adds no backdrop over it and doesn't hand the Peek off");
     [host setHidden:YES];
-    host->expanded = NO;
+    DPTestHostExpanded(host) = NO;
     host->isAnimating = NO;
     [host setHidden:YES];
     [host layout];
@@ -1379,7 +1438,7 @@ static void TestParking(void) {
     script.activeTab.tabId = @"tab-A";
     Host *second = MakeHost(window, NSMakeRect(220, 380, 300, 40), YES);
     [content removeFromSuperview];
-    [second->contentContainerView addSubview:content];
+    [DPTestHostContainer(second) addSubview:content];
     second->contentView = content;
     OpenAndSettle(second);
     DrainTurns(8);
@@ -1440,7 +1499,7 @@ static void TestReturnIntoAnotherHost(void) {
     CHECK(GhostCount(root) == 1, "without scripting a host leaving while showing is still handed off");
     Host *second = MakeHost(window, NSMakeRect(220, 380, 300, 40), YES);
     [content removeFromSuperview];
-    [second->contentContainerView addSubview:content];
+    [DPTestHostContainer(second) addSubview:content];
     second->contentView = content;
     DrainTurns(8);
     CHECK(![content.layer animationForKey:@"dpPeekGrow"], "a page back inside a Peek isn't grown as if it had landed in a tab");
@@ -1503,6 +1562,40 @@ static void TestSettledPass(void) {
     [window close];
 }
 
+// Dia 1.61 makes transitionSourceImageView lazy, so Peeks opened without a source snapshot leave it nil.
+static void TestNilSource(void) {
+    DPPeekAnimation.on = YES;
+    NSWindow *window = MakeWindow();
+    Host *host = MakeHost(window, NSMakeRect(220, 380, 300, 40), YES);
+    [DPTestHostSource(host) removeFromSuperview];
+    DPTestHostSource(host) = nil;
+
+    DPPeekHostInfo info;
+    CHECK(DPPeekReadHost(host, &info) && info.source == nil && info.transition == DPTestHostTransition(host) &&
+              info.card == DPTestHostCard(host) && info.container == DPTestHostContainer(host),
+          "DPPeekReadHost accepts a host whose lazy transitionSourceImageView is nil");
+
+    DPTestHostExpanded(host) = YES;
+    DPPeekSync(host);
+    DPPeekDimView *dim = DPPeekDimFor(host, NO);
+    CHECK(dim && dim.alphaValue == 1 && host.subviews.firstObject == dim, "DPPeekSync adds and darkens the backdrop with a nil source image view");
+    CHECK(DPPeekAnimation.verify(&DPPeekAnimation) == nil, "verify passes with a nil source image view");
+
+    DPPeekRestore(host);
+    DPTestHostExpanded(host) = YES;
+    host->isAnimating = YES;
+    CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"transform"];
+    spring.fromValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+    spring.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+    CHECK(DPPeekIntercept(Layer(host, @"T"), spring, @"transform"), "DPPeekIntercept warps a host whose lazy transitionSourceImageView is nil");
+    CHECK(Keyframes(Layer(host, @"T"), @"dpPeekmeshTransform") != nil && Basic(Layer(host, @"T"), @"dpPeektransform") != nil &&
+              DPPeekDimFor(host, NO) != nil,
+          "intercepting with a nil source image view installs the mesh, transform hold and backdrop");
+    host->isAnimating = NO;
+    DPPeekRestore(host);
+    [window close];
+}
+
 int main(void) {
     @autoreleasepool {
         DPArmTestWatchdog(120);
@@ -1521,6 +1614,7 @@ int main(void) {
         DPRunTest(TestUnseenOnce);
         DPRunTest(TestMemo);
         DPRunTest(TestOpen);
+        DPRunTest(TestNilSource);
         DPRunTest(TestOptions);
         DPRunTest(TestClose);
         DPRunTest(TestTug);
@@ -1539,6 +1633,7 @@ int main(void) {
         DPRunTest(TestReduceMotion);
         DPRunTest(TestReduceMotionExpand);
         DPRunTest(TestDegenerate);
+        DPRunTest(TestDraggedLink);
         DPRunTest(TestToggle);
         DPRunTest(TestParking);
         DPRunTest(TestExpandKeepsTab);

@@ -1,4 +1,6 @@
 #import "Patches/Peek/Peek.h"
+#import "Patches/PeekAnimation/PeekAnimation.h"
+#import <objc/message.h>
 
 extern DPPatch DPPeekDragLinks;
 
@@ -12,10 +14,14 @@ static const CGFloat DPZoneGap = 24, DPZoneReach = 20, DPZoneRoom = 90;
 @property (nonatomic, strong) NSImage *idleIcon, *hoverIcon;
 @property (nonatomic, strong) NSColor *idle, *accent, *line;
 @property (nonatomic) NSPoint link;
+@property (nonatomic, weak) id source;
 @property (nonatomic) BOOL hovered;
 @end
 
 static NSPanel *DPZonePanel, *DPZoneLeaving;
+static BOOL DPZoneNative;
+// Each page's delegate, kept from the link's status text the way Peek keeps the hovered one, since a page can't be asked for it.
+static NSMapTable *DPZoneDelegates;
 static NSTimer *DPZoneRelease;
 static NSUInteger DPZoneTurn;
 NSTimeInterval DPPeekDragZoneFade = 0.35;
@@ -34,6 +40,23 @@ static void DPZoneSpring(CALayer *layer, NSString *keyPath, id to, CFTimeInterva
         [layer setValue:to forKeyPath:keyPath];
         [layer addAnimation:spring forKey:keyPath];
     });
+}
+
+static NSWindow *DPZoneWindowOf(id page) {
+    id native = [page respondsToSelector:@selector(nativeView)] ? ((id (*)(id, SEL))objc_msgSend)(page, @selector(nativeView)) : nil;
+    return [native isKindOfClass:NSView.class] ? ((NSView *)native).window : nil;
+}
+
+// Dia's Shift-click ends in this same call, with Peek's disposition and a new page, so Dia opens its own Peek over the source tab.
+static void DPPeekOpenNative(id source, NSURL *url, NSPoint link) {
+    SEL adopt = @selector(webContents:didCreateNewWebContent:targetURL:disposition:);
+    id delegate = source ? [DPZoneDelegates objectForKey:source] : nil;
+    NSWindow *window = DPZoneWindowOf(source);
+    if (!window || !url || ![delegate respondsToSelector:adopt]) return;
+    id page = DPPeekMakeNativePage(window, source, url);
+    if (!page) return;
+    DPPeekNoteDraggedLink(window, NSMakeRect(link.x - 40, link.y - 10, 80, 20));
+    ((void (*)(id, SEL, id, id, NSURL *, NSInteger))objc_msgSend)(delegate, adopt, source, page, url, (NSInteger)DPPeekDisposition);
 }
 
 @implementation DPPeekZone
@@ -157,7 +180,11 @@ static void DPZoneSpring(CALayer *layer, NSString *keyPath, id to, CFTimeInterva
     NSURL *url = [NSURL URLFromPasteboard:info.draggingPasteboard];
     if (!self.hovered || !url) return NO;
     NSPoint link = self.link;
-    dispatch_async(dispatch_get_main_queue(), ^{ DPPeekOpenDragged(url, link); });
+    __weak id weakSource = self.source;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (DPPeek.on) DPPeekOpenDragged(url, link);
+        else DPPeekOpenNative(weakSource, url, link);
+    });
     return YES;
 }
 
@@ -191,7 +218,7 @@ static NSPanel *DPZoneReusable(NSWindow *window) {
     return nil;
 }
 
-static void DPShowZone(NSWindow *window, NSPoint pointer) {
+static void DPShowZone(NSWindow *window, NSPoint pointer, id source) {
     if (!window) return;
     DPPeekHideDragZone();
     CGFloat above = pointer.y + DPZoneGap + DPZoneCard.height / 2, below = pointer.y - DPZoneGap - DPZoneCard.height / 2;
@@ -219,6 +246,7 @@ static void DPShowZone(NSWindow *window, NSPoint pointer) {
         [window addChildWindow:panel ordered:NSWindowAbove];
     }
     zone.link = pointer;
+    zone.source = source;
     [zone appear:YES];
     DPZonePanel = panel;
     // A drop elsewhere ends the session only after the drag image slides home, so hide on release.
@@ -228,11 +256,28 @@ static void DPShowZone(NSWindow *window, NSPoint pointer) {
     [NSRunLoop.mainRunLoop addTimer:DPZoneRelease forMode:NSRunLoopCommonModes];
 }
 
+static id DPZonePageOf(NSView *view) {
+    for (id page in DPPeekKnownWebContents()) {
+        id native = [page respondsToSelector:@selector(nativeView)] ? ((id (*)(id, SEL))objc_msgSend)(page, @selector(nativeView)) : nil;
+        if ([native isKindOfClass:NSView.class] && ([view isDescendantOf:native] || [native isDescendantOf:view])) return page;
+    }
+    return nil;
+}
+
+// The card only shows when dropping on it opens something: DiaTweaks' own Peek, or Dia's with the page and delegate to ask it.
+static id DPZoneSourceFor(NSView *view) {
+    if (!DPPeekDragLinks.on) return nil;
+    if (DPPeek.on) return NSNull.null;
+    id page = DPZoneNative ? DPZonePageOf(view) : nil;
+    return page && [DPZoneDelegates objectForKey:page] ? page : nil;
+}
+
 static NSDraggingSession *DPPage_beginDrag(NSView *self, SEL _cmd, NSArray<NSDraggingItem *> *items, NSEvent *event, id source) {
     NSDraggingSession *session = DPCallOriginal(DPPage_beginDrag, self, items, event, source);
-    NSURL *url = DPPeek.on && DPPeekDragLinks.on ? [NSURL URLFromPasteboard:session.draggingPasteboard] : nil;
+    id page = DPZoneSourceFor(self);
+    NSURL *url = page ? [NSURL URLFromPasteboard:session.draggingPasteboard] : nil;
     if (!DPIsWebURL(url)) return session;
-    DPShowZone(self.window, [self.window convertPointToScreen:event.locationInWindow]);
+    DPShowZone(self.window, [self.window convertPointToScreen:event.locationInWindow], page == NSNull.null ? nil : page);
     return session;
 }
 
@@ -241,9 +286,33 @@ static void DPPage_dragEnded(NSView *self, SEL _cmd, NSDraggingSession *session,
     DPPeekHideDragZone();
 }
 
+static void DPZone_status(id self, SEL _cmd, id webContents, NSString *text) {
+    DPCallOriginal(DPZone_status, self, webContents, text);
+    if (!webContents) return;
+    DPPeekTrackPage(webContents);
+    if (!DPZoneDelegates) DPZoneDelegates = [NSMapTable weakToWeakObjectsMapTable];
+    [DPZoneDelegates setObject:self forKey:webContents];
+}
+
+// Dia's delegate is a Swift class that may not exist yet at install, so this runs again at launch; hooking twice is a no-op.
+static void DPZoneHookDelegate(void) {
+    DPHook(DPDiaWebContent, @selector(webContents:didChangeStatusText:), (IMP)DPZone_status);
+}
+
 static void DPInstallPeekDragLinks(void) {
+    DPZoneNative = objc_getClass(DPPeekHostViewName()) && objc_getClass(DPPeekViewControllerName()) && DPPeekKnowsHost();
+    if (!DPZoneNative && !DPPeek.on) {
+        DPPeekDragLinks.unavailable = YES;
+        DPPeekDragLinks.on = NO;
+        return (void)NSLog(@"DiaPatches: Drag Links to Peek doesn't know this Dia's Peek, so it stays off");
+    }
     DPHook("WebContentsViewCocoa", @selector(beginDraggingSessionWithItems:event:source:), (IMP)DPPage_beginDrag);
     DPHook("WebContentsViewCocoa", @selector(draggingSession:endedAtPoint:operation:), (IMP)DPPage_dragEnded);
+    if (!DPZoneNative) return;
+    // The new page's top band colour reaches Dia's pane through Peek's own page hooks.
+    DPPeekInstallPages();
+    if (objc_getClass(DPDiaWebContent)) DPZoneHookDelegate();
+    DPOnLaunch(^{ DPZoneHookDelegate(); });
 }
 
 static void DPApplyPeekDragLinks(DPPatch *patch) {
@@ -252,13 +321,14 @@ static void DPApplyPeekDragLinks(DPPatch *patch) {
 
 DP_PATCH(DPPeekDragLinks) {
     .key = @"peekDragLinks",
-    .order = 104,
+    .order = 110,
     .title = @"Drag Links to Peek",
     .detail = @"Drag a link and a small card appears above it. Drop the link on the card to open it in Peek, no Shift needed.",
     .symbol = @"hand.point.up.left.fill",
     .tint = @"systemMintColor",
+    .section = @"Links",
     .classes = DPClasses("WebContentsViewCocoa"),
     .install = DPInstallPeekDragLinks,
     .apply = DPApplyPeekDragLinks,
-    .requires = @"peek",
+    .hint = @"Works with Dia’s built-in Peek in Dia 1.59 Early Birds and later. Keep Shift-click Peek turned on in Dia → Settings → Tabs.",
 };

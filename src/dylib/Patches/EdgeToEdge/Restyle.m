@@ -32,6 +32,7 @@ static void DPQueueRestyle(NSView *container, BOOL checkChat) {
 }
 
 static void DPContainer_layoutOrUpdateLayer(NSView *self, SEL _cmd) {
+    if (_cmd == @selector(layout)) DPSyncCornerRadius(self);
     DPCallOriginal(DPContainer_layoutOrUpdateLayer, self);
     DPRestyleContainerBody(self, _cmd != @selector(updateLayer));
     if (DPEdgeToEdgeActive()) DPQueueRestyle(self, NO);

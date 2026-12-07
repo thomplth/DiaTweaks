@@ -112,6 +112,8 @@ void DPPeekInstallZoom(void);
 void DPPeekInstallCursor(void);
 NSString *DPPeekZoomProblem(void);
 NSString *DPPeekPinnedLinksProblem(void);
+// Set at install when this Dia has a built-in Peek that Peek from Pinned Tabs can hand links to.
+extern BOOL DPPeekPinnedNative;
 void DPPeekLayoutHints(NSView *controls, CGFloat availableRight);
 CATransform3D DPPeekScaled(NSView *view, CGFloat scale);
 CASpringAnimation *DPPeekSpring(NSString *keyPath, CFTimeInterval response, CGFloat dampingRatio);
@@ -221,3 +223,7 @@ NSTimeInterval DPPeekCoverDelay(void);
 void DPPeekCloseAll(void);
 void DPPeekHideDragZone(void);
 void DPPeekOpenDragged(NSURL *url, NSPoint origin);
+id DPPeekMakeNativePage(NSWindow *window, id source, NSURL *url);
+BOOL DPPeekOpenInDia(id delegate, id source, NSURL *url);
+// Where a dragged link began, in screen points, for Genie when Dia's own Peek has no link of its own to grow out of.
+void DPPeekNoteDraggedLink(NSWindow *window, NSRect screenLink);

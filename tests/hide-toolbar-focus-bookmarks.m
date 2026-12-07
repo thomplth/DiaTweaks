@@ -12,7 +12,10 @@ static BOOL DPWindow_isKeyWindow(NSWindow *self, SEL _cmd) { return self == gKey
 static NSPoint DPEvent_mouseLocation(NSEvent *self, SEL _cmd) { return gMouse; }
 static NSUInteger DPEvent_pressedMouseButtons(NSEvent *self, SEL _cmd) { return 0; }
 
-BOOL DPBesideSidebar(NSView *container) { return NO; }
+static BOOL gBesideSidebar;
+BOOL DPBesideSidebar(NSView *container) { return gBesideSidebar; }
+DPPatch DPHidePeekURLBar;
+BOOL DPPaneInPeek(NSView *pane) { return NO; }
 BOOL DPLittleDiaIsOver(NSWindow *window) { return gLittleDiaOver; }
 void DPRepaintTabs(NSWindow *window) {}
 NSString *DPChoice(DPPatch *patch) { return @"dia"; }
@@ -31,6 +34,32 @@ NSString *DPChoice(DPPatch *patch) { return @"dia"; }
 @interface _TtC11BookmarkBar15BookmarkBarView : NSView
 @end
 @implementation _TtC11BookmarkBar15BookmarkBarView
+@end
+
+@interface _TtC6Window20ContentContainerView : NSView
+@end
+@implementation _TtC6Window20ContentContainerView
+@end
+
+@interface _TtC10TabSidebar17SidebarHeaderView : NSView
+@end
+@implementation _TtC10TabSidebar17SidebarHeaderView
+@end
+
+@interface _TtC5ARCUI21WindowStandardButtons : NSView
+@end
+@implementation _TtC5ARCUI21WindowStandardButtons
+@end
+
+@interface _TtC10TabSidebar26SidebarContainerFooterView : NSView
+@end
+@implementation _TtC10TabSidebar26SidebarContainerFooterView
+@end
+
+@interface DPTestFlippedSidebar : NSView
+@end
+@implementation DPTestFlippedSidebar
+- (BOOL)isFlipped { return YES; }
 @end
 
 @interface DPFocusView : NSView
@@ -181,6 +210,103 @@ int main(void) {
         CHECK(NSEqualRects(bar.frame, NSMakeRect(0, 0, 800, 44)) && NSEqualRects(bookmarks.frame, NSMakeRect(0, 44, 800, 28))
                   && NSEqualRects(page.frame, NSMakeRect(0, 72, 800, 528)),
               "frames restored when Hide Toolbar is off");
+
+        NSWindow *cwin = [[NSWindow alloc] initWithContentRect:NSMakeRect(200, 200, 900, 600)
+                                                     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
+                                                       backing:NSBackingStoreBuffered defer:NO];
+        _TtC10TabSidebar17SidebarHeaderView *cornerHeader = [[_TtC10TabSidebar17SidebarHeaderView alloc] initWithFrame:NSMakeRect(0, 550, 128, 50)];
+        NSStackView *cornerRow = [[NSStackView alloc] initWithFrame:NSMakeRect(18, 7, 104, 34)];
+        _TtC5ARCUI21WindowStandardButtons *lights = [[_TtC5ARCUI21WindowStandardButtons alloc] initWithFrame:NSMakeRect(0, 0, 60, 34)];
+        [cornerRow addSubview:lights];
+        [cornerHeader addSubview:cornerRow];
+
+        DPTestFlippedSidebar *sidebar = [[DPTestFlippedSidebar alloc] initWithFrame:NSMakeRect(0, 0, 220, 600)];
+        _TtC10TabSidebar17SidebarHeaderView *sbHeader = [[_TtC10TabSidebar17SidebarHeaderView alloc] initWithFrame:NSMakeRect(0, 0, 220, 52)];
+        NSStackView *sbRow = [[NSStackView alloc] initWithFrame:NSMakeRect(18, 9, 166, 34)];
+        _TtC5ARCUI21WindowStandardButtons *sbLights = [[_TtC5ARCUI21WindowStandardButtons alloc] initWithFrame:NSMakeRect(0, 0, 60, 34)];
+        sbLights.hidden = YES;
+        NSButton *workspaceBtn = [[NSButton alloc] initWithFrame:NSMakeRect(68, 4, 80, 26)];
+        [sbRow addSubview:sbLights];
+        [sbRow addSubview:workspaceBtn];
+        [sbHeader addSubview:sbRow];
+        _TtC10TabSidebar26SidebarContainerFooterView *footer =
+            [[_TtC10TabSidebar26SidebarContainerFooterView alloc] initWithFrame:NSMakeRect(0, 560, 220, 40)];
+        [sidebar addSubview:sbHeader];
+        [sidebar addSubview:footer];
+
+        _TtC6Window20ContentContainerView *cont = [[_TtC6Window20ContentContainerView alloc] initWithFrame:NSMakeRect(220, 6, 674, 588)];
+        _TtC11ContentPane15ContentPaneView *cp = [[_TtC11ContentPane15ContentPaneView alloc] initWithFrame:NSMakeRect(0, 0, 674, 588)];
+        _TtC13NavigationBar17NavigationBarView *cb = [[_TtC13NavigationBar17NavigationBarView alloc] initWithFrame:NSMakeRect(0, 0, 674, 42)];
+        NSView *cpage = [[NSView alloc] initWithFrame:NSMakeRect(0, 42, 674, 546)];
+        [cp addSubview:cb];
+        [cp addSubview:cpage];
+        [cont addSubview:cp];
+
+        [cwin.contentView addSubview:sidebar];
+        [cwin.contentView addSubview:cont];
+        [cwin.contentView addSubview:cornerHeader];
+
+        DPHideToolbar.on = NO;
+        DPHideToolbar.progress = 0;
+        [cp layout];
+        [cornerHeader layout];
+        [sbHeader layout];
+        NSRect closeRect = DPCloseButtonInWindow(lights);
+        CHECK(fabs(NSMinX(closeRect) - 18) < 0.5 && fabs(NSMinY(closeRect) - 19) < 0.5,
+              "window buttons stay at stock (18, 19) when Hide Toolbar is off");
+        CHECK(NSEqualRects(sbRow.frame, NSMakeRect(18, 9, 166, 34)), "sidebar header row stays at stock frame when Hide Toolbar is off");
+
+        DPHideToolbar.on = YES;
+        DPHideToolbar.progress = 1;
+        DPRelayoutPanes();
+        closeRect = DPCloseButtonInWindow(lights);
+        CHECK(fabs(NSMinX(closeRect) - 14) < 0.5 && fabs(NSMinY(closeRect) - 14) < 0.5,
+              "window buttons corner to (14, 14) when Hide Toolbar is on");
+        CHECK(NSEqualRects(sbRow.frame, NSMakeRect(18, 14, 166, 34)), "sidebar header row lifts by 5pt to align with cornered buttons");
+        [cornerHeader layout];
+        [sbHeader layout];
+        closeRect = DPCloseButtonInWindow(lights);
+        CHECK(fabs(NSMinX(closeRect) - 14) < 0.5 && fabs(NSMinY(closeRect) - 14) < 0.5,
+              "repeated corner header layout does not double-shift window buttons");
+        CHECK(NSEqualRects(sbRow.frame, NSMakeRect(18, 14, 166, 34)), "repeated sidebar header layout does not double-lift row");
+
+        DPToolbarHover *ch = [DPToolbarHover forPane:cp];
+        ch.revealed = YES;
+        ch.progress = 1;
+        [cp layout];
+        [cornerHeader layout];
+        closeRect = DPCloseButtonInWindow(lights);
+        CHECK(fabs(NSMinX(closeRect) - 14) < 0.5 && fabs(NSMinY(closeRect) - 14) < 0.5,
+              "window buttons stay cornered during hover reveal");
+        ch.revealed = NO;
+        ch.progress = 0;
+
+        gBesideSidebar = YES;
+        DPShowToolbarWithSidebar.on = YES;
+        ch.inPlace = YES;
+        ch.inPlaceProgress = 1;
+        [cp layout];
+        closeRect = DPCloseButtonInWindow(lights);
+        CHECK(fabs(NSMinX(closeRect) - 18) < 0.5 && fabs(NSMinY(closeRect) - 19) < 0.5,
+              "window buttons return to stock (18, 19) when Show Toolbar with Sidebar keeps toolbar in place");
+        CHECK(NSEqualRects(sbRow.frame, NSMakeRect(18, 9, 166, 34)),
+              "sidebar header row returns to stock when toolbar is kept in place");
+        gBesideSidebar = NO;
+        ch.inPlace = NO;
+        ch.inPlaceProgress = 0;
+        [cp layout];
+        closeRect = DPCloseButtonInWindow(lights);
+        CHECK(fabs(NSMinX(closeRect) - 14) < 0.5 && fabs(NSMinY(closeRect) - 14) < 0.5,
+              "window buttons corner back to (14, 14) when toolbar hides again");
+        CHECK(NSEqualRects(sbRow.frame, NSMakeRect(18, 14, 166, 34)),
+              "sidebar header row lifts back to (18, 14) when toolbar hides again");
+        DPShowToolbarWithSidebar.on = NO;
+
+        DPHideToolbar.on = NO;
+        DPHideToolbar.progress = 0;
+        DPRelayoutPanes();
+        CHECK(NSEqualRects(cornerRow.frame, NSMakeRect(18, 7, 104, 34)), "corner row restores exact stock frame when Hide Toolbar turns off");
+        CHECK(NSEqualRects(sbRow.frame, NSMakeRect(18, 9, 166, 34)), "sidebar row restores exact stock frame when Hide Toolbar turns off");
 
         if (failures) return 1;
         puts("PASS: Hide Toolbar overshoot, focus reveal, and Keep Bookmarks Bar");

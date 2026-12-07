@@ -138,7 +138,6 @@ DP_PATCH(DPLittleDiaFollowRules) {
 
 DP_PATCH(DPLittleDiaRemember) {
     .key = @"littleDiaRemember",
-    .experimental = YES,
     .order = 104,
     .title = @"Remember Size and Position",
     .detail = @"Opens Little Dia where and how big you last left it, not centred at the Window Width and Height. Changing either of those forgets it. "

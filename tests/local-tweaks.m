@@ -1,8 +1,10 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import <arpa/inet.h>
+#include <dlfcn.h>
 #import <fcntl.h>
 #import <sys/stat.h>
+#include <sys/xattr.h>
 #import <unistd.h>
 #import "Local/Local.h"
 #import "SafeMode/SafeMode.h"
@@ -62,6 +64,10 @@ static NSString *identity(NSString *path) {
 }
 
 static BOOL exists(NSString *path) { return [NSFileManager.defaultManager fileExistsAtPath:path]; }
+
+static BOOL hasQuarantine(NSString *path) {
+    return path.length && getxattr(path.fileSystemRepresentation, "com.apple.quarantine", NULL, 0, 0, 0) >= 0;
+}
 
 static NSArray<NSString *> *clangRunsSince(NSUInteger before) {
     NSArray<NSString *> *all = [lines(gClangLog) filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
@@ -320,6 +326,22 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         unsetenv("DIATWEAKS_DOMAIN");
         if (argc > 1 && !strcmp(argv[1], "--type=local-build")) return DPLocalBuildMain(@[ @"diapatch", @"local", @"build" ]) ? 0 : 1;
+        if (argc > 1 && !strcmp(argv[1], "--type=quarantined-build")) {
+            void *lib = dlopen("/usr/lib/system/libquarantine.dylib", RTLD_NOW);
+            void *(*q_alloc)(void) = lib ? dlsym(lib, "_qtn_proc_alloc") : NULL;
+            int (*q_id)(void *, const char *) = lib ? dlsym(lib, "_qtn_proc_set_identifier") : NULL;
+            int (*q_flags)(void *, uint32_t) = lib ? dlsym(lib, "_qtn_proc_set_flags") : NULL;
+            int (*q_apply)(void *) = lib ? dlsym(lib, "_qtn_proc_apply_to_self") : NULL;
+            void (*q_free)(void *) = lib ? dlsym(lib, "_qtn_proc_free") : NULL;
+            if (!q_alloc || !q_id || !q_flags || !q_apply || !q_free) return 2;
+            void *qp = q_alloc();
+            q_id(qp, "Dia");
+            q_flags(qp, 0x0081);
+            int applied = q_apply(qp);
+            q_free(qp);
+            if (applied != 0) return 3;
+            return DPLocalBuildMain(@[ @"diapatch", @"local", @"build", @"--force" ]) ? 0 : 1;
+        }
         [NSApplication sharedApplication];
         method_exchangeImplementations(class_getInstanceMethod(NSUserDefaults.class, @selector(initWithSuiteName:)),
                                        class_getInstanceMethod(NSUserDefaults.class, @selector(dp_localInitWithSuiteName:)));
@@ -354,7 +376,7 @@ int main(int argc, const char *argv[]) {
         DPLoadPatches();
         DPPatch *tweak = DPPatchNamed(@"myTweak");
         expect(tweak != NULL, @"a single .m tweak loads");
-        expect(DPPatchCount == 120, @"the table holds the 119 official tweaks and the local one");
+        expect(DPPatchCount == 121, @"the table holds the 120 official tweaks and the local one");
         expect(DPIsLocalPatch(tweak), @"the tweak is marked local");
         expectEqual(tweak->section, @"Local", @"a local tweak defaults to the Local section");
         expectEqual(tweak->tint, @"systemOrangeColor", @"a local tweak defaults to the orange tint");
@@ -847,6 +869,55 @@ int main(int argc, const char *argv[]) {
         expect(!ok && [output hasPrefix:[NSString stringWithFormat:@"Couldn’t read %@", gLocal]], @"`local` reports an unreadable folder instead of an empty list");
         expect(!listedWhileUnreadable, @"Settings lists nothing it can't read");
         expect(DPLocalBuildAll(nil, &report), @"the folder builds again once it's readable");
+
+        [NSFileManager.defaultManager removeItemAtPath:gLocal error:NULL];
+        DPLocalWriteState(@[]);
+        DPLocalReset();
+        writeFile([gLocal stringByAppendingPathComponent:@"QtnSource.m"], keyedSource(@"QtnSource", @"qtnSource"));
+        NSString *qtnZipSource = [gHome stringByAppendingPathComponent:@"qtnzipsrc"];
+        writeFile([qtnZipSource stringByAppendingPathComponent:@"QtnZip.m"], keyedSource(@"QtnZip", @"qtnZip"));
+        expect(run(@[ @"/usr/bin/ditto", @"-c", @"-k", qtnZipSource, [gLocal stringByAppendingPathComponent:@"QtnZip.zip"] ]) == 0,
+               @"the quarantined archive fixture is made");
+        NSString *qtnDylib = [gLocal stringByAppendingPathComponent:@"QtnDylib.dylib"];
+        expect(compileFixture(keyedSource(@"QtnDylib", @"qtnDylib"), qtnDylib, DPLocalHeaders(NULL)), @"the quarantined prebuilt fixture builds");
+        const char *qtn = "00c1;674d0000;Dia;";
+        expect(setxattr(qtnDylib.fileSystemRepresentation, "com.apple.quarantine", qtn, strlen(qtn), 0, 0) == 0,
+               @"the prebuilt fixture is quarantined");
+        expect(run(@[ NSBundle.mainBundle.executablePath, @"--type=quarantined-build" ]) == 0,
+               @"a quarantined process builds source, archive and prebuilt tweaks");
+        expect(hasQuarantine([gHome stringByAppendingPathComponent:@"local-state.json"]),
+               @"the quarantined build really stamps quarantine on its writes");
+        for (NSString *name in @[ @"QtnSource", @"QtnZip", @"QtnDylib" ]) {
+            expectEqual(stateItem(name)[@"status"], @"ready", [name stringByAppendingString:@" is ready after a quarantined build"]);
+            expect([stateItem(name)[@"dylib"] length] && !hasQuarantine(stateItem(name)[@"dylib"]),
+                   [name stringByAppendingString:@" has no quarantine on its cached dylib"]);
+        }
+        NSString *qtnSourceDylib = stateItem(@"QtnSource")[@"dylib"], *qtnPrebuiltDylib = stateItem(@"QtnDylib")[@"dylib"];
+        setxattr(qtnSourceDylib.fileSystemRepresentation, "com.apple.quarantine", qtn, strlen(qtn), 0, 0);
+        setxattr(qtnPrebuiltDylib.fileSystemRepresentation, "com.apple.quarantine", qtn, strlen(qtn), 0, 0);
+        expect(hasQuarantine(qtnSourceDylib) && hasQuarantine(qtnPrebuiltDylib), @"both cached dylibs carry stale quarantine");
+        NSMutableDictionary *qtnState = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:statePath]
+                                                                        options:NSJSONReadingMutableContainers
+                                                                          error:NULL];
+        for (NSMutableDictionary *item in qtnState[@"items"]) {
+            if ([item[@"id"] isEqual:@"QtnSource"] || [item[@"id"] isEqual:@"QtnDylib"]) {
+                item[@"status"] = @"incompatible";
+                item[@"error"] = @"library load disallowed";
+            }
+        }
+        expect([[NSJSONSerialization dataWithJSONObject:qtnState options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:NULL]
+                   writeToFile:statePath atomically:YES],
+               @"local-state.json records the pre-fix quarantine failure");
+        builds = count(gClangLog);
+        DPLocalReset();
+        DPLoadPatches();
+        expect(count(gClangLog) == builds, @"healing a quarantined cached dylib doesn't recompile it");
+        expect(!hasQuarantine(stateItem(@"QtnSource")[@"dylib"]) && !hasQuarantine(stateItem(@"QtnDylib")[@"dylib"]),
+               @"loading strips stale quarantine from cached dylibs");
+        expectEqual(stateItem(@"QtnSource")[@"status"], @"loaded", @"the healed source tweak loads");
+        expectEqual(stateItem(@"QtnDylib")[@"status"], @"loaded", @"the healed prebuilt tweak loads");
+        expect(DPPatchNamed(@"qtnSource") != NULL && DPPatchNamed(@"qtnZip") != NULL && DPPatchNamed(@"qtnDylib") != NULL,
+               @"all three tweaks register in the patch table");
 
         NSString *otherDomain = [DPTestDomain() stringByAppendingString:@".other"];
         setenv("DIATWEAKS_DOMAIN", otherDomain.UTF8String, 1);

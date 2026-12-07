@@ -237,6 +237,7 @@ double DPPeekSetting(NSString *key, double fallback) { return fallback; }
 NSView *DPPeekSwitchRow(NSString *title, NSString *detail, NSString *key, double fallback, void (*changed)(void)) { return [NSView new]; }
 NSView *DPPeekSliderRow(NSString *title, NSString *key, double fallback, double min, double max, double scale, NSString *unit, void (*changed)(void)) { return [NSView new]; }
 DPPatch DPPeekPinnedLinks = { .key = @"peekPinnedLinks", .title = @"Peek Pinned Links", .detail = @"", .symbol = @"eye", .tint = @"systemMintColor", .requires = @"peek" };
+BOOL DPPeekPinnedNative;
 
 #pragma mark - Global Test Harness State & Helpers
 
@@ -1916,6 +1917,147 @@ static void TestPermutationAndPauseStress(void) {
     Check(YES, @"60-iteration multi-cluster permutation stress + teardown completed cleanly under ASan/UBSan");
 }
 
+static void TestCornerHeaderHideToolbarEdgeToEdgeMatrix(void) {
+    ResetAllPatchesOff();
+    @autoreleasepool {
+        DPCombBaseWindow *win = [[objc_getClass(DPDiaWindow) alloc]
+            initWithContentRect:NSMakeRect(100, 100, 900, 600)
+                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
+                        backing:NSBackingStoreBuffered defer:NO];
+        win.releasedWhenClosed = NO;
+        win.fakeVisible = YES;
+        win.fakeKey = YES;
+        NSButton *closeBtn = [[NSButton alloc] initWithFrame:NSMakeRect(18, 569, 14, 14)];
+        win.fakeCloseButton = closeBtn;
+
+        NSView *content = win.contentView;
+        DPCombSidebarHeader *cornerHeader = [[objc_getClass(DPDiaSidebarHeader) alloc] initWithFrame:NSMakeRect(0, 550, 128, 50)];
+        NSStackView *cornerRow = [[NSStackView alloc] initWithFrame:NSMakeRect(18, 7, 104, 34)];
+        NSView *cornerLights = [[objc_getClass(DPDiaTrafficLights) alloc] initWithFrame:NSMakeRect(0, 0, 60, 34)];
+        [cornerRow addSubview:cornerLights];
+        [cornerHeader addSubview:cornerRow];
+        cornerHeader.rowStack = cornerRow;
+        cornerHeader.diaStackFrame = NSMakeRect(18, 7, 104, 34);
+
+        DPCombFlippedView *sidebar = [[DPCombFlippedView alloc] initWithFrame:NSMakeRect(0, 0, 220, 600)];
+        DPCombSidebarHeader *sbHeader = [[objc_getClass(DPDiaSidebarHeader) alloc] initWithFrame:NSMakeRect(0, 0, 220, 52)];
+        NSStackView *sbRow = [[NSStackView alloc] initWithFrame:NSMakeRect(18, 9, 166, 34)];
+        NSView *sbLights = [[objc_getClass(DPDiaTrafficLights) alloc] initWithFrame:NSMakeRect(0, 0, 60, 34)];
+        sbLights.hidden = YES;
+        NSButton *workspaceBtn = [[NSButton alloc] initWithFrame:NSMakeRect(68, 4, 80, 26)];
+        [sbRow addSubview:sbLights];
+        [sbRow addSubview:workspaceBtn];
+        [sbHeader addSubview:sbRow];
+        sbHeader.rowStack = sbRow;
+        sbHeader.diaStackFrame = NSMakeRect(18, 9, 166, 34);
+        NSView *footer = [[objc_getClass(DPDiaSidebarFooter) alloc] initWithFrame:NSMakeRect(0, 560, 220, 40)];
+        [sidebar addSubview:sbHeader];
+        [sidebar addSubview:footer];
+
+        NSView *cont = [[objc_getClass(DPDiaContentContainer) alloc] initWithFrame:NSMakeRect(220, 6, 674, 588)];
+        DPCombContentPane *pane = [[objc_getClass(DPDiaContentPane) alloc] initWithFrame:NSMakeRect(0, 0, 674, 588)];
+        NSView *toolbar = [[objc_getClass(DPDiaToolbar) alloc] initWithFrame:NSMakeRect(0, 0, 674, 42)];
+        NSView *page = [[NSView alloc] initWithFrame:NSMakeRect(0, 42, 674, 546)];
+        [pane addSubview:toolbar];
+        [pane addSubview:page];
+        [cont addSubview:pane];
+
+        [content addSubview:sidebar];
+        [content addSubview:cont];
+        [content addSubview:cornerHeader];
+
+        gMockWindows = @[ win ];
+        gMockKeyWindow = win;
+
+        void (^relayoutAll)(void) = ^{
+            cont.frame = NSMakeRect(220, 6, 674, 588);
+            [pane layout];
+            [cornerHeader layout];
+            [sbHeader layout];
+        };
+
+        relayoutAll();
+        NSRect stockCorner = cornerRow.frame;
+        NSRect stockSb = sbRow.frame;
+        Check(NSEqualRects(stockCorner, NSMakeRect(18, 7, 104, 34)), @"corner matrix: stock corner row");
+        Check(NSEqualRects(stockSb, NSMakeRect(18, 9, 166, 34)), @"corner matrix: stock sidebar row");
+
+        for (int mask = 0; mask < 8; mask++) {
+            BOOL e2e = (mask & 1) != 0;
+            BOOL hide = (mask & 2) != 0;
+            BOOL compact = (mask & 4) != 0;
+            SetPatchImmediate(@"edgeToEdge", e2e, YES);
+            SetPatchImmediate(@"hideToolbar", hide, YES);
+            SetPatchImmediate(@"compactSidebarHeader", compact, YES);
+            relayoutAll();
+            NSRect close = DPCloseButtonInWindow(cornerLights);
+            if (hide || compact) {
+                Check(fabs(NSMinX(close) - 14) < 0.5 && fabs(NSMinY(close) - 14) < 0.5,
+                      [NSString stringWithFormat:@"corner matrix mask=%d (e2e=%d hide=%d compact=%d): close at (14,14), got (%.1f,%.1f)",
+                                                 mask, e2e, hide, compact, NSMinX(close), NSMinY(close)]);
+            } else if (e2e) {
+                Check(fabs(NSMinX(close) - 18) < 0.5 && NSMinY(close) >= 12.5 && NSMinY(close) <= 14.5,
+                      [NSString stringWithFormat:@"corner matrix e2e-only: close at (18, 13..14), got (%.1f,%.1f)",
+                                                 NSMinX(close), NSMinY(close)]);
+            } else {
+                Check(NSEqualRects(cornerRow.frame, stockCorner) && NSEqualRects(sbRow.frame, stockSb),
+                      @"corner matrix all-off: exact stock frames");
+            }
+        }
+
+        // Exercise hideTrafficLights + Pause Tweaks while all three are on.
+        SetPatchImmediate(@"edgeToEdge", YES, YES);
+        SetPatchImmediate(@"hideToolbar", YES, YES);
+        SetPatchImmediate(@"compactSidebarHeader", YES, YES);
+        SetPatchImmediate(@"hideTrafficLights", YES, YES);
+        relayoutAll();
+        DPSetTweaksPaused(YES, nil);
+        relayoutAll();
+        Check(NSEqualRects(cornerRow.frame, stockCorner) && NSEqualRects(sbRow.frame, stockSb),
+              @"corner matrix paused: exact stock frames restored");
+        DPSetTweaksPaused(NO, nil);
+        relayoutAll();
+        SetPatchImmediate(@"hideTrafficLights", NO, YES);
+        relayoutAll();
+        NSRect resumedClose = DPCloseButtonInWindow(cornerLights);
+        Check(fabs(NSMinX(resumedClose) - 14) < 0.5 && fabs(NSMinY(resumedClose) - 14) < 0.5,
+              @"corner matrix resumed: close returns to (14, 14)");
+
+        // Scrambled teardown order 1: CompactSidebarHeader -> HideToolbar -> EdgeToEdge
+        SetPatchImmediate(@"compactSidebarHeader", NO, YES);
+        relayoutAll();
+        NSRect afterCompactOff = DPCloseButtonInWindow(cornerLights);
+        Check(fabs(NSMinX(afterCompactOff) - 14) < 0.5 && fabs(NSMinY(afterCompactOff) - 14) < 0.5,
+              @"corner matrix scrambled 1: HideToolbar keeps corner after CompactSidebarHeader off");
+        SetPatchImmediate(@"hideToolbar", NO, YES);
+        relayoutAll();
+        SetPatchImmediate(@"edgeToEdge", NO, YES);
+        relayoutAll();
+        Check(NSEqualRects(cornerRow.frame, stockCorner) && NSEqualRects(sbRow.frame, stockSb),
+              @"corner matrix scrambled 1: exact stock frames restored");
+
+        // Scrambled teardown order 2: EdgeToEdge -> CompactSidebarHeader -> HideToolbar
+        SetPatchImmediate(@"edgeToEdge", YES, YES);
+        SetPatchImmediate(@"hideToolbar", YES, YES);
+        SetPatchImmediate(@"compactSidebarHeader", YES, YES);
+        relayoutAll();
+        SetPatchImmediate(@"edgeToEdge", NO, YES);
+        relayoutAll();
+        SetPatchImmediate(@"compactSidebarHeader", NO, YES);
+        relayoutAll();
+        SetPatchImmediate(@"hideToolbar", NO, YES);
+        relayoutAll();
+        Check(NSEqualRects(cornerRow.frame, stockCorner) && NSEqualRects(sbRow.frame, stockSb),
+              @"corner matrix scrambled 2: exact stock frames restored");
+
+        ResetAllPatchesOff();
+        [win close];
+        gMockWindows = nil;
+        gMockKeyWindow = nil;
+    }
+    DPDrainMainQueue(0.05);
+}
+
 #pragma mark - Main
 
 int main(int argc, const char *argv[]) {
@@ -1991,6 +2133,7 @@ int main(int argc, const char *argv[]) {
         DPRunTest(TestClusterCMenusOverlaysAndLayout);
         DPRunTest(TestClusterDLaunchFlagsAndCoveredTweaks);
         DPRunTest(TestNativePeekVersionContract);
+        DPRunTest(TestCornerHeaderHideToolbarEdgeToEdgeMatrix);
         DPRunTest(TestPermutationAndPauseStress);
     }
     if (gFailures) {

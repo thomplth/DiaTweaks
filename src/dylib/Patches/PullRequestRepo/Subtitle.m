@@ -29,18 +29,33 @@ NSString *DPPRTabIDOf(NSView *view) {
     return DPMatch(@"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}", [DPSwiftValue(controller, @"tabID") description]);
 }
 
+BOOL DPHasLiveItemState(id controller) {
+    if (!controller) return YES;
+    if (DPIvar(controller, "currentlyRenderedLiveItem") != NULL || [controller respondsToSelector:NSSelectorFromString(@"currentlyRenderedLiveItem")])
+        return YES;
+    if (DPIvar(controller, "liveItemController") == NULL && ![controller respondsToSelector:NSSelectorFromString(@"liveItemController")])
+        return NO;
+    id lic = DPSwiftValue(controller, @"liveItemController");
+    if (lic) return DPIvar(lic, "liveItem") != NULL || [lic respondsToSelector:NSSelectorFromString(@"liveItem")];
+    Class cls = objc_getClass("_TtC5TabUI33TabLiveItemPresentationController");
+    return !cls || class_getInstanceVariable(cls, "liveItem") != NULL;
+}
+
 NSDictionary *DPPullRequestOf(NSView *view) {
     view = DPEnclosingView(view, DPDiaTabContentView);
     if (!view) return nil;
     id controller = DPSwiftValue(DPSwiftValue(view, @"viewModel"), @"delegate");
-    NSString *item = [DPSwiftValue(controller, @"currentlyRenderedLiveItem") description];
+    id liveItem = DPSwiftValue(controller, @"currentlyRenderedLiveItem")
+        ?: DPSwiftValue(DPSwiftValue(controller, @"liveItemController"), @"liveItem");
+    NSString *item = [liveItem description];
     if (![item containsString:@".pullRequest("]) return nil;
     NSString *rawTab = [DPSwiftValue(controller, @"tabID") description] ?: @"";
     NSArray *cached = DPGet(view, &DPPRCacheKey);
     if (cached && [cached[0] isEqualToString:item] && [cached[1] isEqualToString:rawTab])
         return cached[2] == NSNull.null ? nil : cached[2];
     NSString *repo = DPMatch(@"github\\.com/[^/\\s]+/([^/\\s)]+)/pull/[0-9]+", item), *number = DPMatch(@"github\\.com/[^\\s)]+/pull/([0-9]+)", item);
-    NSString *author = DPMatch(@"author: \"([^\"]+)\"", item), *state = DPMatch(@"PullRequest\\.Status\\.([a-zA-Z]+)", item);
+    NSString *author = DPMatch(@"author: \"([^\"]+)\"", item);
+    NSString *state = DPMatch(@"PullRequest\\.Status\\.([a-zA-Z]+)", item) ?: DPMatch(@"status:\\s*\\.?([a-zA-Z]+)", item);
     NSString *tab = DPMatch(@"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}", rawTab);
     NSDictionary *parsed = nil;
     if (repo && number && author) {

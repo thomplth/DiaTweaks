@@ -138,9 +138,9 @@ static BOOL DPPeekTabIndicatorTabOpen(NSWindow *window, NSString *tabID) {
 
 // expanded and animating are what tells a Peek being put away from one merely taken off screen.
 static BOOL DPPeekTabIndicatorHostState(NSView *host, NSView **card, BOOL *expanded, BOOL *animating) {
-    BOOL *expandedSlot = DPIvar(host, "expanded");
+    BOOL *expandedSlot = DPIvar(host, "expanded") ?: DPIvar(host, "isExpanded");
     if (!expandedSlot) return NO;
-    void *cardSlot = DPIvar(host, "cardView");
+    void *cardSlot = DPIvar(host, "cardView") ?: DPIvar(host, "$__lazy_storage_$_cardView");
     BOOL *animatingSlot = DPIvar(host, "isAnimating");
     if (card) *card = cardSlot ? *(__unsafe_unretained NSView **)cardSlot : nil;
     if (expanded) *expanded = *expandedSlot;

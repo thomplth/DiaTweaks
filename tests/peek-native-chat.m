@@ -157,11 +157,20 @@ static id gProbeFavicon;
 
 @interface DPTestPeekHostView : NSView {
 @public
+#ifdef DP_TEST_DIA_161
+    NSView *$__lazy_storage_$_transitionView, *$__lazy_storage_$_cardView, *$__lazy_storage_$_contentContainerView, *$__lazy_storage_$_transitionSourceImageView,
+        *contentView;
+    NSRect expandedFrame, sourceRectInWindow;
+    CGFloat sourceCornerRadius, dismissalProgress;
+    NSInteger animationGeneration;
+    BOOL isExpanded, isAnimating;
+#else
     NSView *transitionView, *cardView, *contentContainerView, *transitionSourceImageView, *contentView;
     NSRect expandedFrame, sourceRectInWindow;
     CGFloat sourceCornerRadius, dismissalProgress;
     NSInteger animationGeneration;
     BOOL expanded, isAnimating;
+#endif
 }
 @end
 
@@ -337,18 +346,18 @@ static void DrainMain(void) {
 
 static Host *MakeHost(NSWindow *window, ArcWebContents *page) {
     Host *host = [[Host alloc] initWithFrame:window.contentView.bounds];
-    host->transitionView = [[NSView alloc] initWithFrame:host.bounds];
-    host->cardView = [[NSView alloc] initWithFrame:host.bounds];
-    host->contentContainerView = [[NSView alloc] initWithFrame:host.bounds];
-    host->transitionSourceImageView = [[NSView alloc] initWithFrame:host.bounds];
+    DPTestHostTransition(host) = [[NSView alloc] initWithFrame:host.bounds];
+    DPTestHostCard(host) = [[NSView alloc] initWithFrame:host.bounds];
+    DPTestHostContainer(host) = [[NSView alloc] initWithFrame:host.bounds];
+    DPTestHostSource(host) = [[NSView alloc] initWithFrame:host.bounds];
     host->expandedFrame = NSMakeRect(40, 40, 700, 480);
-    for (NSView *part in @[ host->transitionView, host->cardView, host->contentContainerView, host->transitionSourceImageView ]) [host addSubview:part];
+    for (NSView *part in @[ DPTestHostTransition(host), DPTestHostCard(host), DPTestHostContainer(host), DPTestHostSource(host) ]) [host addSubview:part];
     DPTestPeekViewController *controller = [DPTestPeekViewController new];
     controller.view = host;
     host.nextResponder = controller;
     objc_setAssociatedObject(host, &gHostControllerKey, controller, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     page.nativeView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300)];
-    [host->contentContainerView addSubview:page.nativeView];
+    [DPTestHostContainer(host) addSubview:page.nativeView];
     [window.contentView addSubview:host];
     return host;
 }
@@ -385,8 +394,8 @@ static ArcWebContents *MakeTab(NSView *container, NSString *tag, NSString *domai
 // Dia mounting a page into a Peek that is already open.
 static void MountPage(Host *host, ArcWebContents *page) {
     page.nativeView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300)];
-    [host->contentContainerView addSubview:page.nativeView];
-    [page attachToPaneHostView:host->contentContainerView];
+    [DPTestHostContainer(host) addSubview:page.nativeView];
+    [page attachToPaneHostView:DPTestHostContainer(host)];
 }
 
 static NSString *ExtractTag(ArcWebContents *page) {
@@ -396,8 +405,42 @@ static NSString *ExtractTag(ArcWebContents *page) {
     return tag;
 }
 
-int main(void) {
+static int RunColdLaunchTest(void) {
+    [NSApplication sharedApplication];
+    CHECK(DPTestPeekNamesOnly(YES), "cold launch: only this Dia's Peek classes are registered");
+    gBrowser = [ArcBrowser new];
+    // Mirror DPLoadPatches() when peekChat was already enabled in NSUserDefaults and legacy peek is off.
+    DPPeek.on = NO;
+    DPPeekChat.on = YES;
+    DPPeekInstallPages();
+    DPPeekInstallChatContext();
+    DPPeekChat.install();
+    CHECK(DPPeekChat.verify(&DPPeekChat) == nil, "cold launch with peekChat on hooks ArcWebContents chat context at install without apply");
+    DPFinishLaunch();
+    CHECK(DPPeekChat.verify(&DPPeekChat) == nil, "cold launch with peekChat on still verifies clean after launch without apply");
+
+    NSWindow *win = MakeShownWindow();
+    _TtC11ContentPane15ContentPaneView *pane = [[_TtC11ContentPane15ContentPaneView alloc] initWithFrame:win.contentView.bounds];
+    [win.contentView addSubview:pane];
+    ArcWebContents *origin = MakeTab(pane, @"cold-origin", @"cold-origin.example", @"cold-origin-selection");
+    ArcWebContents *peekPage = MakePage(@"cold-peek", @"Cold Peek", @"cold-peek.example", @"cold-peek-selection");
+    gActiveTabID = origin.identifier;
+    _TtC3ADK18WebContentChromium *webChromium = [_TtC3ADK18WebContentChromium new];
+    [webChromium webContents:origin didCreateNewWebContent:peekPage targetURL:peekPage.url disposition:DPPeekDisposition];
+    Host *host = MakeHost(win, peekPage);
+    DPTestHostExpanded(host) = YES;
+    [host layout];
+    DrainMain();
+    CHECK([ExtractTag(origin) isEqualToString:@"cold-peek"], "cold-launched peekChat routes page extraction without calling apply");
+    CHECK([origin.selectedText isEqualToString:@"cold-peek-selection"], "cold-launched peekChat routes selectedText without calling apply");
+    [host removeFromSuperview];
+    [win close];
+    return failures ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc > 1 && strcmp(argv[1], "--cold-launch") == 0) return RunColdLaunchTest();
         [NSApplication sharedApplication];
         CHECK(DPTestPeekNamesOnly(YES), "only this Dia's Peek classes are registered");
         gBrowser = [ArcBrowser new];
@@ -473,7 +516,7 @@ int main(void) {
         CHECK(webChromium.creations == 1, "the web content hook calls through to Dia's own disposition handling");
 
         Host *host = MakeHost(window, peekPage);
-        host->expanded = YES;
+        DPTestHostExpanded(host) = YES;
 
         ArcBrowserContextPageContentExtraction *extractor = [ArcBrowserContextPageContentExtraction new];
         __block NSDictionary *extracted = nil;
@@ -561,7 +604,7 @@ int main(void) {
         [webChromium webContents:splitOrigin didCreateNewWebContent:splitPeek targetURL:splitPeek.url disposition:DPPeekDisposition];
         [webChromium webContents:origin didCreateNewWebContent:other targetURL:other.url disposition:DPForegroundTab];
         Host *splitHost = MakeHost(window, splitPeek);
-        splitHost->expanded = YES;
+        DPTestHostExpanded(splitHost) = YES;
         [splitHost layout];
         extracted = nil;
         [extractor getExtractedContentForWebContents:splitOrigin completion:^(NSDictionary *c) { extracted = c; }];
@@ -613,13 +656,13 @@ int main(void) {
         CHECK([extracted[@"tag"] isEqualToString:@"peek"], "showing Peek again resumes routing");
 
         // Dia flips expanded back before the close springs: the chip must not wait for the host to disappear.
-        host->expanded = NO;
+        DPTestHostExpanded(host) = NO;
         host->isAnimating = NO;
         [host layout];
         CHECK(ChipShows(chip, @"Origin Article", @"origin.example", nil), "Peek collapsing its host restores the composer chip");
         extractOrigin();
         CHECK([extracted[@"tag"] isEqualToString:@"origin"], "a collapsed Peek host stops routing before it is removed");
-        host->expanded = YES;
+        DPTestHostExpanded(host) = YES;
         [host layout];
         extractOrigin();
         CHECK(ChipShows(chip, @"Peek Article Two", @"peek.example", nil), "expanding the host again re-attaches the Peek page");
@@ -676,7 +719,7 @@ int main(void) {
             void (^typeA)(void) = ^{ [tabA executeJavascript:@"title" completion:^(NSString *r, BOOL ok) { roundJS = r; }]; };
 
             Host *host1 = MakeHost(round, roundPeek);
-            host1->expanded = YES;
+            DPTestHostExpanded(host1) = YES;
             [host1 layout];
             DrainMain();
             DPNativePeekChatSession *opened = DPPeekChatSessionOf(host1);
@@ -690,7 +733,7 @@ int main(void) {
             // Away, A -> B.
             [host1 removeFromSuperview];
             [host1 setHidden:YES];
-            host1->expanded = NO;
+            DPTestHostExpanded(host1) = NO;
             [host1 setHidden:YES];
             [roundPeek.nativeView removeFromSuperview];
             [tabA.nativeView removeFromSuperview];
@@ -708,19 +751,19 @@ int main(void) {
             [pane addSubview:tabA.nativeView];
             gActiveTabID = tabA.identifier;
             Host *host2 = [[Host alloc] initWithFrame:round.contentView.bounds];
-            host2->transitionView = [[NSView alloc] initWithFrame:host2.bounds];
-            host2->cardView = [[NSView alloc] initWithFrame:host2.bounds];
-            host2->contentContainerView = [[NSView alloc] initWithFrame:host2.bounds];
-            host2->transitionSourceImageView = [[NSView alloc] initWithFrame:host2.bounds];
+            DPTestHostTransition(host2) = [[NSView alloc] initWithFrame:host2.bounds];
+            DPTestHostCard(host2) = [[NSView alloc] initWithFrame:host2.bounds];
+            DPTestHostContainer(host2) = [[NSView alloc] initWithFrame:host2.bounds];
+            DPTestHostSource(host2) = [[NSView alloc] initWithFrame:host2.bounds];
             host2->expandedFrame = NSMakeRect(40, 40, 700, 480);
-            host2->expanded = YES;
-            for (NSView *part in @[ host2->transitionView, host2->cardView, host2->contentContainerView, host2->transitionSourceImageView ])
+            DPTestHostExpanded(host2) = YES;
+            for (NSView *part in @[ DPTestHostTransition(host2), DPTestHostCard(host2), DPTestHostContainer(host2), DPTestHostSource(host2) ])
                 [host2 addSubview:part];
             [round.contentView addSubview:host2];
             [host2 layout];
             DrainMain();
-            _TtC11ContentPane15ContentPaneView *peekPane = [[_TtC11ContentPane15ContentPaneView alloc] initWithFrame:host2->contentContainerView.bounds];
-            [host2->contentContainerView addSubview:peekPane];
+            _TtC11ContentPane15ContentPaneView *peekPane = [[_TtC11ContentPane15ContentPaneView alloc] initWithFrame:DPTestHostContainer(host2).bounds];
+            [DPTestHostContainer(host2) addSubview:peekPane];
             [peekPane addSubview:roundPeek.nativeView];
             DrainMain();
             DPNativePeekChatSession *rebuilt = DPPeekChatSessionOf(host2);
@@ -772,7 +815,7 @@ int main(void) {
                   "Chat pairs the warm page with the tab that opened it, not the page Dia made");
 
             Host *peekHost = MakeHost(together, warm);
-            peekHost->expanded = YES;
+            DPTestHostExpanded(peekHost) = YES;
             [peekHost layout];
             DrainMain();
             DPNativePeekChatSession *session = DPPeekChatSessionOf(peekHost);
@@ -794,7 +837,7 @@ int main(void) {
             gActiveTabID = frontTab.identifier;
             [peekHost removeFromSuperview];
             [peekHost setHidden:YES];
-            peekHost->expanded = NO;
+            DPTestHostExpanded(peekHost) = NO;
             [peekHost setHidden:YES];
             DrainMain();
             CHECK(DPPeekTabIndicatorCount() == 1 && DPPeekTabIndicatorEntryFor(warm) != nil, "leaving the tab keeps the warm page parked with Chat and Preload on");
@@ -830,7 +873,7 @@ int main(void) {
             [webChromium webContents:tabA didCreateNewWebContent:first targetURL:first.url disposition:DPPeekDisposition];
 
             Host *nestHost = MakeHost(nested, first);
-            nestHost->expanded = YES;
+            DPTestHostExpanded(nestHost) = YES;
             [nestHost layout];
             DrainMain();
             DPNativePeekChatSession *session = DPPeekChatSessionOf(nestHost);
@@ -894,7 +937,7 @@ int main(void) {
             [tabA addObserver:tabKVO forKeyPath:@"selectedText" options:0 context:NULL];
 
             Host *swapHost = MakeHost(swap, first);
-            swapHost->expanded = YES;
+            DPTestHostExpanded(swapHost) = YES;
             [swapHost layout];
             DrainMain();
             DPNativePeekChatSession *session = DPPeekChatSessionOf(swapHost);
@@ -922,7 +965,7 @@ int main(void) {
             // No attach call at all: only the views change, and the next layout has to notice.
             [second.nativeView removeFromSuperview];
             third.nativeView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 300)];
-            [swapHost->contentContainerView addSubview:third.nativeView];
+            [DPTestHostContainer(swapHost) addSubview:third.nativeView];
             [swapHost layout];
             DrainMain();
             CHECK(session.page == third && session.source == tabA && session.bridgedPage == third && session.bridgedSource == tabA && session.chatBridge != nil,
@@ -955,7 +998,7 @@ int main(void) {
             gActiveTabID = tabA.identifier;
             [webChromium webContents:tabA didCreateNewWebContent:peeked targetURL:peeked.url disposition:DPPeekDisposition];
             Host *awayHost = MakeHost(away, peeked);
-            awayHost->expanded = YES;
+            DPTestHostExpanded(awayHost) = YES;
             [awayHost layout];
             DrainMain();
             DPNativePeekChatSession *session = DPPeekChatSessionOf(awayHost);
@@ -995,7 +1038,7 @@ int main(void) {
                 gActiveTabID = gone.identifier;
                 [webChromium webContents:gone didCreateNewWebContent:gonePeek targetURL:gonePeek.url disposition:DPPeekDisposition];
                 goneHost = MakeHost(goneWindow, gonePeek);
-                goneHost->expanded = YES;
+                DPTestHostExpanded(goneHost) = YES;
                 [goneHost layout];
                 DrainMain();
                 goneSession = DPPeekChatSessionOf(goneHost);
@@ -1054,7 +1097,7 @@ int main(void) {
             gActiveTabID = tabs[1].identifier;
             [webChromium webContents:tabs[1] didCreateNewWebContent:rightPeek targetURL:rightPeek.url disposition:DPPeekDisposition];
             Host *rightHost = MakeHost(split, rightPeek);
-            rightHost->expanded = YES;
+            DPTestHostExpanded(rightHost) = YES;
             [rightHost layout];
             DrainMain();
             CHECK(DPPeekChatSessionOf(rightHost).source == tabs[1] && DPPeekChatSessionOf(rightHost).chatBridge != nil, "the right pane's Peek is paired with the right pane's tab");
@@ -1066,7 +1109,7 @@ int main(void) {
             gActiveTabID = tabs[0].identifier;
             [webChromium webContents:tabs[0] didCreateNewWebContent:leftPeek targetURL:leftPeek.url disposition:DPPeekDisposition];
             Host *leftHost = MakeHost(split, leftPeek);
-            leftHost->expanded = YES;
+            DPTestHostExpanded(leftHost) = YES;
             [leftHost layout];
             DrainMain();
             CHECK([leftHost performKeyEquivalent:cmdE] && targets[0].clicks == 1 && targets[1].clicks == 1,
@@ -1101,7 +1144,7 @@ int main(void) {
             gActiveTabID = tabA.identifier;
             [webChromium webContents:tabA didCreateNewWebContent:peeked targetURL:peeked.url disposition:DPPeekDisposition];
             Host *sidebarHost = MakeHost(sidebar, peeked);
-            sidebarHost->expanded = YES;
+            DPTestHostExpanded(sidebarHost) = YES;
             [sidebarHost layout];
             DrainMain();
             CHECK(ChipShows(sidebarChip, @"Sidebar Peek", @"sidebar-peek.example", peekedIcon), "the composer chip shows the Peek page");
@@ -1124,6 +1167,21 @@ int main(void) {
             DPPeekChat.on = NO;
             DPPeekChat.apply(&DPPeekChat);
             [sidebar close];
+        }
+
+        if (argc == 1) {
+            fflush(stdout);
+            NSString *exe = NSBundle.mainBundle.executablePath ?: @(argv[0]);
+            NSTask *task = [NSTask new];
+            task.executableURL = [NSURL fileURLWithPath:exe];
+            task.arguments = @[ @"--cold-launch" ];
+            NSError *error = nil;
+            CHECK([task launchAndReturnError:&error], "launch --cold-launch subprocess");
+            if (!error) {
+                [task waitUntilExit];
+                CHECK(task.terminationReason == NSTaskTerminationReasonExit && task.terminationStatus == 0,
+                      "cold launch regression test exits cleanly");
+            }
         }
 
         if (failures) return 1;

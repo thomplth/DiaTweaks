@@ -108,7 +108,6 @@ static void DPInstallPrivateTheme(void) {
 
 DP_PATCH(DPPrivateWindowTheme) {
     .key = @"privateWindowTheme",
-    .experimental = YES,
     .order = 85,
     .title = @"Private Window Theme",
     .detail = @"Give private windows the theme of your other windows instead of Dia’s blue. The Incognito label stays.",

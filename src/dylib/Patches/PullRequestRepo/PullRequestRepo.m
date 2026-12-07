@@ -6,6 +6,11 @@ static void DPApplyPullRequestRepo(DPPatch *patch) {
 }
 
 static NSString *DPVerifyPullRequestRepo(DPPatch *patch) {
+    for (NSView *view in DPFindViews(DPDiaTabContentView)) {
+        if (view.hiddenOrHasHiddenAncestor) continue;
+        id controller = DPSwiftValue(DPSwiftValue(view, @"viewModel"), @"delegate");
+        if (controller && !DPHasLiveItemState(controller)) return @"tabs have no live-item state";
+    }
     for (NSView *view in DPFindViews(DPDiaFeatheredLabel)) {
         if (!DPIsPRSubtitle(view) || view.hiddenOrHasHiddenAncestor) continue;
         NSDictionary *pr = DPPullRequestOf(view);

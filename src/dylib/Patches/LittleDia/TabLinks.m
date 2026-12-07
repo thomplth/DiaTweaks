@@ -148,7 +148,6 @@ static NSString *DPVerifyTabLinks(DPPatch *patch) {
 
 DP_PATCH(DPLittleDiaTabLinks) {
     .key = @"littleDiaTabLinks",
-    .experimental = YES,
     .order = 104,
     .title = @"Open Links from Tabs",
     .detail = @"Links that would open a new tab open in Little Dia over the page instead. "

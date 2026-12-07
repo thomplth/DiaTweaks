@@ -8,6 +8,7 @@ void DPRelayoutTabContents(void);
 
 id DPAttributes(NSView *content);
 BOOL DPIsOpenPinned(NSView *content);
+BOOL DPClickWithCloseStyle(NSView *content, uint8_t closeStyle, void (^click)(void));
 BOOL DPClickKeepingTab(NSView *content, void (^click)(void));
 BOOL DPCloseKeepingTab(NSView *content);
 

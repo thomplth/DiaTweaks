@@ -13,9 +13,21 @@ static char DPPeekStateKey;
 enum { DPPeekIvarTransition, DPPeekIvarCard, DPPeekIvarContainer, DPPeekIvarSource, DPPeekIvarExpanded, DPPeekIvarAnimating, DPPeekIvarFrame,
        DPPeekIvarSourceRect, DPPeekIvarSourceRadius, DPPeekIvarProgress, DPPeekIvarContent, DPPeekIvars };
 
-static const char *const DPPeekIvarNames[DPPeekIvars] = {"transitionView", "cardView", "contentContainerView", "transitionSourceImageView", "expanded",
-                                                         "isAnimating", "expandedFrame", "sourceRectInWindow", "sourceCornerRadius", "dismissalProgress",
-                                                         "contentView"};
+static const struct {
+    const char *name, *fallback;
+} DPPeekIvarNames[DPPeekIvars] = {
+    {"transitionView", "$__lazy_storage_$_transitionView"},
+    {"cardView", "$__lazy_storage_$_cardView"},
+    {"contentContainerView", "$__lazy_storage_$_contentContainerView"},
+    {"transitionSourceImageView", "$__lazy_storage_$_transitionSourceImageView"},
+    {"expanded", "isExpanded"},
+    {"isAnimating", NULL},
+    {"expandedFrame", NULL},
+    {"sourceRectInWindow", NULL},
+    {"sourceCornerRadius", NULL},
+    {"dismissalProgress", NULL},
+    {"contentView", NULL},
+};
 
 // Read once, because this class is asked about by every layer animation in the browser.
 static Class DPPeekControllerClass;
@@ -28,7 +40,8 @@ BOOL DPPeekKnowsHost(void) {
     Class host = objc_getClass(DPPeekHostViewName()), controller = objc_getClass(DPPeekViewControllerName());
     ptrdiff_t offsets[DPPeekIvars];
     for (int i = 0; host && i < DPPeekIvars; i++) {
-        Ivar ivar = class_getInstanceVariable(host, DPPeekIvarNames[i]);
+        Ivar ivar = class_getInstanceVariable(host, DPPeekIvarNames[i].name);
+        if (!ivar && DPPeekIvarNames[i].fallback) ivar = class_getInstanceVariable(host, DPPeekIvarNames[i].fallback);
         if (!ivar && i != DPPeekIvarContent) return NO;
         offsets[i] = ivar ? ivar_getOffset(ivar) : -1;
     }
@@ -65,7 +78,8 @@ BOOL DPPeekReadHost(NSView *host, DPPeekHostInfo *info) {
     DPPeekReadIvar(host, DPPeekIvarSourceRect, &info->sourceRect, sizeof info->sourceRect);
     DPPeekReadIvar(host, DPPeekIvarSourceRadius, &info->cornerRadius, sizeof info->cornerRadius);
     DPPeekReadIvar(host, DPPeekIvarProgress, &info->progress, sizeof info->progress);
-    return info->transition && info->card && info->container && info->source && NSWidth(info->expandedFrame) >= 1 &&
+    // Dia 1.61 makes transitionSourceImageView lazy, so Peeks opened without a source snapshot leave it nil.
+    return info->transition && info->card && info->container && NSWidth(info->expandedFrame) >= 1 &&
            NSHeight(info->expandedFrame) >= 1 && isfinite(NSMinX(info->expandedFrame)) && isfinite(NSMinY(info->expandedFrame));
 }
 

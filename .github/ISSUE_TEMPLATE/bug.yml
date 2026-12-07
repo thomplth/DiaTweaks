@@ -29,6 +29,7 @@ body:
         - Show Toolbar with Sidebar
         - Show Toolbar with Tabs at the Top
         - Keep Bookmarks Bar
+        - Hide URL Bar in Peek
         - Show Loading Progress
         - Hide Site Color in Tab Bar
         - Always Show Address Field

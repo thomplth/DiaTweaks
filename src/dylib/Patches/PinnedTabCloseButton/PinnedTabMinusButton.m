@@ -2,7 +2,7 @@
 
 enum { DPDismiss = 2 };
 
-static NSImage *DPMinus;
+static NSImage *DPMinus, *DPClose;
 static char DPDiaImageKey;
 static BOOL DPMinusShown;
 
@@ -16,6 +16,19 @@ static id DPMinusController(NSView *content) {
 
 static BOOL DPMinusOn(void) { return DPPinnedTabCloseButton.on && DPPinnedTabMinusButton.on; }
 
+static BOOL DPNeedsCloseIcon(NSView *content, NSImage *dia) {
+    if (!DPPinnedTabCloseButton.on || ![dia.accessibilityDescription isEqualToString:@"remove"]) return NO;
+    NSView *tab = DPEnclosingTab(content);
+    if (!tab || [DPSwiftValue(tab, @"contentViews") count] != 1) return NO;
+    __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(tab);
+    if (!controller || DPIvar(controller, "suppressesCloseButton")) return NO;
+    uint8_t *style = DPIvar(controller, "requestedCloseButtonStyle");
+    if (!style || *style != 1) return NO;
+    __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(content);
+    BOOL *pinned = DPPinnedIvar(attributes);
+    return pinned && *pinned && (!DPPinnedTabMinusButton.on || !DPIsOpenPinned(content));
+}
+
 static NSButton *DPCloseButton(NSView *content) {
     void **button = DPIvar(content, "$__lazy_storage_$_closeButton");
     return button && *button ? (__bridge NSButton *)*button : nil;
@@ -23,27 +36,33 @@ static NSButton *DPCloseButton(NSView *content) {
 
 static void DPContent_layout(NSView *self, SEL _cmd) {
     DPCallOriginal(DPContent_layout, self);
-    BOOL on = DPMinusOn();
-    if (!on && !DPMinusShown) return;
+    BOOL active = DPPinnedTabCloseButton.on;
+    if (!active && !DPMinusShown) return;
     NSButton *button = DPCloseButton(self);
-    if (!button || (!on && !DPGet(button, &DPDiaImageKey))) return;
+    if (!button || (!active && !DPGet(button, &DPDiaImageKey))) return;
     NSImage *dia = DPDiaValue(button, &DPDiaImageKey, button.image);
     if (!dia) {
-        if (!on) DPSet(button, &DPDiaImageKey, nil);
+        if (!active) DPSet(button, &DPDiaImageKey, nil);
         return;
     }
-    BOOL minus = on && DPMinusController(self);
-    if (minus) DPOverride(button, &DPDiaImageKey, dia, DPMinus), DPMinusShown = YES;
+    BOOL minus = DPMinusOn() && DPMinusController(self);
+    NSImage *target = minus ? DPMinus : (DPNeedsCloseIcon(self, dia) ? DPClose : nil);
+    if (target) DPOverride(button, &DPDiaImageKey, dia, target), DPMinusShown = YES;
     else if (DPGet(button, &DPDiaImageKey)) DPSet(button, &DPDiaImageKey, nil);
-    NSImage *shown = minus ? DPMinus : dia;
+    NSImage *shown = target ?: dia;
     if (button.image != shown) button.image = shown;
 }
 
 // Gate on the shown icon so a stale minus still keeps the tab pinned.
 static void DPContent_closeButtonClicked(NSView *self, SEL _cmd) {
-    if (!DPMinusOn() || DPCloseButton(self).image != DPMinus
-        || !DPClickKeepingTab(self, ^{ DPCallOriginal(DPContent_closeButtonClicked, self); }))
-        DPCallOriginal(DPContent_closeButtonClicked, self);
+    NSImage *shown = DPCloseButton(self).image;
+    if (DPMinusOn() && shown && shown == DPMinus
+        && DPClickKeepingTab(self, ^{ DPCallOriginal(DPContent_closeButtonClicked, self); }))
+        return;
+    if (DPPinnedTabCloseButton.on && shown && shown == DPClose
+        && DPClickWithCloseStyle(self, 0, ^{ DPCallOriginal(DPContent_closeButtonClicked, self); }))
+        return;
+    DPCallOriginal(DPContent_closeButtonClicked, self);
 }
 
 static void DPApplyPinnedTabMinusButton(DPPatch *patch) { DPRelayoutTabContents(); }
@@ -66,6 +85,7 @@ static NSString *DPVerifyPinnedTabMinusButton(DPPatch *patch) {
 
 static void DPInstallPinnedTabMinusButton(void) {
     DPMinus = [NSImage imageWithSystemSymbolName:@"minus" accessibilityDescription:@"Close"];
+    DPClose = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close"];
     DPHook(DPDiaTabContentView, @selector(layout), (IMP)DPContent_layout);
     DPHook(DPDiaTabContentView, NSSelectorFromString(@"closeButtonClicked"), (IMP)DPContent_closeButtonClicked);
 }

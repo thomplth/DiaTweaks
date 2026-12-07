@@ -111,7 +111,6 @@ DP_PATCH(DPDeleteProfileMenu) {
     .symbol = @"trash",
     .tint = @"systemRedColor",
     .section = @"Profiles",
-    .experimental = YES,
     .classes = DPClasses(DPDiaSidebarRoot, DPDiaSidebarContainerRoot, DPDiaTabStripTabs, DPDiaSettingsWindow, DPDiaProfilesTable, DPDiaDialogPanelWC),
     .install = DPInstallDeleteProfileMenu,
     .apply = DPApplyDeleteProfileMenu,

@@ -372,7 +372,11 @@ static void DPInstallPeekChat(void) {
     DPPeekRegisterChatProvider(DPPeekChatIsOn, DPPeekChatAttachedIn, DPPeekChatAttachedFor);
     if (objc_getClass(DPDiaContentPane)) DPHook(DPDiaContentPane, @selector(viewDidMoveToWindow), (IMP)DPPeekChatPane_viewDidMoveToWindow);
     if (objc_getClass(DPDiaWebContent) && objc_getClass(DPDiaWebContents)) DPPeekChatHookPages();
-    DPOnLaunch(^{ DPPeekChatHookPages(); });
+    if (DPPeekChat.on) DPPeekEnableChatContext();
+    DPOnLaunch(^{
+        DPPeekChatHookPages();
+        if (DPPeekChat.on) DPPeekEnableChatContext();
+    });
 }
 
 static void DPApplyPeekChat(DPPatch *patch) {

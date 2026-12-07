@@ -238,6 +238,17 @@ static _TtC6Dialog27DialogPanelWindowController *DPMakePanelWC(_TtC6Dialog15Dial
     return wc;
 }
 
+// The command bar's new-capability bar: a NEW badge, the app's description, and a "Connect <App>" label in a stack.
+static _TtC13AppsUpsellBar17AppsUpsellBarView *DPMakeCapabilityBar(NSString *subtitle, NSString *connect) {
+    _TtC13AppsUpsellBar17AppsUpsellBarView *bar = [[_TtC13AppsUpsellBar17AppsUpsellBarView alloc] initWithFrame:NSMakeRect(0, 0, 400, 44)];
+    bar.subtitleLabel = [NSTextField labelWithString:subtitle];
+    NSStackView *stack = [NSStackView stackViewWithViews:@[ [NSImageView new], [NSTextField labelWithString:connect] ]];
+    [bar addSubview:[NSTextField labelWithString:@"NEW"]];
+    [bar addSubview:bar.subtitleLabel];
+    [bar addSubview:stack];
+    return bar;
+}
+
 static _TtC13AppsUpsellBar17AppsUpsellBarView *DPMakeUpsellBar(NSString *subtitle) {
     _TtC13AppsUpsellBar17AppsUpsellBarView *bar = [[_TtC13AppsUpsellBar17AppsUpsellBarView alloc] initWithFrame:NSMakeRect(0, 0, 400, 44)];
     bar.subtitleLabel = [NSTextField labelWithString:subtitle];
@@ -593,10 +604,22 @@ int main(void) {
             [late layout];
             check("on: bar labelled after layout is hidden on the next pass", late.hidden);
 
+            _TtC13AppsUpsellBar17AppsUpsellBarView *capability = DPMakeCapabilityBar(@"Search and create designs, slides and FigJams", @"Connect Figma");
+            [browserWindow.contentView addSubview:capability];
+            [capability layout];
+            check("on: command-bar capability upsell bar is hidden", capability.hidden);
+
+            _TtC13AppsUpsellBar17AppsUpsellBarView *allAppsLabel = DPMakeCapabilityBar(@"Get better answers from your apps", @"Connect Apps");
+            [browserWindow.contentView addSubview:allAppsLabel];
+            [allAppsLabel layout];
+            check("on: all-apps upsell bar with a Connect label is left alone", !allAppsLabel.hidden);
+
             DPHideConnectAppPrompts.on = NO;
             DPHideConnectAppPrompts.apply(&DPHideConnectAppPrompts);
             check("off: single-app upsell bars are restored and the all-apps bar stays visible",
-                  !single.hidden && !late.hidden && !allApps.hidden);
+                  !single.hidden && !late.hidden && !allApps.hidden && !capability.hidden && !allAppsLabel.hidden);
+            [capability removeFromSuperview];
+            [allAppsLabel removeFromSuperview];
             [single removeFromSuperview];
             [late removeFromSuperview];
             [allApps removeFromSuperview];
@@ -613,20 +636,33 @@ int main(void) {
             _TtC13AppsUpsellBar17AppsUpsellBarView *coveredLate = DPMakeUpsellBar(@"");
             [browserWindow.contentView addSubview:coveredLate];
             [coveredLate layout];
-            check("turnOffAI alone: unlabelled bar is not hidden yet", !coveredLate.hidden);
+            check("turnOffAI alone: unlabelled bar is hidden at once", coveredLate.hidden);
             coveredLate.subtitleLabel.stringValue = @"Bring the full context from Notion into Dia";
             [coveredLate layout];
-            check("turnOffAI alone: bar labelled after layout is hidden on the next pass", coveredLate.hidden);
+            check("turnOffAI alone: bar labelled after layout stays hidden", coveredLate.hidden);
 
             _TtC13AppsUpsellBar17AppsUpsellBarView *coveredAll = DPMakeUpsellBar(@"Get better answers from your apps");
             [browserWindow.contentView addSubview:coveredAll];
             [coveredAll layout];
-            check("turnOffAI alone: all-apps upsell bar is left alone", !coveredAll.hidden);
+            check("turnOffAI alone: all-apps upsell bar is hidden", coveredAll.hidden);
+
+            _TtC13AppsUpsellBar17AppsUpsellBarView *coveredCapability = DPMakeCapabilityBar(@"Search and create designs, slides and FigJams", @"Connect Figma");
+            [browserWindow.contentView addSubview:coveredCapability];
+            [coveredCapability layout];
+            check("turnOffAI alone: command-bar capability upsell bar is hidden", coveredCapability.hidden);
 
             DPTurnOffAI.on = NO;
             DPTurnOffAI.apply(&DPTurnOffAI);
-            check("turnOffAI off: single-app upsell bars are restored",
-                  !covered.hidden && !coveredLate.hidden && !coveredAll.hidden);
+            check("turnOffAI off: every upsell bar is restored",
+                  !covered.hidden && !coveredLate.hidden && !coveredAll.hidden && !coveredCapability.hidden);
+
+            DPHideConnectAppPrompts.on = YES;
+            DPHideConnectAppPrompts.apply(&DPHideConnectAppPrompts);
+            check("turnOffAI off, prompts on: single-app bars hide and the all-apps bar stays",
+                  covered.hidden && coveredLate.hidden && coveredCapability.hidden && !coveredAll.hidden);
+            DPHideConnectAppPrompts.on = NO;
+            DPHideConnectAppPrompts.apply(&DPHideConnectAppPrompts);
+            [coveredCapability removeFromSuperview];
             [covered removeFromSuperview];
             [coveredLate removeFromSuperview];
             [coveredAll removeFromSuperview];

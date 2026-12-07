@@ -328,3 +328,65 @@ id DPDiaValue(id object, const void *key, id current) {
     NSArray *values = DPGet(object, key);
     return values && [values[1] isEqual:current] ? values[0] : current;
 }
+
+static char DPSidebarRowFrameKey;
+
+NSRect DPCloseButtonRect(NSRect lights, NSSize close) {
+    if (NSIsEmptyRect(lights) || close.width <= 0 || close.height <= 0) return NSZeroRect;
+    return NSMakeRect(NSMinX(lights), NSMidY(lights) - close.height / 2, close.width, close.height);
+}
+
+NSRect DPCloseButtonInWindow(NSView *lights) {
+    NSWindow *window = lights.window;
+    NSView *close = [window standardWindowButton:NSWindowCloseButton];
+    NSView *frameView = window.contentView.superview ?: window.contentView;
+    if (!close || !frameView) return NSZeroRect;
+    NSRect inWindow = [close isDescendantOf:lights]
+        ? [close convertRect:close.bounds toView:nil]
+        : DPCloseButtonRect([lights convertRect:lights.bounds toView:nil], close.frame.size);
+    if (NSIsEmptyRect(inWindow)) return NSZeroRect;
+    return NSMakeRect(NSMinX(inWindow), NSHeight(frameView.bounds) - NSMaxY(inWindow), NSWidth(inWindow), NSHeight(inWindow));
+}
+
+BOOL DPNearWindowCorner(NSRect close) {
+    return !NSIsEmptyRect(close) && fabs(DPTopTabsButtonInset - NSMinX(close)) <= 6 && fabs(DPTopTabsButtonInset - NSMinY(close)) <= 6;
+}
+
+NSRect DPSidebarRowDiaFrameFor(NSView *row, NSRect current) {
+    if (!row) return current;
+    NSArray *values = DPGet(row, &DPSidebarRowFrameKey);
+    if (!values) return current;
+    NSRect dia = [values[0] rectValue], ours = [values[1] rectValue];
+    if (NSEqualRects(ours, current)) return dia;
+    // HideTrafficLights adjusts only origin.x and size.width on the same stack after inner hooks run.
+    if (fabs(NSMinY(ours) - NSMinY(current)) < 0.01 && fabs(NSHeight(ours) - NSHeight(current)) < 0.01)
+        return NSMakeRect(NSMinX(current), NSMinY(dia), NSWidth(current), NSHeight(dia));
+    return current;
+}
+
+NSRect DPSidebarRowDiaFrame(NSView *row) {
+    return row ? DPSidebarRowDiaFrameFor(row, row.frame) : NSZeroRect;
+}
+
+void DPAssignSidebarRowFrame(NSView *row, NSRect dia, NSRect target, BOOL applyFrame) {
+    if (!row) return;
+    if (!NSEqualRects(dia, target)) DPOverride(row, &DPSidebarRowFrameKey, @(dia), @(target));
+    else if (DPGet(row, &DPSidebarRowFrameKey)) DPSet(row, &DPSidebarRowFrameKey, nil);
+    if (applyFrame && !NSEqualRects(row.frame, target)) row.frame = target;
+}
+
+NSRect DPCorneredButtonsRow(NSView *row, NSView *lights, NSRect dia) {
+    if (!row || lights.superview != row || lights.hiddenOrHasHiddenAncestor || !row.window
+        || (row.window.styleMask & NSWindowStyleMaskFullScreen))
+        return dia;
+    NSRect old = row.frame, close = DPCloseButtonInWindow(lights);
+    if (NSIsEmptyRect(close)) return dia;
+    BOOL flipped = row.superview.isFlipped;
+    close.origin.x += NSMinX(dia) - NSMinX(old);
+    close.origin.y += flipped ? NSMinY(dia) - NSMinY(old) : NSMinY(old) - NSMinY(dia);
+    if (!DPNearWindowCorner(close)) return dia;
+    NSRect target = dia;
+    target.origin.x += DPTopTabsButtonInset - NSMinX(close);
+    target.origin.y += flipped ? (DPTopTabsButtonInset - NSMinY(close)) : -(DPTopTabsButtonInset - NSMinY(close));
+    return target;
+}

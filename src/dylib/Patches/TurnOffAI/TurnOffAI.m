@@ -6,24 +6,52 @@
 #define DPDiaTabCardActions      "_TtC5TabUI21TabPopoverActionsView"
 #define DPDiaPlaceholderText     "_TtC5ARCUI23TextViewWithPlaceholder"
 #define DPDiaChatSidebar         "_TtC6Window30AssistantSidebarViewController"
+#define DPDiaTabPaneControls     "PaneControls.TabPaneControlsView"
+#define DPDiaTabSuggestionPill   "PaneControls.TabAppSuggestionPill"
+#define DPDiaTabBrowserUseButton "PaneControls.TabBrowserUseButton"
+#define DPDiaTabBrowserUseCtrls  "PaneControls.TabBrowserUseSessionControls"
+#define DPDiaBrowserUseStatus    "NavigationBar.BrowserUseNavigationStatusView"
+#define DPDiaPaneBrowserUseStat  "NavigationBar.PaneBrowserUseNavigationStatusView"
 
 BOOL DPIsAITitle(NSString *title) {
     if (![title isKindOfClass:NSString.class] || [title hasPrefix:@"Chat with Support"]) return NO;
     static NSSet<NSString *> *titles;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        titles = [NSSet setWithArray:@[ @"Chat…", @"New Chat", @"Focus Chat", @"Send Chat Prompt Now", @"Open Daily Brief", @"Personalize Dia", @"Chat events", @"Daily report" ]];
+        titles = [NSSet setWithArray:@[
+            @"Chat…", @"New Chat", @"Focus Chat", @"Send Chat Prompt Now", @"Open Daily Brief",
+            @"Personalize Dia", @"Chat events", @"Daily report", @"Browser Use", @"Autopilot", @"Scheduled Tasks"
+        ]];
     });
     if ([titles containsObject:title]) return YES;
     NSStringCompareOptions prefix = NSCaseInsensitiveSearch | NSAnchoredSearch;
     return [title rangeOfString:@"chat with " options:prefix].location != NSNotFound
-        || [title rangeOfString:@"ask dia" options:prefix].location != NSNotFound;
+        || [title rangeOfString:@"ask dia" options:prefix].location != NSNotFound
+        || [title rangeOfString:@"autopilot" options:prefix].location != NSNotFound;
+}
+
+static BOOL DPIsAIIvarChild(NSView *view) {
+    static const char *const names[] = {
+        "browserUseButton", "browserUseControl", "browserUseSessionControls", "scheduleButton", "appSuggestionPill", NULL
+    };
+    for (NSView *up = view.superview; up; up = up.superview) {
+        if (!DPIsKind(up, DPDiaAddressField) && !DPIsKind(up, DPDiaTabPaneControls)) continue;
+        for (const char *const *name = names; *name; name++) {
+            void **slot = DPIvar(up, *name);
+            if (slot && *slot == (__bridge void *)view) return YES;
+        }
+        break;
+    }
+    return NO;
 }
 
 static BOOL DPIsAIView(NSView *view) {
     return DPIsChatButton(view) || DPIsKind(view, DPDiaLibraryButton) || DPIsKind(view, DPDiaLibraryCell)
         || DPIsKind(view, DPDiaSkillsSuggestions) || DPIsKind(view, DPDiaPersonalizeButton) || DPIsKind(view, DPDiaChatUsage)
-        || DPIsKind(view, DPDiaCapabilityButton) || DPIsKind(view, DPDiaTrialButton) || DPIsSingleAppUpsellBar(view);
+        || DPIsKind(view, DPDiaCapabilityButton) || DPIsKind(view, DPDiaTrialButton) || DPIsKind(view, DPDiaAppsUpsellBar)
+        || DPIsKind(view, DPDiaTabSuggestionPill) || DPIsKind(view, DPDiaTabBrowserUseButton)
+        || DPIsKind(view, DPDiaTabBrowserUseCtrls) || DPIsKind(view, DPDiaBrowserUseStatus)
+        || DPIsKind(view, DPDiaPaneBrowserUseStat) || DPIsAIIvarChild(view);
 }
 
 static void DPHost_layout(NSView *self, SEL _cmd) {
@@ -204,6 +232,8 @@ static void DPInstallTurnOffAI(void) {
     DPHookClass(NSMenuItem.class, @selector(setKeyEquivalentModifierMask:), (IMP)DPItem_setKeyEquivalentModifierMask);
     DPHook(DPDiaCapabilitiesToolbar, @selector(layout), (IMP)DPHost_layout);
     DPHook(DPDiaTabCardActions, @selector(layout), (IMP)DPHost_layout);
+    DPHook(DPDiaAddressField, @selector(layout), (IMP)DPHost_layout);
+    if (objc_getClass(DPDiaTabPaneControls)) DPHook(DPDiaTabPaneControls, @selector(layout), (IMP)DPHost_layout);
     DPHook(DPDiaSettingsHeader, @selector(layout), (IMP)DPSettingsHeader_layout);
     DPHook(DPDiaPlaceholderText, @selector(placeholderAttributedString), (IMP)DPPlaceholder_get);
     DPHook(DPDiaChatSidebar, @selector(viewWillLayout), (IMP)DPChatSidebar_viewWillLayout);
@@ -225,6 +255,20 @@ static void DPApplyTurnOffAI(DPPatch *patch) {
     DPOfferRelaunch(patch);
 }
 
+static NSString *DPVerifyTurnOffAI(DPPatch *patch) {
+    NSString *err = DPVerifyHides(patch);
+    if (err) return err;
+    for (NSMenuItem *item in DPAIItems.allObjects) {
+        BOOL ok = patch->on ? item.hidden : (item.hidden == [DPGet(item, &DPDiaHiddenKey) boolValue]);
+        if (!ok) return patch->on ? @"AI menu item still shows" : @"AI menu item still hidden";
+    }
+    for (NSView *section in DPMorningBriefs.allObjects) {
+        BOOL ok = patch->on ? section.hidden : !DPGet(section, &DPBriefHiddenKey);
+        if (!ok) return patch->on ? @"Morning Brief section still shows" : @"Morning Brief section still hidden";
+    }
+    return nil;
+}
+
 DP_PATCH(DPTurnOffAI) {
     .key = @"turnOffAI",
     .order = 95,
@@ -237,4 +281,5 @@ DP_PATCH(DPTurnOffAI) {
     .relaunch = YES,
     .install = DPInstallTurnOffAI,
     .apply = DPApplyTurnOffAI,
+    .verify = DPVerifyTurnOffAI,
 };

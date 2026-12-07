@@ -4,6 +4,7 @@
 #import "Patches/CommandBar/Tabs.h"
 #import "Patches/HideNewTabLogo/HideNewTabLogo.m"
 #import "Patches/KeepWindowsActive/KeepWindowsActive.m"
+#import "runloop.h"
 NSInteger DPSafeMode;
 BOOL DPPaused, DPPausedAtLaunch;
 NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
@@ -77,8 +78,75 @@ void DPNoteSpare(NSString *tabID, BOOL parked) { [gNotedSpares addObject:@[ tabI
 void DPNoteOpenTab(NSString *tabID, BOOL open) { [gNotedOpenTabs addObject:@[ tabID ?: @"", @(open) ]]; }
 BOOL DPAdoptSpare(NSWindow *window, NSView *page) { return NO; }
 void DPNotMakingSpare(void) {}
-NSView *DPCommandBarPart(NSView *commandBar, const char *className) { return nil; }
-NSView *DPGoButton(NSView *toolbar) { return nil; }
+NSView *DPCommandBarPart(NSView *commandBar, const char *className) {
+    return DPFindView(commandBar, ^BOOL(NSView *view) { return DPIsKind(view, className); });
+}
+NSView *DPGoButton(NSView *toolbar) {
+    NSStackView *stack = toolbar.subviews.firstObject;
+    return [stack isKindOfClass:NSStackView.class] ? stack.views.lastObject : nil;
+}
+
+static NSMapTable *gMonitorHandlers;
+static id DPEvent_addLocalMonitor(Class self, SEL _cmd, NSEventMask mask, NSEvent *(^handler)(NSEvent *)) {
+    id token = DPCallOriginal(DPEvent_addLocalMonitor, self, mask, handler);
+    if (!gMonitorHandlers) gMonitorHandlers = [NSMapTable strongToStrongObjectsMapTable];
+    if (token && handler) [gMonitorHandlers setObject:[handler copy] forKey:token];
+    return token;
+}
+static void DPEvent_removeMonitor(Class self, SEL _cmd, id monitor) {
+    if (monitor) [gMonitorHandlers removeObjectForKey:monitor];
+    DPCallOriginal(DPEvent_removeMonitor, self, monitor);
+}
+
+@interface DPFakeCommandBarView : NSView {
+  @public
+    id viewModel;
+}
+@end
+@implementation DPFakeCommandBarView
+@end
+
+@interface DPFakeCommandBarViewModel : NSObject {
+  @public
+    __weak id delegate;
+}
+@end
+@implementation DPFakeCommandBarViewModel
+@end
+
+@interface DPFakeCommandBarController : NSObject {
+  @public
+    __weak id delegate;
+    uint64_t supertabSessionID[2];
+}
+@end
+@implementation DPFakeCommandBarController
+@end
+
+@interface DPFakeNewTabPageViewModel : NSObject {
+  @public
+    id cliaOnboardingViewModel;
+}
+@end
+@implementation DPFakeNewTabPageViewModel
+@end
+
+@interface DPFakeNewTabPageController : NSObject {
+  @public
+    BOOL isTornDown;
+    uint64_t pendingCliaCommandBarResult[2];
+    DPFakeNewTabPageViewModel *viewModel;
+}
+@end
+@implementation DPFakeNewTabPageController
+- (instancetype)init {
+    if ((self = [super init])) {
+        pendingCliaCommandBarResult[0] = 0x0000004000000800ULL;
+        pendingCliaCommandBarResult[1] = 0ULL;
+    }
+    return self;
+}
+@end
 
 @interface _TtC6Window14PlatformWindow : NSWindow
 @property (strong) NSWindow *fakeSheet;
@@ -311,7 +379,7 @@ static NSEvent *DPTyped(NSWindow *window, NSString *chars, NSEventModifierFlags 
 static int failures;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } } while (0)
 
-static void DPSpin(NSTimeInterval seconds) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
+static void DPSpin(NSTimeInterval seconds) { DPDrainMainQueue(seconds); }
 
 static DPCommandBarOverlay *DPOpenBar(Class pageCls, NSString *name, BOOL panelFirst, NSView **page, NSView **panel) {
     _TtC6Window14PlatformWindow *window = [[_TtC6Window14PlatformWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
@@ -681,6 +749,8 @@ int main(void) {
         DPHookClass(NSApp.class, @selector(windows), (IMP)DPApp_windows);
         DPHookClass(NSApp.class, @selector(keyWindow), (IMP)DPApp_keyWindow);
         DPHookClass(NSApp.class, @selector(mainWindow), (IMP)DPApp_mainWindow);
+        DPHookClass(object_getClass(NSEvent.class), @selector(addLocalMonitorForEventsMatchingMask:handler:), (IMP)DPEvent_addLocalMonitor);
+        DPHookClass(object_getClass(NSEvent.class), @selector(removeMonitor:), (IMP)DPEvent_removeMonitor);
 
         Class ntpCls = objc_allocateClassPair(DPFakeNewTabPage.class, DPDiaNewTabPage, 0);
         objc_registerClassPair(ntpCls);
@@ -1223,7 +1293,7 @@ int main(void) {
         gKeyWindow = nil;
         gHiding = NO;
 
-        Class barCls = objc_allocateClassPair(NSView.class, DPDiaCommandBar, 0);
+        Class barCls = objc_allocateClassPair(DPFakeCommandBarView.class, DPDiaCommandBar, 0);
         NSWindow *addressBarHost;
         objc_registerClassPair(barCls);
         gChoice = @"window";
@@ -1440,6 +1510,270 @@ int main(void) {
         DPApplyCommandBar(&DPCommandBar);
         CHECK(DPKeyMonitor == nil, "turning the bar off removes its key monitor");
         gHiding = NO;
+
+        // #685: Dia 1.60+ Chat submits from the lifted command bar without clearing text or setting tab.URL.
+        Class buttonCls = objc_allocateClassPair(NSView.class, DPDiaCommandBarButton, 0);
+        objc_registerClassPair(buttonCls);
+        Class groupCls = objc_allocateClassPair(NSView.class, "_TtC15BoostCommandBar24ResponseCommandGroupView", 0);
+        objc_registerClassPair(groupCls);
+        Class chevronCls = objc_allocateClassPair(NSView.class, "_TtC5ARCUI15HoverableButton", 0);
+        objc_registerClassPair(chevronCls);
+
+        DPCommandBar.on = YES;
+        gChoice = @"window";
+        void (^sendToBar)(DPCommandBarOverlay *, NSEvent *) = ^(DPCommandBarOverlay *bar, NSEvent *event) {
+            NSEvent *(^handler)(NSEvent *) = [gMonitorHandlers objectForKey:bar.keyMonitor];
+            CHECK(handler != nil, "lifted bar installs a key and click monitor");
+            if (handler) handler(event);
+        };
+        NSEvent *(^pressReturn)(NSWindow *) = ^NSEvent *(NSWindow *win) {
+            return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:1
+                                windowNumber:win.windowNumber context:nil characters:@"\r" charactersIgnoringModifiers:@"\r"
+                                   isARepeat:NO keyCode:36];
+        };
+        NSEvent *(^clickView)(NSWindow *, NSView *) = ^NSEvent *(NSWindow *win, NSView *target) {
+            NSPoint pt = [target convertPoint:NSMakePoint(NSMidX(target.bounds), NSMidY(target.bounds)) toView:nil];
+            return [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:pt modifierFlags:0 timestamp:1
+                                  windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+        };
+
+        void (^checkChatMode)(NSString *, void (^)(DPFakeCommandBarController *, DPFakeNewTabPageController *)) =
+            ^(NSString *label, void (^mutate)(DPFakeCommandBarController *, DPFakeNewTabPageController *)) {
+                _TtC6Window14PlatformWindow *win = [[_TtC6Window14PlatformWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
+                                                                                                  styleMask:NSWindowStyleMaskTitled
+                                                                                                    backing:NSBackingStoreBuffered defer:NO];
+                win.identifier = [@"window-chat-" stringByAppendingString:label];
+                gWindows = @[ win ];
+                DPFakeTab *returnTab = DPTab([win.identifier stringByAppendingString:@"-return"], @"https://example.com");
+                DPFakeTab *openedTab = DPTab([win.identifier stringByAppendingString:@"-opened"], nil);
+                DPFakeScriptWindow *chatScript = [DPFakeScriptWindow new];
+                chatScript.windowId = win.identifier;
+                chatScript.front = DPSpace(@[ returnTab, openedTab ]);
+                chatScript.appleScriptProfiles = @[ chatScript.front ];
+                chatScript.activeTab = returnTab;
+                returnTab.onFocus = ^(DPFakeTab *tab) { chatScript.activeTab = tab; };
+                openedTab.onFocus = ^(DPFakeTab *tab) { chatScript.activeTab = tab; };
+                gDelegate.appleScriptWindows = @[ chatScript ];
+                DPNoteActiveTab(win, chatScript, NULL);
+
+                chatScript.activeTab = openedTab;
+                DPFakeNewTabPageViewModel *ntpVM = [DPFakeNewTabPageViewModel new];
+                DPFakeNewTabPageController *ntpc = [DPFakeNewTabPageController new];
+                ntpc->viewModel = ntpVM;
+                DPFakeCommandBarController *cbc = [DPFakeCommandBarController new];
+                cbc->delegate = ntpc;
+                cbc->supertabSessionID[0] = 0x1111111111111111ULL;
+                cbc->supertabSessionID[1] = 0x2222222222222222ULL;
+                DPFakeCommandBarViewModel *cbVM = [DPFakeCommandBarViewModel new];
+                cbVM->delegate = cbc;
+
+                NSView *chatPage = [[ntpCls alloc] initWithFrame:win.contentView.bounds];
+                NSView *home = [[NSView alloc] initWithFrame:chatPage.bounds];
+                NSView *chatPanel = [[_TtC20AssistantPanelUIBase22AssistantPanelRootView alloc] initWithFrame:NSMakeRect(0, 0, 500, 60)];
+                DPFakeCommandBarView *cbView = [[barCls alloc] initWithFrame:chatPanel.bounds];
+                cbView->viewModel = cbVM;
+                NSTextView *chatText = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 300, 23)];
+                [cbView addSubview:chatText];
+                [chatPanel addSubview:cbView];
+                [home addSubview:chatPanel];
+                [chatPage addSubview:home];
+                [win.contentView addSubview:chatPage];
+                DPSpin(0.05);
+
+                const uint64_t nonePending[2] = { 0x0000004000000800ULL, 0ULL };
+                DPCommandBarOverlay *lifted = DPGet(win, &DPOverlayKey);
+                CHECK(lifted && lifted.openedTab == openedTab && lifted.returnTab == returnTab && chatScript.activeTab == returnTab
+                          && [lifted.startPending isEqualToData:[NSData dataWithBytes:nonePending length:sizeof(nonePending)]],
+                      [@"bar lifts over returnTab and records initial chat state: " stringByAppendingString:label].UTF8String);
+                if (!lifted) return [chatPage removeFromSuperview];
+
+                chatText.string = @"explain quantum computing";
+                sendToBar(lifted, pressReturn(win));
+                mutate(cbc, ntpc);
+                DPWatchNewTab(lifted, nil);
+                CHECK(!lifted.host && DPGet(win, &DPOverlayKey) == nil && chatPanel.superview == home && !openedTab.closed
+                          && openedTab.URL == nil && [chatText.string isEqualToString:@"explain quantum computing"]
+                          && chatScript.activeTab == openedTab,
+                      [@"chat submit dismisses overlay, restores panel, keeps and focuses openedTab: " stringByAppendingString:label].UTF8String);
+                [chatPage removeFromSuperview];
+            };
+
+        // 1. Supertab Chat submit (supertabSessionID changes while URL stays nil and text stays non-empty).
+        checkChatMode(@"supertab", ^(DPFakeCommandBarController *cbc, DPFakeNewTabPageController *ntpc) {
+            cbc->supertabSessionID[0] = 0x9999999999999999ULL;
+        });
+
+        // 1b. Supertab Chat submit after NewTabPageController has already deallocated (weak delegate zeroes cleanly).
+        {
+            _TtC6Window14PlatformWindow *win = [[_TtC6Window14PlatformWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
+                                                                                              styleMask:NSWindowStyleMaskTitled
+                                                                                                backing:NSBackingStoreBuffered defer:NO];
+            win.identifier = @"window-chat-supertab-dealloc";
+            gWindows = @[ win ];
+            DPFakeTab *returnTab = DPTab(@"dealloc-return", @"https://example.com");
+            DPFakeTab *openedTab = DPTab(@"dealloc-opened", nil);
+            DPFakeScriptWindow *chatScript = [DPFakeScriptWindow new];
+            chatScript.windowId = win.identifier;
+            chatScript.front = DPSpace(@[ returnTab, openedTab ]);
+            chatScript.appleScriptProfiles = @[ chatScript.front ];
+            chatScript.activeTab = returnTab;
+            returnTab.onFocus = ^(DPFakeTab *tab) { chatScript.activeTab = tab; };
+            openedTab.onFocus = ^(DPFakeTab *tab) { chatScript.activeTab = tab; };
+            gDelegate.appleScriptWindows = @[ chatScript ];
+            DPNoteActiveTab(win, chatScript, NULL);
+            chatScript.activeTab = openedTab;
+
+            DPFakeCommandBarController *cbc = [DPFakeCommandBarController new];
+            cbc->supertabSessionID[0] = 0xaaaaULL;
+            DPFakeCommandBarViewModel *cbVM = [DPFakeCommandBarViewModel new];
+            cbVM->delegate = cbc;
+            NSView *chatPage = [[ntpCls alloc] initWithFrame:win.contentView.bounds];
+            NSView *home = [[NSView alloc] initWithFrame:chatPage.bounds];
+            NSView *chatPanel = [[_TtC20AssistantPanelUIBase22AssistantPanelRootView alloc] initWithFrame:NSMakeRect(0, 0, 500, 60)];
+            DPFakeCommandBarView *cbView = [[barCls alloc] initWithFrame:chatPanel.bounds];
+            cbView->viewModel = cbVM;
+            NSTextView *chatText = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 300, 23)];
+            [cbView addSubview:chatText];
+            [chatPanel addSubview:cbView];
+            [home addSubview:chatPanel];
+            [chatPage addSubview:home];
+            @autoreleasepool {
+                DPFakeNewTabPageController *ephemeral = [DPFakeNewTabPageController new];
+                cbc->delegate = ephemeral;
+                [win.contentView addSubview:chatPage];
+                DPSpin(0.05);
+            }
+            DPCommandBarOverlay *lifted = DPGet(win, &DPOverlayKey);
+            CHECK(lifted && cbc->delegate == nil, "weak NewTabPageController delegate zeroes on dealloc");
+            chatText.string = @"explain quantum computing";
+            cbc->supertabSessionID[0] = 0xbbbbULL;
+            DPWatchNewTab(lifted, nil);
+            CHECK(!lifted.host && chatPanel.superview == home && !openedTab.closed && chatScript.activeTab == openedTab,
+                  "supertabSessionID change still hands off when NewTabPageController has deallocated");
+            [chatPage removeFromSuperview];
+        }
+
+        // 2. Clia onboarding Chat submit (pendingCliaCommandBarResult transitions from .none extra inhabitant to .some, or cliaOnboardingViewModel non-nil).
+        checkChatMode(@"clia-pending", ^(DPFakeCommandBarController *cbc, DPFakeNewTabPageController *ntpc) {
+            ntpc->pendingCliaCommandBarResult[0] = 0x1122334455667788ULL;
+            ntpc->pendingCliaCommandBarResult[1] = 1ULL;
+        });
+        checkChatMode(@"clia-onboard-vm", ^(DPFakeCommandBarController *cbc, DPFakeNewTabPageController *ntpc) {
+            ntpc->viewModel->cliaOnboardingViewModel = [NSObject new];
+        });
+
+        // 3. NewTabPageController.isTornDown == YES while URL == nil and text stays non-empty.
+        checkChatMode(@"torn-down", ^(DPFakeCommandBarController *cbc, DPFakeNewTabPageController *ntpc) {
+            ntpc->isTornDown = YES;
+        });
+
+        // 4 & 5. ResponseCommandGroupView / HoverableButton click submits, and @-mention Return keeps overlay open.
+        {
+            _TtC6Window14PlatformWindow *win = [[_TtC6Window14PlatformWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
+                                                                                              styleMask:NSWindowStyleMaskTitled
+                                                                                                backing:NSBackingStoreBuffered defer:NO];
+            win.identifier = @"window-chat-clicks-mention";
+            gWindows = @[ win ];
+            DPFakeTab *returnTab = DPTab(@"cm-return", @"https://example.com");
+            DPFakeTab *openedTab = DPTab(@"cm-opened", nil);
+            DPFakeScriptWindow *chatScript = [DPFakeScriptWindow new];
+            chatScript.windowId = win.identifier;
+            chatScript.front = DPSpace(@[ returnTab, openedTab ]);
+            chatScript.appleScriptProfiles = @[ chatScript.front ];
+            chatScript.activeTab = returnTab;
+            returnTab.onFocus = ^(DPFakeTab *tab) { chatScript.activeTab = tab; };
+            openedTab.onFocus = ^(DPFakeTab *tab) { chatScript.activeTab = tab; };
+            gDelegate.appleScriptWindows = @[ chatScript ];
+            DPNoteActiveTab(win, chatScript, NULL);
+            chatScript.activeTab = openedTab;
+
+            DPFakeNewTabPageViewModel *ntpVM = [DPFakeNewTabPageViewModel new];
+            DPFakeNewTabPageController *ntpc = [DPFakeNewTabPageController new];
+            ntpc->viewModel = ntpVM;
+            DPFakeCommandBarController *cbc = [DPFakeCommandBarController new];
+            cbc->delegate = ntpc;
+            cbc->supertabSessionID[0] = 0x1234ULL;
+            DPFakeCommandBarViewModel *cbVM = [DPFakeCommandBarViewModel new];
+            cbVM->delegate = cbc;
+
+            NSView *chatPage = [[ntpCls alloc] initWithFrame:win.contentView.bounds];
+            NSView *chatPanel = [[_TtC20AssistantPanelUIBase22AssistantPanelRootView alloc] initWithFrame:NSMakeRect(0, 0, 500, 100)];
+            DPFakeCommandBarView *cbView = [[barCls alloc] initWithFrame:chatPanel.bounds];
+            cbView->viewModel = cbVM;
+            NSTextView *chatText = [[NSTextView alloc] initWithFrame:NSMakeRect(10, 56, 480, 24)];
+            chatText.string = @"@Example what is this page about";
+            [cbView addSubview:chatText];
+
+            NSView *toolbar = [[toolbarCls alloc] initWithFrame:NSMakeRect(0, 0, 500, 48)];
+            NSStackView *stack = [[NSStackView alloc] initWithFrame:toolbar.bounds];
+            NSView *addContext = [[buttonCls alloc] initWithFrame:NSMakeRect(10, 8, 60, 32)];
+            NSView *group = [[groupCls alloc] initWithFrame:NSMakeRect(80, 8, 220, 32)];
+            NSView *fastButton = [[buttonCls alloc] initWithFrame:NSMakeRect(0, 0, 120, 32)];
+            NSView *fastLabel = [[NSView alloc] initWithFrame:NSMakeRect(8, 6, 60, 20)];
+            NSView *fastChevron = [[chevronCls alloc] initWithFrame:NSMakeRect(92, 6, 20, 20)];
+            [fastButton addSubview:fastLabel];
+            [fastButton addSubview:fastChevron];
+            NSView *separator = [[NSView alloc] initWithFrame:NSMakeRect(130, 4, 20, 24)];
+            [group addSubview:fastButton];
+            [group addSubview:separator];
+            NSView *goButton = [[buttonCls alloc] initWithFrame:NSMakeRect(320, 8, 80, 32)];
+            NSView *goLabel = [[NSView alloc] initWithFrame:NSMakeRect(8, 6, 40, 20)];
+            NSView *goChevron = [[chevronCls alloc] initWithFrame:NSMakeRect(54, 6, 20, 20)];
+            [goButton addSubview:goLabel];
+            [goButton addSubview:goChevron];
+            for (NSView *item in @[ addContext, group, goButton ]) {
+                [item.widthAnchor constraintEqualToConstant:NSWidth(item.frame)].active = YES;
+                [item.heightAnchor constraintEqualToConstant:NSHeight(item.frame)].active = YES;
+            }
+            [stack addView:addContext inGravity:NSStackViewGravityLeading];
+            [stack addView:group inGravity:NSStackViewGravityLeading];
+            [stack addView:goButton inGravity:NSStackViewGravityTrailing];
+            [toolbar addSubview:stack];
+            [cbView addSubview:toolbar];
+            [chatPanel addSubview:cbView];
+            [chatPage addSubview:chatPanel];
+            [win.contentView addSubview:chatPage];
+            DPSpin(0.05);
+            [chatPanel layoutSubtreeIfNeeded];
+
+            DPCommandBarOverlay *lifted = DPGet(win, &DPOverlayKey);
+            CHECK(lifted && !lifted.picked, "bar starts unpicked");
+            if (lifted) {
+                sendToBar(lifted, clickView(win, fastChevron));
+                CHECK(!lifted.picked, "clicking HoverableButton chevron inside ResponseCommandGroupView ToolbarButton leaves picked NO");
+                sendToBar(lifted, clickView(win, goChevron));
+                CHECK(!lifted.picked, "clicking HoverableButton chevron inside Go button leaves picked NO");
+                sendToBar(lifted, clickView(win, separator));
+                CHECK(!lifted.picked, "clicking non-button separator inside ResponseCommandGroupView leaves picked NO");
+                sendToBar(lifted, clickView(win, addContext));
+                CHECK(!lifted.picked, "clicking a non-Go ToolbarButton outside ResponseCommandGroupView leaves picked NO");
+                sendToBar(lifted, clickView(win, fastLabel));
+                CHECK(lifted.picked, "clicking ToolbarButton inside ResponseCommandGroupView sets picked YES");
+                lifted.picked = NO;
+                sendToBar(lifted, clickView(win, goLabel));
+                CHECK(lifted.picked, "clicking Go button outside its chevron sets picked YES");
+
+                // 5. Selecting an @ mention with Return leaves URL nil, text non-empty, and chat state (including non-zero .none pendingCliaCommandBarResult) unchanged: bar stays open over returnTab.
+                lifted.picked = NO;
+                sendToBar(lifted, pressReturn(win));
+                DPSpin(0.12);
+                DPWatchNewTab(lifted, nil);
+                CHECK(!DPChatStarted(lifted) && lifted.picked && lifted.host == win && DPGet(win, &DPOverlayKey) == lifted
+                          && chatPanel.superview == lifted && !openedTab.closed && chatScript.activeTab == returnTab,
+                      "Return on an @ mention with unchanged non-zero .none pendingCliaCommandBarResult keeps overlay open over returnTab");
+
+                ntpc->pendingCliaCommandBarResult[0] = 0x1122334455667788ULL;
+                ntpc->pendingCliaCommandBarResult[1] = 1ULL;
+                CHECK(DPChatStarted(lifted), "changing pendingCliaCommandBarResult to .some triggers DPChatStarted");
+                DPWatchNewTab(lifted, nil);
+                CHECK(!lifted.host && DPGet(win, &DPOverlayKey) == nil && chatPanel.superview == chatPage
+                          && !openedTab.closed && chatScript.activeTab == openedTab,
+                      "changing pendingCliaCommandBarResult to .some dismisses overlay and focuses openedTab");
+            }
+            [chatPage removeFromSuperview];
+        }
+        DPCommandBar.on = NO;
+        DPApplyCommandBar(&DPCommandBar);
 
         [[[NSUserDefaults alloc] initWithSuiteName:@"com.diapatches"] removePersistentDomainForName:DPTestSuiteName()];
         if (failures) return 1;

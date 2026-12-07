@@ -133,6 +133,17 @@ BOOL DPBesideSidebar(NSView *container) {
     return NSMinX(container.frame) > DPWindowPadding + 1 && !DPChatCard(container);
 }
 
+// In the sidebar layout the page spans the window's height even while the sidebar is hidden, whereas top tabs sit above it.
+BOOL DPSidebarPage(NSView *container) {
+    if (DPChatCard(container)) return NO;
+    if (DPBesideSidebar(container)) return YES;
+    NSView *superview = container.superview;
+    if (!superview) return NO;
+    NSValue *requested = DPRequestedFrame(container);
+    NSRect frame = requested ? requested.rectValue : container.frame, bounds = superview.bounds;
+    return NSMinY(frame) - NSMinY(bounds) <= DPWindowPadding + 1 && NSMaxY(bounds) - NSMaxY(frame) <= DPWindowPadding + 1;
+}
+
 BOOL DPFullScreen(NSView *container) {
     return (container.window.styleMask & NSWindowStyleMaskFullScreen) && !DPChatCard(container);
 }
@@ -143,7 +154,9 @@ static CALayer *DPCornerShape(NSView *container, CGFloat *base, CGFloat *grow, C
     CGFloat amount = DPEdgeToEdgeAmount(container);
     *right = DPFullScreen(container) ? amount : 0;
     BOOL beside = DPBesideSidebar(container);
-    *left = beside ? DPSquareSidebarCorners.progress * amount : *right;
+    *left = beside                  ? DPSquareSidebarCorners.progress * amount
+          : DPSidebarPage(container) ? MAX(*right, DPSquareSidebarCorners.progress * amount)
+                                    : *right;
     CGFloat growth = DPWindowCornerGrowth(container.window);
     if (growth > 0 && layer.cornerRadius > 0 && beside) *left = 1 - (1 - *left) * (layer.cornerRadius - growth) / layer.cornerRadius;
     *base = DPBaseCornerRadius(container) ?: layer.cornerRadius;
@@ -276,8 +289,8 @@ static NSString *DPVerifySquareCorners(DPPatch *patch) {
     for (NSView *container in DPFindViews(DPDiaContentContainer)) {
         CALayer *layer = DPRoundedContent(container).layer;
         if (!layer) return @"no rounded web content found";
-        if (!DPBesideSidebar(container)) continue;
-        BOOL square = patch->on && DPEdgeToEdgeAmount(container) > 0.5;
+        if (!DPSidebarPage(container)) continue;
+        BOOL square = (patch->on && DPEdgeToEdgeAmount(container) > 0.5) || (!DPBesideSidebar(container) && DPEdgeToEdge.on && DPFullScreen(container));
         if (DPCornersRound(layer, NO) == square) return square ? @"corners by the sidebar are round" : @"corners by the sidebar are square";
     }
     return nil;

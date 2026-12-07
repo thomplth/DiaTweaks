@@ -112,6 +112,7 @@ void DPWatch(DPCommandBarOverlay *overlay) {}
 void DPCancelCommandBar(DPCommandBarOverlay *overlay) {}
 static NSMutableArray<NSWindow *> *gNotedFront;
 void DPNoteFrontTab(NSWindow *window) { [gNotedFront addObject:window]; }
+void DPNoteBarStart(DPCommandBarOverlay *overlay) {}
 void DPCloseBarTab(NSWindow *window, id tab) { [gClosedBarTabs addObject:DPTabID(tab) ?: @""]; DPCloseTab(tab); }
 void DPShowHiddenBars(void) {}
 BOOL DPHasStrip(NSWindow *window) { return NO; }

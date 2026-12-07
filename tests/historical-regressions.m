@@ -18,13 +18,16 @@ BOOL DPLittleDiaReady(void) { return YES; }
 NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
 
 static NSMutableArray<NSEvent *(^)(NSEvent *)> *gMouseMonitors;
+static NSMutableArray<NSEvent *(^)(NSEvent *)> *gKeyMonitors;
 static id DPApp_addMonitor(id self, SEL _cmd, NSEventMask mask, NSEvent *(^handler)(NSEvent *)) {
     id copy = [handler copy];
     if (mask & NSEventMaskLeftMouseDown) [gMouseMonitors addObject:copy];
+    if (mask & NSEventMaskKeyDown) [gKeyMonitors addObject:copy];
     return copy;
 }
 static void DPApp_removeMonitor(id self, SEL _cmd, id monitor) {
     [gMouseMonitors removeObject:monitor];
+    [gKeyMonitors removeObject:monitor];
 }
 
 static int gNavBackCalls;
@@ -98,6 +101,22 @@ BOOL DPIsLittleDiaWindow(NSWindow *window) { return window && window == gLittleM
 NSString *DPChoice(DPPatch *patch) { return patch->defaultChoice; }
 NSString *DPText(id value) { return [value isKindOfClass:NSString.class] ? value : nil; }
 
+void *swift_unknownObjectWeakLoadStrong(void *ref) {
+    return ref && *(__unsafe_unretained id *)ref ? (__bridge_retained void *)*(__unsafe_unretained id *)ref : NULL;
+}
+
+static NSMutableDictionary<NSString *, NSURL *> *gScriptTabURLs;
+NSURL *DPScriptTabURL(NSWindow *window, NSString *tabID) {
+    return window && tabID ? gScriptTabURLs[tabID] : nil;
+}
+
+BOOL DPShortcutMatches(NSEvent *event, DPPatch *patch) {
+    NSDictionary *shortcut = patch && patch->defaultShortcut ? patch->defaultShortcut() : nil;
+    NSEventModifierFlags mask = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift | NSEventModifierFlagCommand;
+    return shortcut && (event.modifierFlags & mask) == [shortcut[@"modifiers"] unsignedIntegerValue]
+        && event.keyCode == [shortcut[@"keyCode"] unsignedShortValue];
+}
+
 @interface _TtC11ContentPane15ContentPaneView : NSView
 @end
 @implementation _TtC11ContentPane15ContentPaneView
@@ -132,9 +151,147 @@ NSString *DPText(id value) { return [value isKindOfClass:NSString.class] ? value
 @implementation _TtC7TabList27TabListCollectionViewLayout
 @end
 
-@interface _TtC5TabUI14TabContentView : NSView
+@interface _TtC5TabUI14TabContentView : NSView {
+@public
+    id viewModel;
+}
 @end
 @implementation _TtC5TabUI14TabContentView
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"viewModel"] ? viewModel : nil; }
+@end
+
+@interface _TtC5TabUI33TabWebContentAttributesController : NSObject
+@property (nonatomic, strong) id active;
+@end
+@implementation _TtC5TabUI33TabWebContentAttributesController
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"active"] ? self.active : nil; }
+@end
+
+@interface DPPinActiveState : NSObject
+@property (nonatomic, strong) NSURL *url;
+@end
+@implementation DPPinActiveState
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"url"] ? self.url : nil; }
+@end
+
+@interface DPPinController159 : NSObject {
+@public
+    NSURL *webContentURL;
+    NSString *tabID;
+}
+@end
+@implementation DPPinController159
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"webContentURL"]) return webContentURL;
+    if ([key isEqualToString:@"tabID"]) return tabID;
+    return nil;
+}
+@end
+
+@interface DPPinController160 : NSObject {
+@public
+    id attributesController;
+    NSString *tabID;
+}
+@end
+@implementation DPPinController160
+- (id)safeSwiftValueForKey:(NSString *)key {
+    return [key isEqualToString:@"tabID"] ? tabID : nil;
+}
+@end
+
+@interface DPPinControllerBroken : NSObject {
+@public
+    NSString *tabID;
+}
+@end
+@implementation DPPinControllerBroken
+- (id)safeSwiftValueForKey:(NSString *)key {
+    return [key isEqualToString:@"tabID"] ? tabID : nil;
+}
+@end
+
+@interface DPPinContentViewModel : NSObject {
+@public
+    id delegate;
+}
+@end
+@implementation DPPinContentViewModel
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"delegate"] ? delegate : nil; }
+@end
+
+@interface DPPinTabState : NSObject
+@property (nonatomic, copy) NSString *selectionStyle;
+@property (nonatomic, copy) NSArray<NSString *> *contentIDs;
+@end
+@implementation DPPinTabState
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"selectionStyle"]) return self.selectionStyle;
+    if ([key isEqualToString:@"contentIDs"]) return self.contentIDs;
+    return nil;
+}
+@end
+
+@interface DPPinStateSubject : NSObject
+@property (nonatomic, strong) DPPinTabState *currentValue;
+@end
+@implementation DPPinStateSubject
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"currentValue"] ? self.currentValue : nil; }
+@end
+
+@interface DPPinTabViewModel : NSObject
+@property (nonatomic, strong) DPPinStateSubject *stateSubject;
+@property (nonatomic, copy) NSString *tabID;
+@end
+@implementation DPPinTabViewModel
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"stateSubject"]) return self.stateSubject;
+    if ([key isEqualToString:@"tabID"]) return self.tabID;
+    return nil;
+}
+@end
+
+@interface _TtC5TabUI7TabView : NSView
+@property (nonatomic, strong) NSDictionary *contentViews;
+@property (nonatomic, strong) DPPinTabViewModel *viewModel;
+@property (nonatomic) BOOL pinned;
+@property (nonatomic) BOOL omitPinItems;
+@property (nonatomic) NSInteger pinCalls;
+@property (nonatomic) NSInteger replaceCalls;
+@end
+@implementation _TtC5TabUI7TabView
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"contentViews"]) return self.contentViews;
+    if ([key isEqualToString:@"viewModel"]) return self.viewModel;
+    return nil;
+}
+- (void)dpTestPin:(id)sender {
+    self.pinCalls++;
+    self.pinned = YES;
+}
+- (void)dpTestUnpin:(id)sender {
+    self.pinned = NO;
+}
+- (void)dpTestReplaceURL:(id)sender {
+    self.replaceCalls++;
+}
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+    if (self.omitPinItems) return menu;
+    if (self.pinned) {
+        NSMenuItem *unpin = [[NSMenuItem alloc] initWithTitle:@"Unpin" action:@selector(dpTestUnpin:) keyEquivalent:@""];
+        unpin.target = self;
+        [menu addItem:unpin];
+        NSMenuItem *replace = [[NSMenuItem alloc] initWithTitle:@"Replace Pinned URL with Current" action:@selector(dpTestReplaceURL:) keyEquivalent:@""];
+        replace.target = self;
+        [menu addItem:replace];
+    } else {
+        NSMenuItem *pin = [[NSMenuItem alloc] initWithTitle:@"Pin as Tab" action:@selector(dpTestPin:) keyEquivalent:@""];
+        pin.target = self;
+        [menu addItem:pin];
+    }
+    return menu;
+}
 @end
 
 @interface _TtC5TabUI16TabGroupCellView : NSView
@@ -183,6 +340,8 @@ static NSArray<NSWindow *> *DPApp_orderedWindows(NSApplication *self, SEL _cmd) 
 #import "Patches/Peek/ToolbarRules.m"
 #import "Patches/LittleDia/Over.m"
 #import "Patches/LittleDia/Stack.m"
+#import "Patches/PinnedTabCloseButton/PinnedTabs.m"
+#import "Patches/PinTabShortcut/PinTabShortcut.m"
 
 extern DPPatch DPCompactTabRows, DPCollapsePinned, DPPullRequestRepo;
 void DPInstallPRRows(void);
@@ -365,10 +524,138 @@ static void TestMultiTweakDragOffsetNoLeak(void) {
     [dragWin close];
 }
 
+static _TtC5TabUI14TabContentView *MakePinContent(id controller) {
+    DPPinContentViewModel *vm = [DPPinContentViewModel new];
+    vm->delegate = controller;
+    _TtC5TabUI14TabContentView *content = [[_TtC5TabUI14TabContentView alloc] initWithFrame:NSMakeRect(0, 0, 100, 30)];
+    content->viewModel = vm;
+    return content;
+}
+
+static _TtC5TabUI7TabView *MakePinTab(NSString *tabID, NSArray<NSString *> *contentIDs, NSDictionary *contentViews) {
+    DPPinTabState *state = [DPPinTabState new];
+    state.selectionStyle = @"selected";
+    state.contentIDs = contentIDs;
+    DPPinStateSubject *subject = [DPPinStateSubject new];
+    subject.currentValue = state;
+    DPPinTabViewModel *vm = [DPPinTabViewModel new];
+    vm.stateSubject = subject;
+    vm.tabID = tabID;
+    _TtC5TabUI7TabView *tab = [[_TtC5TabUI7TabView alloc] initWithFrame:NSMakeRect(0, 0, 200, 30)];
+    tab.viewModel = vm;
+    tab.contentViews = contentViews;
+    return tab;
+}
+
+static void TestPinTabShortcutURLResolutionAndVerify(void) {
+    DPPinTabShortcut.on = YES;
+    DPInstallPinTabShortcut();
+    NSEvent *(^keyMonitor)(NSEvent *) = gKeyMonitors.lastObject;
+    CHECK(keyMonitor != nil, "DPInstallPinTabShortcut registered keyDown monitor");
+
+    DPVisibleTestWindow *win = [[DPVisibleTestWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
+                                                                      styleMask:NSWindowStyleMaskBorderless
+                                                                        backing:NSBackingStoreBuffered defer:NO];
+    win.releasedWhenClosed = NO;
+    win.fakeVisible = YES;
+    gTestWindows = @[ win ];
+    gScriptTabURLs = [NSMutableDictionary dictionary];
+
+    NSString *tabID159 = @"11111111-1111-1111-1111-111111111111";
+    NSString *tabID160 = @"22222222-2222-2222-2222-222222222222";
+    NSString *tabIDScript = @"33333333-3333-3333-3333-333333333333";
+    NSString *paneA = @"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+    NSString *paneB = @"BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB";
+    NSURL *url159 = [NSURL URLWithString:@"https://example.test/dia-159"];
+    NSURL *url160 = [NSURL URLWithString:@"https://example.test/dia-160"];
+    NSURL *urlScript = [NSURL URLWithString:@"https://example.test/script-fallback"];
+
+    NSEvent *cmdD = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
+                                    timestamp:1 windowNumber:win.windowNumber context:nil characters:@"d" charactersIgnoringModifiers:@"d"
+                                    isARepeat:NO keyCode:2];
+    CHECK(cmdD.window == win, "synthetic Cmd+D event targets test window");
+
+    // 1. Dia 1.59 webContentURL works and passes verify.
+    DPPinController159 *ctrl159 = [DPPinController159 new];
+    ctrl159->webContentURL = url159;
+    ctrl159->tabID = tabID159;
+    _TtC5TabUI7TabView *tab159 = MakePinTab(tabID159, @[ paneA ], @{ paneA : MakePinContent(ctrl159) });
+    [win.contentView addSubview:tab159];
+    CHECK([DPTabURL(tab159) isEqual:url159], "Dia 1.59 webContentURL resolves DPTabURL");
+    CHECK(DPVerifyPinTabShortcut(&DPPinTabShortcut) == nil, "DPVerifyPinTabShortcut passes for Dia 1.59 webContentURL tab");
+    CHECK(keyMonitor(cmdD) == nil && tab159.pinCalls == 1 && tab159.replaceCalls == 1,
+          "Cmd+D pins and replaces pinned URL on Dia 1.59 tab");
+    [tab159 removeFromSuperview];
+
+    // 2. Dia 1.60/1.61 attributesController.active.url resolves DPTabURL and triggers Replace Pinned URL on Cmd+D.
+    DPPinActiveState *active160 = [DPPinActiveState new];
+    active160.url = url160;
+    _TtC5TabUI33TabWebContentAttributesController *attrs160 = [_TtC5TabUI33TabWebContentAttributesController new];
+    attrs160.active = active160;
+    DPPinController160 *ctrl160 = [DPPinController160 new];
+    ctrl160->attributesController = attrs160;
+    ctrl160->tabID = tabID160;
+    _TtC5TabUI7TabView *tab160 = MakePinTab(tabID160, @[ paneA ], @{ paneA : MakePinContent(ctrl160) });
+    [win.contentView addSubview:tab160];
+    CHECK([DPTabURL(tab160) isEqual:url160], "Dia 1.60/1.61 attributesController.active.url resolves DPTabURL");
+    CHECK(DPVerifyPinTabShortcut(&DPPinTabShortcut) == nil, "DPVerifyPinTabShortcut passes for Dia 1.60/1.61 attributesController tab");
+    CHECK(keyMonitor(cmdD) == nil && tab160.pinCalls == 1 && tab160.replaceCalls == 1,
+          "Cmd+D pins and replaces pinned URL via attributesController.active.url");
+    [tab160 removeFromSuperview];
+
+    // 3. DPScriptTabURL fallback resolves both single-pane without active URL and empty contentViews, and triggers Replace Pinned URL on Cmd+D.
+    gScriptTabURLs[tabIDScript] = urlScript;
+    _TtC5TabUI33TabWebContentAttributesController *attrsEmpty = [_TtC5TabUI33TabWebContentAttributesController new];
+    DPPinController160 *ctrlScript = [DPPinController160 new];
+    ctrlScript->attributesController = attrsEmpty;
+    ctrlScript->tabID = tabIDScript;
+    _TtC5TabUI7TabView *tabScript = MakePinTab(tabIDScript, @[ paneA ], @{ paneA : MakePinContent(ctrlScript) });
+    [win.contentView addSubview:tabScript];
+    CHECK([DPTabURL(tabScript) isEqual:urlScript], "DPScriptTabURL fallback resolves DPTabURL when active URL is nil");
+    CHECK(keyMonitor(cmdD) == nil && tabScript.pinCalls == 1 && tabScript.replaceCalls == 1,
+          "Cmd+D pins and replaces pinned URL via DPScriptTabURL fallback");
+    [tabScript removeFromSuperview];
+
+    _TtC5TabUI7TabView *tabNoContentViews = MakePinTab(tabIDScript, @[ paneA ], @{});
+    [win.contentView addSubview:tabNoContentViews];
+    CHECK([DPTabURL(tabNoContentViews) isEqual:urlScript], "empty contentViews resolves single-pane tab via DPScriptTabURL");
+    CHECK(keyMonitor(cmdD) == nil && tabNoContentViews.pinCalls == 1 && tabNoContentViews.replaceCalls == 1,
+          "Cmd+D pins and replaces pinned URL when contentViews is empty");
+    [tabNoContentViews removeFromSuperview];
+
+    // 4. Split tabs (contentViews.count == 2 or 2 contentIDs) return nil from DPTabURL.
+    _TtC5TabUI7TabView *splitTab = MakePinTab(tabIDScript, @[ paneA, paneB ],
+                                              @{ paneA : MakePinContent(ctrl160), paneB : MakePinContent(ctrl159) });
+    [win.contentView addSubview:splitTab];
+    CHECK(DPTabURL(splitTab) == nil, "split tab with contentViews.count == 2 returns nil from DPTabURL");
+    [splitTab removeFromSuperview];
+
+    _TtC5TabUI7TabView *splitEmpty = MakePinTab(tabIDScript, @[ paneA, paneB ], @{});
+    [win.contentView addSubview:splitEmpty];
+    CHECK(DPTabURL(splitEmpty) == nil, "split tab with empty contentViews and 2 contentIDs returns nil from DPTabURL");
+    [splitEmpty removeFromSuperview];
+
+    // 5. DPVerifyPinTabShortcut fails when controller lacks both webContentURL and attributesController (with no script URL).
+    [gScriptTabURLs removeAllObjects];
+    DPPinControllerBroken *ctrlBroken = [DPPinControllerBroken new];
+    ctrlBroken->tabID = tabIDScript;
+    _TtC5TabUI7TabView *brokenTab = MakePinTab(tabIDScript, @[ paneA ], @{ paneA : MakePinContent(ctrlBroken) });
+    [win.contentView addSubview:brokenTab];
+    NSString *verifyErr = DPVerifyPinTabShortcut(&DPPinTabShortcut);
+    CHECK([verifyErr isEqualToString:@"can't read a tab's URL"],
+          "DPVerifyPinTabShortcut fails when controller lacks webContentURL and attributesController and no script URL");
+    [brokenTab removeFromSuperview];
+
+    gScriptTabURLs = nil;
+    gTestWindows = nil;
+    [win close];
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         gMouseMonitors = [NSMutableArray array];
+        gKeyMonitors = [NSMutableArray array];
         Class eventMeta = object_getClass(NSEvent.class);
         DPHookClass(eventMeta, @selector(addLocalMonitorForEventsMatchingMask:handler:), (IMP)DPApp_addMonitor);
         DPHookClass(eventMeta, @selector(removeMonitor:), (IMP)DPApp_removeMonitor);
@@ -379,6 +666,7 @@ int main(void) {
         DPRunTest(TestPeekToolbarZOrderAndBarZoneDealloc);
         DPRunTest(TestLittleDiaOverAndStackRestore);
         DPRunTest(TestMultiTweakDragOffsetNoLeak);
+        DPRunTest(TestPinTabShortcutURLResolutionAndVerify);
 
         if (failures) {
             printf("%d historical regression test(s) failed\n", failures);

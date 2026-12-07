@@ -35,14 +35,21 @@ static BOOL DPIsConnectAppPrompt(NSView *panel) {
     }) != nil;
 }
 
-// The Ask-on-Page and New Tab single-app upsells are bars, not dialogs: "Bring the full context from <App> into Dia".
+// Single-app upsells are bars, not dialogs. Ask-on-Page and New Tab say "Bring the full context from <App> into Dia";
+// the command bar's NEW one describes the app beside a "Connect <App>" button. The all-apps bar is left alone.
 BOOL DPIsSingleAppUpsellBar(NSView *view) {
     if (!DPIsKind(view, DPDiaAppsUpsellBar)) return NO;
-    return DPFindView(view, ^BOOL(NSView *sub) {
-        if (![sub isKindOfClass:NSTextField.class] || sub.hidden) return NO;
-        NSString *text = ((NSTextField *)sub).stringValue;
-        return [text hasPrefix:@"Bring the full context from "] && [text hasSuffix:@" into Dia"];
+    __block BOOL context = NO, connect = NO, described = NO;
+    BOOL allApps = DPFindView(view, ^BOOL(NSView *sub) {
+        BOOL label = [sub isKindOfClass:NSTextField.class];
+        if (sub.hidden || (!label && ![sub isKindOfClass:NSButton.class])) return NO;
+        NSString *text = DPTrimmed(label ? ((NSTextField *)sub).stringValue : ((NSButton *)sub).title);
+        if ([text hasPrefix:@"Connect "]) connect = YES;
+        else if (label && text.length) described = YES;
+        if ([text hasPrefix:@"Bring the full context from "] && [text hasSuffix:@" into Dia"]) context = YES;
+        return [text isEqualToString:@"Get better answers from your apps"];
     }) != nil;
+    return !allApps && (context || (connect && described));
 }
 
 static NSButton *DPDeclineButtonIn(NSView *panel) {

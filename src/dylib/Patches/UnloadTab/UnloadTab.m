@@ -20,14 +20,21 @@ static BOOL DPTabViewInfo(NSView *tab, NSString **outTabID, NSString **outConten
     if ([views isKindOfClass:NSDictionary.class]) {
         if ([views count] > 1) return NO;
         if ([views count] == 1) {
-            id content = DPControllerOf([[views allValues] firstObject]);
+            NSView *paneView = [[views allValues] firstObject];
+            id content = DPControllerOf(paneView);
             if (!content) return NO;
             *outTabID = DPUUIDsIn([DPSwiftValue(content, @"tabID") description]).firstObject;
+            if (!*outTabID) *outTabID = DPUUIDsIn([DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID") description]).firstObject;
             *outContentID = DPUUIDsIn([[[views allKeys] firstObject] description]).firstObject;
             if (!*outContentID && (DPIvar(content, "contentID") || [content respondsToSelector:NSSelectorFromString(@"contentID")]))
                 *outContentID = DPUUIDsIn([DPSwiftValue(content, @"contentID") description]).firstObject;
             id rawURL = DPSwiftValue(content, @"webContentURL");
-            *outURL = [rawURL isKindOfClass:NSURL.class] ? rawURL : nil;
+            if (![rawURL isKindOfClass:NSURL.class]) {
+                id attributes = DPAttributes(paneView);
+                id active = attributes ? DPSwiftValue(attributes, @"active") : nil;
+                rawURL = active ? DPSwiftValue(active, @"url") : nil;
+            }
+            *outURL = [rawURL isKindOfClass:NSURL.class] ? rawURL : (*outTabID ? DPScriptTabURL(tab.window, *outTabID) : nil);
             return *outTabID != nil || *outContentID != nil;
         }
     }
@@ -52,9 +59,12 @@ static BOOL DPPinnedTabInfo(NSView *dock, NSString **outTabID, NSString **outCon
     id controllers = DPSwiftValue(controller, @"contentControllers");
     if ([controllers isKindOfClass:NSDictionary.class]) {
         if ([controllers count] > 1) return NO;
-        if ([controllers count] == 1)
+        if ([controllers count] == 1) {
+            id first = [[controllers allValues] firstObject];
             contentID = DPUUIDsIn([[[controllers allKeys] firstObject] description]).firstObject
-                ?: DPUUIDsIn([DPSwiftValue([[controllers allValues] firstObject], @"contentPaneID") description]).firstObject;
+                ?: DPUUIDsIn([DPSwiftValue(first, @"contentID") description]).firstObject
+                ?: DPUUIDsIn([DPSwiftValue(first, @"contentPaneID") description]).firstObject;
+        }
     } else if (controllers) {
         NSOrderedSet<NSString *> *ids = [NSOrderedSet orderedSetWithArray:DPUUIDsIn([controllers description])];
         if (ids.count > 1) return NO;
@@ -250,13 +260,22 @@ static NSString *DPVerifyTab(NSView *tab, BOOL on, BOOL dock, NSCountedSet<NSURL
         if (attributes && !DPAttributesKnowOpenState(attributes)) return @"can't tell which pinned tabs are unloaded";
         if (pane && DPIsClosedPinned(pane)) return item ? @"closed pinned tab still offers Unload Tab" : nil;
         if (!DPTabViewInfo(tab, &tabID, &contentID, &url)) return nil;
+        if (pane) {
+            id content = DPControllerOf(pane);
+            if (content && !DPIvar(content, "webContentURL") && ![content respondsToSelector:NSSelectorFromString(@"webContentURL")]
+                && !DPIvar(content, "attributesController") && ![content respondsToSelector:NSSelectorFromString(@"attributesController")]
+                && !url)
+                return @"can't read tab URLs";
+        }
     }
     id page = DPPageForPane(tab.window, contentID) ?: DPPageByURL(tabID, contentID, url);
     if (page && DPPageIsDiscarded(page)) return item ? @"unloaded tab still offers Unload Tab" : nil;
     BOOL front = DPTabOpen(tab, tabID);
     if (!page) {
         if (dock) return item ? @"unloaded pinned tab still offers Unload Tab" : nil;
-        if (!front || ![url.scheme hasPrefix:@"http"] || [urls countForObject:url] > 1) return nil;
+        NSURL *checkURL = url ?: (tabID ? DPScriptTabURL(tab.window, tabID) : nil);
+        if (front && !url && [checkURL.scheme hasPrefix:@"http"]) return @"can't read the tab in front's URL";
+        if (!front || ![checkURL.scheme hasPrefix:@"http"] || [urls countForObject:checkURL] > 1) return nil;
     }
     if (!item) return dock ? @"loaded pinned tab has no Unload Tab" : front ? @"tab in front has no Unload Tab" : @"loaded tab has no Unload Tab";
     id scriptTabs = DPValueForKey(DPScriptWindow(tab.window), @"appleScriptTabs");

@@ -15,7 +15,7 @@ extern DPPatch DPPeekAnimation;
 @property (nonatomic) CGFloat radius, shadow;
 @property (nonatomic) CFTimeInterval duration, hiddenAt, startedAt;
 @property (nonatomic) uint64_t handled;
-@property (nonatomic) NSRect cardFrame, areaFrame;
+@property (nonatomic) NSRect cardFrame, areaFrame, draggedLink;
 @property (nonatomic, copy) NSString *tabID;
 @property (nonatomic, weak) NSView *content;
 @end

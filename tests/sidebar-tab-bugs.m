@@ -346,6 +346,7 @@ static void TestKeepFoldersOpen(void) {
 }
 
 static int gDragEnteredCalls, gDragUpdatedCalls, gDragExitedCalls;
+static NSPoint gLastDragLocation;
 @interface DPFakeSpace : NSObject
 @property (copy) NSString *spaceID;
 @end
@@ -360,8 +361,8 @@ static int gDragEnteredCalls, gDragUpdatedCalls, gDragExitedCalls;
 @implementation _TtC7TabList11TabListView
 - (id)safeSwiftValueForKey:(NSString *)key { return self.space; }
 - (void)scrollViewDidScroll { self.scrolled++; }
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { gDragEnteredCalls++; return NSDragOperationMove; }
-- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { gDragUpdatedCalls++; return NSDragOperationMove; }
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { gDragEnteredCalls++; gLastDragLocation = info.draggingLocation; return NSDragOperationMove; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { gDragUpdatedCalls++; gLastDragLocation = info.draggingLocation; return NSDragOperationMove; }
 - (void)draggingExited:(id<NSDraggingInfo>)info { gDragExitedCalls++; }
 - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info { return YES; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info { return YES; }
@@ -444,6 +445,13 @@ static NSArray<NSArray<NSNumber *> *> *gFakeHeights;
 @implementation DPFakeDrag
 @end
 
+@interface DPArcDraggingWindow : NSWindow
+@property BOOL shown;
+@end
+@implementation DPArcDraggingWindow
+- (BOOL)isVisible { return self.shown; }
+@end
+
 static void TestCollapsePinned(void) {
     DPCollapsePinned.install();
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 400) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
@@ -501,6 +509,35 @@ static void TestCollapsePinned(void) {
     [layout prepareLayout];
     NSCollectionViewLayoutAttributes *first = layout->cache[[NSIndexPath indexPathForItem:0 inSection:0]];
     Check(NSMinY(first.frame) > 0, @"CollapsePinned: on moves Dia's cached rows under the Pinned line");
+    @autoreleasepool {
+        DPArcDraggingWindow *dragWindow = [[DPArcDraggingWindow alloc] initWithContentRect:NSMakeRect(0, 0, 220, 300) styleMask:NSWindowStyleMaskBorderless
+                                                                                   backing:NSBackingStoreBuffered defer:YES];
+        dragWindow.releasedWhenClosed = NO;
+        dragWindow.shown = YES;
+        NSView *tab = [[NSView alloc] initWithFrame:NSMakeRect(12, 220, 180, 37)];
+        [dragWindow.contentView addSubview:tab];
+        drag.draggingLocation = [cv convertPoint:NSMakePoint(50, 90) toView:nil];
+        for (int i = 0; i < 5; i++) [(id)tabList draggingUpdated:(id)drag];
+        Check(NSEqualPoints(tab.frame.origin, NSMakePoint(12, 220)),
+              @"CollapsePinned: sidebar reorder draggingUpdated does not shake or drift ArcDraggingWindow tab (#691)");
+        NSPoint collapsedShifted = [cv convertPoint:gLastDragLocation fromView:nil];
+        Check(fabs(collapsedShifted.x - 50) < 0.01 && fabs(collapsedShifted.y - 62) < 0.01,
+              @"CollapsePinned: sidebar reorder hands TabListView the -28 pt shifted draggingLocation");
+
+        DPCompactTabRows.install();
+        gSmallRows = DPCompactTabRows.on = YES;
+        [layout prepareLayout];
+        for (int i = 0; i < 5; i++) [(id)tabList draggingUpdated:(id)drag];
+        NSPoint chainedShifted = [cv convertPoint:gLastDragLocation fromView:nil];
+        Check(NSEqualPoints(tab.frame.origin, NSMakePoint(12, 220)) && fabs(chainedShifted.y - 69) < 0.01,
+              @"CollapsePinned + CompactTabRows: chained drag proxies translate Dia Y without drifting ArcDraggingWindow tab (#691)");
+        gSmallRows = DPCompactTabRows.on = NO;
+        [layout prepareLayout];
+
+        [tab removeFromSuperview];
+        dragWindow.shown = NO;
+        [dragWindow close];
+    }
     DPCollapsePinned.on = NO;
     DPCollapsePinned.apply(&DPCollapsePinned);
     [layout prepareLayout];
@@ -1413,6 +1450,18 @@ static void TestUnloadTab(void) {
 - (void)layout {}
 @end
 
+@interface _TtC5ARCUI21WindowStandardButtons : NSView
+@end
+@implementation _TtC5ARCUI21WindowStandardButtons
+@end
+
+@interface DPFakeButtonsRow : NSView
+@end
+@implementation DPFakeButtonsRow
+@end
+
+NSRect DPCloseButtonRect(NSRect lights, NSSize close);
+
 static void TestCompactSidebarHeader(void) {
     DPCompactSidebarHeader.install();
     DPCompactSidebarHeader.on = NO;
@@ -1424,6 +1473,39 @@ static void TestCompactSidebarHeader(void) {
     [sc viewWillLayout];
     IMP afterIMP = method_getImplementation(class_getInstanceMethod(DPUnrelatedSidebarChild.class, @selector(setFrame:)));
     Check(beforeIMP == afterIMP, @"CompactSidebarHeader: off does not swizzle sidebar subview classes");
+
+    Check(NSEqualRects(DPCloseButtonRect(NSMakeRect(18, 9, 60, 34), NSMakeSize(14, 14)), NSMakeRect(18, 19, 14, 14)),
+          @"CompactSidebarHeader: a close button outside the lights is placed at their leading edge, centred");
+
+    // #644: Dia 1.60 draws the window buttons and sidebar toggle in a second 50 pt header over the sidebar's corner, and
+    // AppKit's close button can stay in the sidebar header's hidden copy.
+    NSWindow *window = [[DPFakeVisibleWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
+                                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
+                                                                backing:NSBackingStoreBuffered defer:NO];
+    NSView *corner = [[NSView alloc] initWithFrame:NSMakeRect(0, 550, 128, 50)];
+    _TtC10TabSidebar17SidebarHeaderView *header = [[_TtC10TabSidebar17SidebarHeaderView alloc] initWithFrame:corner.bounds];
+    NSRect stock = NSMakeRect(18, 7, 104, 34);  // Window-space top 9, centre 26, as measured in Dia 1.60.
+    DPFakeButtonsRow *row = [[DPFakeButtonsRow alloc] initWithFrame:stock];
+    _TtC5ARCUI21WindowStandardButtons *lights = [[_TtC5ARCUI21WindowStandardButtons alloc] initWithFrame:NSMakeRect(0, 0, 60, 34)];
+    [row addSubview:lights];
+    [header addSubview:row];
+    [corner addSubview:header];
+    [window.contentView addSubview:corner];
+    NSButton *close = [window standardWindowButton:NSWindowCloseButton];
+    Check(close && ![close isDescendantOf:lights], @"CompactSidebarHeader: test window's close button is outside the lights");
+
+    DPCompactSidebarHeader.on = YES;
+    header.frame = corner.bounds;
+    Check(NSHeight(header.frame) == 50, @"CompactSidebarHeader: leaves a header outside the sidebar full height");
+    [header layout];
+    NSRect inWindow = [lights convertRect:lights.bounds toView:nil];
+    CGFloat top = NSHeight(window.contentView.superview.bounds) - NSMidY(inWindow);
+    Check(fabs(NSMinX(inWindow) - 14) < 0.5 && fabs(top - (14 + NSHeight(close.frame) / 2)) < 0.5,
+          ([NSString stringWithFormat:@"CompactSidebarHeader: corners 1.60's corner buttons where top tabs put them (x %.1f, centre %.1f)", NSMinX(inWindow), top]));
+
+    DPCompactSidebarHeader.on = NO;
+    [header layout];
+    Check(NSEqualRects(row.frame, stock), @"CompactSidebarHeader: puts the corner buttons back when turned off");
 }
 
 @interface _TtC7TabList20TabListSeparatorView : NSView

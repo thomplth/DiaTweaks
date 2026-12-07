@@ -1,10 +1,24 @@
 #import "Patches/CompactTabRows/CompactTabRows.h"
 
+static BOOL gDestinationMovesDraggedTab, gDestinationUsesScreenLocation;
+static NSView *gMovedDragTab;
+static NSPoint gLastHitTestLocation, gLastScreenLocation;
+
 @interface _TtC7TabList11TabListView : NSView
 @end
 @implementation _TtC7TabList11TabListView
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { return NSDragOperationMove; }
-- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return NSDragOperationMove; }
+- (void)dp_recordDrag:(id<NSDraggingInfo>)info {
+    gLastHitTestLocation = info.draggingLocation;
+    if (gDestinationUsesScreenLocation) {
+        (void)[info draggingDestinationWindow];
+        gLastScreenLocation = info.draggingLocation;
+        if (gMovedDragTab) [gMovedDragTab setFrameOrigin:NSMakePoint(NSMinX(gMovedDragTab.frame), gLastScreenLocation.y)];
+    } else if (gDestinationMovesDraggedTab && gMovedDragTab) {
+        [gMovedDragTab setFrameOrigin:NSMakePoint(NSMinX(gMovedDragTab.frame), gLastHitTestLocation.y)];
+    }
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { [self dp_recordDrag:info]; return NSDragOperationMove; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { [self dp_recordDrag:info]; return NSDragOperationMove; }
 - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info { return YES; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info { return YES; }
 @end
@@ -22,6 +36,8 @@
 
 @interface Drag : NSObject
 @property NSPoint draggingLocation;
+@property (strong) NSWindow *draggingDestinationWindow;
+@property NSDragOperation draggingSourceOperationMask;
 @end
 @implementation Drag
 @end
@@ -155,8 +171,25 @@ static void checkPrepareLayout(void) {
             NSCAssert(fabs(DPDiaYIn(moves.bytes, moves.length / sizeof(DPMove), y) - DPTabListDiaY(moveArrays, y)) < 1e-9,
                       @"packed and boxed moves find the same Dia y");
         }
+
+        rectValues = 0;
+        [layout prepareLayout];
+        NSCAssert(DPGet(layout, &DPMovesKey) == moves && fabs(*contentHeight - expectedHeight) < 1e-9 && rectValues == 0,
+                  @"fast-path prepareLayout on already-compacted cached attributes keeps DPMovesKey");
+        for (NSUInteger i = 0; i < expected.count; i++)
+            NSCAssert(nearRect(gAttributes[i].frame, expected[i].frame), @"fast-path prepareLayout does not re-compact cached attributes");
     }
     NSCAssert(same == 40 && differ == 0, @"the sorted scan moves every row exactly as the nested scan did");
+
+    NSCollectionViewLayout *checkClear = [layoutClass new];
+    double *clearHeight = DPIvar(checkClear, "contentHeight");
+    *clearHeight = 500;
+    gAttributes = copiesOf(makeAttributes(3, NO, NO));
+    [checkClear prepareLayout];
+    NSCAssert(DPGet(checkClear, &DPMovesKey) != nil, @"initial prepareLayout populates DPMovesKey");
+    gAttributes = @[];
+    [checkClear prepareLayout];
+    NSCAssert(DPGet(checkClear, &DPMovesKey) == nil, @"empty layout clears DPMovesKey");
 }
 
 int main(void) {
@@ -173,30 +206,70 @@ int main(void) {
         NSWindow *dragging = [[ArcDraggingWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100) styleMask:NSWindowStyleMaskBorderless
                                                                     backing:NSBackingStoreBuffered defer:YES];
         NSView *tab = [[NSView alloc] initWithFrame:NSMakeRect(10, 20, 100, 30)];
+        NSView *idle = [[NSView alloc] initWithFrame:NSMakeRect(10, 60, 100, 30)];
         [dragging.contentView addSubview:tab];
+        [dragging.contentView addSubview:idle];
         Drag *drag = [Drag new];
         drag.draggingLocation = NSMakePoint(50, 480);
+        drag.draggingDestinationWindow = dragging;
         id<NSDraggingInfo> info = (id<NSDraggingInfo>)drag;
-        NSPoint home = tab.frame.origin;
+        NSPoint home = tab.frame.origin, idleHome = idle.frame.origin;
+        CGFloat expectedDiaY = 600 - DPTabListDiaY(moves, 600 - 480);
+        gMovedDragTab = tab;
 
         DPCompactTabRows.on = NO;
         [compacted draggingUpdated:info];
-        NSCAssert(NSEqualPoints(tab.frame.origin, home), @"disabled patch leaves dragged tab untouched even with stale moves");
+        NSCAssert(NSEqualPoints(tab.frame.origin, home) && fabs(gLastHitTestLocation.y - 480) < 0.01,
+                  @"disabled patch leaves dragged tab untouched even with stale moves");
 
         DPCompactTabRows.on = YES;
+        gDestinationMovesDraggedTab = NO;
+        [compacted draggingEntered:info];
+        for (int i = 0; i < 5; i++) [compacted draggingUpdated:info];
+        NSCAssert(fabs(gLastHitTestLocation.y - expectedDiaY) < 0.01, @"sidebar reorder hands TabListView shifted Dia Y");
+        NSCAssert(NSEqualPoints(tab.frame.origin, home) && NSEqualPoints(idle.frame.origin, idleHome),
+                  @"sidebar reorder leaves untouched ArcDraggingWindow tab steady with zero drift (#691)");
+
+        gDestinationMovesDraggedTab = YES;
+        [compacted draggingEntered:info];
+        NSCAssert(fabs(gLastHitTestLocation.y - expectedDiaY) < 0.01 && fabs(NSMinY(tab.frame) - 480) < 0.01,
+                  @"over compacted rows a destination-moved tab is put back under the pointer");
+        NSCAssert(NSEqualPoints(idle.frame.origin, idleHome), @"idle sibling in ArcDraggingWindow is not shifted");
         [compacted draggingUpdated:info];
-        NSCAssert(NSMinY(tab.frame) != home.y, @"over compacted rows the tab is put back under the pointer");
+        NSCAssert(fabs(NSMinY(tab.frame) - 480) < 0.01 && NSEqualPoints(idle.frame.origin, idleHome),
+                  @"repeated destination updates keep the moved tab under the pointer without drifting idle views");
         tab.frame = NSMakeRect(home.x, home.y, 100, 30);
 
         NSCAssert([compacted prepareForDragOperation:info] && [compacted performDragOperation:info], @"drops go through");
         [plain draggingEntered:info];
-        NSCAssert(NSEqualPoints(tab.frame.origin, home), @"a drop's offset isn't applied to the next drag");
+        NSCAssert(fabs(NSMinY(tab.frame) - 480) < 0.01, @"a drop's offset isn't applied to the next drag");
+        tab.frame = NSMakeRect(home.x, home.y, 100, 30);
 
         [compacted draggingUpdated:info];
         tab.frame = NSMakeRect(home.x, home.y, 100, 30);
         [compacted prepareForDragOperation:info];
         [plain draggingUpdated:info];
-        NSCAssert(NSEqualPoints(tab.frame.origin, home), @"nor one a drop left after its first step");
+        NSCAssert(fabs(NSMinY(tab.frame) - 480) < 0.01, @"nor one a drop left after its first step");
+
+        gDestinationMovesDraggedTab = NO;
+        gDestinationUsesScreenLocation = YES;
+        tab.frame = NSMakeRect(home.x, home.y, 100, 30);
+        [compacted draggingEntered:info];
+        NSCAssert(fabs(gLastHitTestLocation.y - expectedDiaY) < 0.01 && fabs(gLastScreenLocation.y - 480) < 0.01,
+                  @"ArcDraggingInfo screen query gets real pointer while hit-testing gets shifted Dia Y");
+        NSCAssert(fabs(NSMinY(tab.frame) - 480) < 0.01 && NSEqualPoints(idle.frame.origin, idleHome),
+                  @"DPPlaceDraggedTab does not double-shift a tab placed via draggingDestinationWindow + draggingLocation");
+        [compacted draggingUpdated:info];
+        NSCAssert(fabs(NSMinY(tab.frame) - 480) < 0.01, @"repeated screen-location updates stay on the real pointer");
+
+        id<NSDraggingInfo> proxied = DPDraggingInfoAt(info, NSMakePoint(50, 400));
+        NSCAssert([proxied draggingDestinationWindow] == dragging, @"forwards draggingDestinationWindow");
+        (void)[proxied draggingSourceOperationMask];
+        NSCAssert(fabs(proxied.draggingLocation.y - 400) < 0.01, @"intervening forwarded message clears screen-location flag");
+        DPClearDraggedTab();
+
+        gDestinationUsesScreenLocation = NO;
+        tab.frame = NSMakeRect(home.x, home.y, 100, 30);
 
         NSArray *small = @[ @[ [NSValue valueWithRect:NSMakeRect(0, 100, 200, 30)], [NSValue valueWithRect:NSMakeRect(0, 100, 200, 41)] ] ];
         NSCAssert(fabs(DPTabListDiaY(small, 115) - 120.5) < 0.01, @"inside a smaller row");

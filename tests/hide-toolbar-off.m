@@ -7,6 +7,8 @@ DPPatch DPRevealToolbarOnHover = { .on = YES }, DPShowToolbarWithSidebar = { .on
 
 static BOOL gLittleDiaOver;
 BOOL DPBesideSidebar(NSView *container) { return YES; }
+DPPatch DPHidePeekURLBar;
+BOOL DPPaneInPeek(NSView *pane) { return NO; }
 BOOL DPLittleDiaIsOver(NSWindow *window) { return gLittleDiaOver; }
 NSString *DPChoice(DPPatch *patch) { return @"dia"; }
 CAMetalLayer *DPProgressShaderLayer(void) { return nil; }

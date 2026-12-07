@@ -18,6 +18,22 @@ static NSSet<NSString *> *DPOnboardingTitles(void) {
     return titles;
 }
 
+static NSSet<NSString *> *DPOnboardingSubtitles(void) {
+    static NSSet<NSString *> *subtitles;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        subtitles = [NSSet setWithArray:@[
+            @"— Connect your tools to get more from Chat",
+            @"— Connect your tools to get a morning brief of everything you missed",
+            @"— Connect Slack to get a morning brief of everything you missed",
+            @"— Unlock meeting reminders",
+            @"— Stay logged in to your sites",
+            @"— Bring over your passwords, history and more",
+        ]];
+    });
+    return subtitles;
+}
+
 static NSString *DPTitleIn(NSView *cell) {
     NSView *title = DPFindView(cell, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSuggestionTitle); });
     NSTextField *label = (NSTextField *)DPFindView(title, ^BOOL(NSView *view) {
@@ -29,7 +45,13 @@ static NSString *DPTitleIn(NSView *cell) {
 static BOOL DPIsSetupSuggestion(NSView *cell) {
     if (!DPIsKind(cell, DPDiaSuggestionCell)) return NO;
     NSString *title = DPTitleIn(cell);
-    return title.length > 0 && [DPOnboardingTitles() containsObject:title];
+    if (title.length > 0 && [DPOnboardingTitles() containsObject:title]) return YES;
+    NSView *titleBox = DPFindView(cell, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSuggestionTitle); });
+    return DPFindView(cell, ^BOOL(NSView *view) {
+        if (![view isKindOfClass:NSTextField.class] || (titleBox && [view isDescendantOf:titleBox])) return NO;
+        NSString *sub = [((NSTextField *)view).stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        return sub.length > 0 && [DPOnboardingSubtitles() containsObject:sub];
+    }) != nil;
 }
 
 // Collapsed rows, so a row Dia reuses for a real suggestion is never left at zero height.
@@ -171,6 +193,16 @@ static void DPSuggestionsTable_reloadRows(NSTableView *self, SEL _cmd, NSIndexSe
     DPCallOriginal(DPSuggestionsTable_reloadRows, self, rows, columns);
 }
 
+static void DPTableView_reloadData(NSTableView *self, SEL _cmd) {
+    if (DPIsKind(self.delegate, DPDiaCommandBarSuggestions)) DPForgetHiddenRows(self);
+    DPCallOriginal(DPTableView_reloadData, self);
+}
+
+static void DPTableView_reloadRows(NSTableView *self, SEL _cmd, NSIndexSet *rows, NSIndexSet *columns) {
+    if (DPIsKind(self.delegate, DPDiaCommandBarSuggestions)) DPForgetHiddenRows(self);
+    DPCallOriginal(DPTableView_reloadRows, self, rows, columns);
+}
+
 static void DPInstallHideSetupSuggestions(void) {
     DPHook(DPDiaCommandBarSuggestions, @selector(tableView:heightOfRow:), (IMP)DPSuggestions_heightOfRow);
     DPHook(DPDiaCommandBarSuggestions, @selector(tableView:shouldSelectRow:), (IMP)DPSuggestions_shouldSelectRow);
@@ -179,6 +211,9 @@ static void DPInstallHideSetupSuggestions(void) {
     if (objc_getClass(DPDiaSuggestionsTable)) {
         DPHook(DPDiaSuggestionsTable, @selector(reloadData), (IMP)DPSuggestionsTable_reloadData);
         DPHook(DPDiaSuggestionsTable, @selector(reloadDataForRowIndexes:columnIndexes:), (IMP)DPSuggestionsTable_reloadRows);
+    } else {
+        DPHookClass(NSTableView.class, @selector(reloadData), (IMP)DPTableView_reloadData);
+        DPHookClass(NSTableView.class, @selector(reloadDataForRowIndexes:columnIndexes:), (IMP)DPTableView_reloadRows);
     }
 }
 
@@ -199,6 +234,26 @@ static void DPApplyHideSetupSuggestions(DPPatch *patch) {
     }
 }
 
+static NSString *DPVerifyHideSetupSuggestions(DPPatch *patch) {
+    if (!DPIsHooked(objc_getClass(DPDiaCommandBarSuggestions), @selector(tableView:heightOfRow:), (IMP)DPSuggestions_heightOfRow)
+        || !DPIsHooked(objc_getClass(DPDiaSuggestionCell), @selector(layout), (IMP)DPSuggestionCell_layout))
+        return @"command bar suggestions aren't hooked";
+    for (NSView *view in DPFindViews(DPDiaCommandBarSuggestions)) {
+        if (view.hiddenOrHasHiddenAncestor) continue;
+        NSTableView *table = (NSTableView *)DPFindView(view, ^BOOL(NSView *sub) { return [sub isKindOfClass:NSTableView.class]; });
+        if (!table) continue;
+        for (NSView *rowView in table.subviews) {
+            NSInteger row = [table rowForView:rowView];
+            if (row < 0 || row >= table.numberOfRows) continue;
+            NSView *cell = DPFindView(rowView, ^BOOL(NSView *sub) { return DPIsKind(sub, DPDiaSuggestionCell); });
+            if (!cell || cell.needsLayout || !DPIsSetupSuggestion(cell)) continue;
+            if (patch->on && (!cell.hidden || [table rectOfRow:row].size.height > 1)) return @"a setup suggestion is still showing";
+            if (!patch->on && [DPGet(cell, &DPHidByUsKey) boolValue]) return @"a setup suggestion is still hidden";
+        }
+    }
+    return nil;
+}
+
 DP_PATCH(DPHideSetupSuggestions) {
     .key = @"hideSetupSuggestions",
     .order = 91,
@@ -207,7 +262,8 @@ DP_PATCH(DPHideSetupSuggestions) {
     .detail = @"Hide the setup rows in the command bar, like “Upgrade Chat” and “Import from another browser”. Searches, links and open tabs still show.",
     .symbol = @"text.badge.xmark",
     .tint = @"systemOrangeColor",
-    .classes = DPClasses(DPDiaCommandBarSuggestions, DPDiaSuggestionCell, DPDiaSuggestionTitle, DPDiaSuggestionsTable),
+    .classes = DPClasses(DPDiaCommandBarSuggestions, DPDiaSuggestionCell, DPDiaSuggestionTitle),
     .install = DPInstallHideSetupSuggestions,
     .apply = DPApplyHideSetupSuggestions,
+    .verify = DPVerifyHideSetupSuggestions,
 };

@@ -274,13 +274,63 @@ static void testBriefLanguage(NSString *dir) {
     expect([[NSString stringWithContentsOfFile:skillPath encoding:NSUTF8StringEncoding error:NULL] isEqual:@"base"], @"SKILL.md untouched in safe mode");
     [NSFileManager.defaultManager removeItemAtPath:[home stringByAppendingPathComponent:@"safe-mode.plist"] error:NULL];
 
+    NSString *storiesDir = [app stringByAppendingPathComponent:@"Contents/Resources/agent-server-resources/dist/prompts/skills/brief-stories"];
+    NSString *storiesPath = [storiesDir stringByAppendingPathComponent:@"SKILL.md"];
+    NSString *previewDir = [app stringByAppendingPathComponent:@"Contents/Resources/agent-server-resources/dist/prompts/skills/brief-stories-preview"];
+    NSString *previewPath = [previewDir stringByAppendingPathComponent:@"SKILL.md"];
+    NSString *configPath = [app stringByAppendingPathComponent:@"Contents/Resources/agent-server-resources/dist/prompt-bundle-configuration.json"];
+    NSString *backupPath = [configPath stringByAppendingString:@".diapatch-orig"];
+    NSString *origConfig = @"[{\"agent_id\":\"clia-brief\"},{\"agent_id\":\"clia-brief-stories\"},{\"agent_id\":\"clia-brief-stories-preview\"}]";
+    makeDir(storiesDir);
+    makeDir(previewDir);
+    [@"stories base" writeToFile:storiesPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [@"preview base" writeToFile:previewPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [origConfig writeToFile:configPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+
     expect([DPPrepareBriefLanguage(app, home) isEqual:@"set the Morning Brief's language to Japanese"], @"sets Japanese before switch");
+    expect([[NSString stringWithContentsOfFile:skillPath encoding:NSUTF8StringEncoding error:NULL] containsString:@"## Output language: Japanese"],
+           @"writes Japanese section to morning-brief/SKILL.md");
+    expect([[NSString stringWithContentsOfFile:storiesPath encoding:NSUTF8StringEncoding error:NULL] containsString:@"## Output language: Japanese"],
+           @"writes Japanese section to brief-stories/SKILL.md");
+    expect([[NSString stringWithContentsOfFile:previewPath encoding:NSUTF8StringEncoding error:NULL] containsString:@"## Output language: Japanese"],
+           @"writes Japanese section to brief-stories-preview/SKILL.md");
+    expect([[NSString stringWithContentsOfFile:backupPath encoding:NSUTF8StringEncoding error:NULL] isEqual:origConfig],
+           @"backs up prompt-bundle-configuration.json to .diapatch-orig");
+    expect([[NSString stringWithContentsOfFile:configPath encoding:NSUTF8StringEncoding error:NULL] isEqual:@"[]\n"],
+           @"writes empty array to prompt-bundle-configuration.json");
+
     CFPreferencesSetAppValue(CFSTR("briefLanguageChoice"), CFSTR("French"), cfdom);
     CFPreferencesAppSynchronize(cfdom);
     expect([DPPrepareBriefLanguage(app, home) isEqual:@"set the Morning Brief's language to French"], @"switches to French cleanly");
     NSString *switched = [NSString stringWithContentsOfFile:skillPath encoding:NSUTF8StringEncoding error:NULL];
     expect([switched containsString:@"## Output language: French"] && ![switched containsString:@"## Output language: Japanese"],
            @"re-applying BriefLanguage replaces previous language section without duplicating");
+    NSString *switchedStories = [NSString stringWithContentsOfFile:storiesPath encoding:NSUTF8StringEncoding error:NULL];
+    expect([switchedStories containsString:@"## Output language: French"] && ![switchedStories containsString:@"## Output language: Japanese"],
+           @"switching language updates brief-stories/SKILL.md without duplicating headings");
+    NSString *switchedPreview = [NSString stringWithContentsOfFile:previewPath encoding:NSUTF8StringEncoding error:NULL];
+    expect([switchedPreview containsString:@"## Output language: French"] && ![switchedPreview containsString:@"## Output language: Japanese"],
+           @"switching language updates brief-stories-preview/SKILL.md without duplicating headings");
+    expect([[NSString stringWithContentsOfFile:backupPath encoding:NSUTF8StringEncoding error:NULL] isEqual:origConfig],
+           @"switching language preserves original .diapatch-orig backup");
+    expect([[NSString stringWithContentsOfFile:configPath encoding:NSUTF8StringEncoding error:NULL] isEqual:@"[]\n"],
+           @"prompt-bundle-configuration.json stays [] after language switch");
+
+    CFPreferencesSetAppValue(CFSTR("briefLanguage"), kCFBooleanFalse, cfdom);
+    CFPreferencesAppSynchronize(cfdom);
+    expect(DPPrepareBriefLanguage(app, home) == nil, @"turning briefLanguage off returns nil");
+    NSString *restoredSkill = [NSString stringWithContentsOfFile:skillPath encoding:NSUTF8StringEncoding error:NULL];
+    NSString *restoredStories = [NSString stringWithContentsOfFile:storiesPath encoding:NSUTF8StringEncoding error:NULL];
+    NSString *restoredPreview = [NSString stringWithContentsOfFile:previewPath encoding:NSUTF8StringEncoding error:NULL];
+    expect([restoredSkill isEqual:@"base"] && ![restoredSkill containsString:@"## Output language:"],
+           @"turning off strips Output language from morning-brief/SKILL.md");
+    expect([restoredStories isEqual:@"stories base"] && ![restoredStories containsString:@"## Output language:"],
+           @"turning off strips Output language from brief-stories/SKILL.md");
+    expect([restoredPreview isEqual:@"preview base"] && ![restoredPreview containsString:@"## Output language:"],
+           @"turning off strips Output language from brief-stories-preview/SKILL.md");
+    expect(![NSFileManager.defaultManager fileExistsAtPath:backupPath], @"turning off removes .diapatch-orig");
+    expect([[NSData dataWithContentsOfFile:configPath] isEqualToData:[origConfig dataUsingEncoding:NSUTF8StringEncoding]],
+           @"turning off restores original prompt-bundle-configuration.json byte-for-byte");
 
     CFPreferencesSetAppValue(CFSTR("briefLanguage"), NULL, cfdom);
     CFPreferencesSetAppValue(CFSTR("briefLanguageChoice"), NULL, cfdom);

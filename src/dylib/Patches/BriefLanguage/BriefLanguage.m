@@ -11,13 +11,39 @@ static NSString *DPBriefPromptPath(void) {
     return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"agent-server-resources/dist/prompts/skills/morning-brief/SKILL.md"];
 }
 
-static NSString *DPInstalledLanguage(void) {
-    NSString *prompt = [NSString stringWithContentsOfFile:DPBriefPromptPath() encoding:NSUTF8StringEncoding error:NULL];
+static NSString *DPBriefStoriesPromptPath(void) {
+    return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"agent-server-resources/dist/prompts/skills/brief-stories/SKILL.md"];
+}
+
+static NSString *DPBriefStoriesPreviewPromptPath(void) {
+    return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"agent-server-resources/dist/prompts/skills/brief-stories-preview/SKILL.md"];
+}
+
+static NSString *DPBriefBundleConfigPath(void) {
+    return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"agent-server-resources/dist/prompt-bundle-configuration.json"];
+}
+
+static NSString *DPLanguageInFile(NSString *path) {
+    NSString *prompt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
     NSRange heading = [prompt rangeOfString:DPBriefHeading options:NSBackwardsSearch];
     if (!heading.length) return nil;
     NSString *rest = [prompt substringFromIndex:NSMaxRange(heading)];
     NSUInteger end = [rest rangeOfString:@"\n"].location;
     return end == NSNotFound ? rest : [rest substringToIndex:end];
+}
+
+static NSString *DPInstalledLanguage(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *lang = DPLanguageInFile(DPBriefPromptPath());
+    if (!lang) return nil;
+    if ([fm fileExistsAtPath:DPBriefStoriesPromptPath()] && ![lang isEqual:DPLanguageInFile(DPBriefStoriesPromptPath())]) return nil;
+    if ([fm fileExistsAtPath:DPBriefStoriesPreviewPromptPath()] && ![lang isEqual:DPLanguageInFile(DPBriefStoriesPreviewPromptPath())]) return nil;
+    if ([fm fileExistsAtPath:DPBriefBundleConfigPath()]) {
+        NSString *cfg = [[NSString stringWithContentsOfFile:DPBriefBundleConfigPath() encoding:NSUTF8StringEncoding error:NULL]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (![cfg isEqualToString:@"[]"]) return nil;
+    }
+    return lang;
 }
 
 static NSString *DPWantedLanguage(void) { return DPBriefLanguage.on ? DPChoice(&DPBriefLanguage) : nil; }
@@ -69,7 +95,12 @@ static void DPApplyBriefLanguage(DPPatch *patch) {
     if (DPBuilt || DPBuilding || !DPSame(DPWantedLanguage(), DPInstalledLanguage())) DPRebuild();
 }
 
-static NSString *DPVerifyBriefLanguage(DPPatch *patch) { return DPHasBriefPrompt() ? nil : @"Dia’s Morning Brief prompt isn’t in its bundle"; }
+static NSString *DPVerifyBriefLanguage(DPPatch *patch) {
+    if (!DPHasBriefPrompt()) return @"Dia’s Morning Brief prompt isn’t in its bundle";
+    if (!DPTesting && ![NSFileManager.defaultManager fileExistsAtPath:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"agent-server-resources/dist/handler"]])
+        return @"Dia’s Morning Brief runner isn’t in its bundle";
+    return nil;
+}
 
 static NSArray<NSArray<NSString *> *> *DPLanguages(void) {
     return @[

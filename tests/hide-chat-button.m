@@ -1,4 +1,5 @@
 #import "StdPatch/Hide.h"
+#import <objc/message.h>
 
 DPPatch *const *DPPatches;
 NSUInteger DPPatchCount;
@@ -10,7 +11,6 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {}
 void DPInstallAIRows(void) {}
 void DPApplyAIRows(void) {}
 void DPDismissConnectAppPrompts(void) {}
-BOOL DPIsSingleAppUpsellBar(NSView *view) { return NO; }
 BOOL DPShortcutRecording(void) { return NO; }
 BOOL DPSavedOn(DPPatch *patch) { return NO; }
 void DPOnLaunch(void (^block)(void)) {}
@@ -34,6 +34,47 @@ void DPOnLaunch(void (^block)(void)) {}
 @end
 @implementation _TtC5TabUI21TabPopoverActionsView
 @end
+
+@interface _TtC13NavigationBar16AssistantBarView : NSView {
+@public
+    NSView *browserUseButton;
+    NSView *bookmarkButton;
+}
+@end
+@implementation _TtC13NavigationBar16AssistantBarView
+@end
+
+@interface _TtC11Preferences25SettingsSectionHeaderView : NSView
+@end
+@implementation _TtC11Preferences25SettingsSectionHeaderView
+@end
+
+static void DPFakePane_layout(NSView *self, SEL _cmd) {
+    struct objc_super sup = { self, NSView.class };
+    ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, _cmd);
+}
+
+static Class DPRegisterClass(Class superclass, const char *name) {
+    Class cls = objc_getClass(name);
+    if (cls) return cls;
+    cls = objc_allocateClassPair(superclass, name, 0);
+    objc_registerClassPair(cls);
+    return cls;
+}
+
+static Class DPRegisterDia161PaneControls(void) {
+    Class cls = objc_getClass(DPDiaTabPaneControls);
+    if (cls) return cls;
+    cls = objc_allocateClassPair(NSView.class, DPDiaTabPaneControls, 0);
+    static const char *const ivars[] = {
+        "browserUseControl", "browserUseSessionControls", "scheduleButton", "appSuggestionPill", "workspaceButton", NULL
+    };
+    for (const char *const *name = ivars; *name; name++)
+        class_addIvar(cls, *name, sizeof(void *), 3, "@");
+    class_addMethod(cls, @selector(layout), (IMP)DPFakePane_layout, "v@:");
+    objc_registerClassPair(cls);
+    return cls;
+}
 
 @interface DPTestWindow : NSWindow
 @end
@@ -75,12 +116,20 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
 
+        Class paneCls = DPRegisterDia161PaneControls();
+        Class pillCls = DPRegisterClass(NSView.class, DPDiaTabSuggestionPill);
+        Class paneBrowserUseBtnCls = DPRegisterClass(NSButton.class, DPDiaTabBrowserUseButton);
+        Class paneBrowserUseCtrlsCls = DPRegisterClass(NSView.class, DPDiaTabBrowserUseCtrls);
+        Class navBrowserUseStatusCls = DPRegisterClass(NSView.class, DPDiaBrowserUseStatus);
+        Class paneBrowserUseStatCls = DPRegisterClass(NSView.class, DPDiaPaneBrowserUseStat);
+
         DPPatch *patches[] = { &DPHideChatButton, &DPTurnOffAI };
         DPPatches = patches;
         DPPatchCount = 2;
 
         DPHideChatButton.on = NO;
         DPTurnOffAI.on = NO;
+        DPTurnOffAI.install();
         DPInstallHides();
 
         DPTestWindow *window = [[DPTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1000, 600)
@@ -205,6 +254,142 @@ int main(void) {
         check("a label set after the first look still hides its view", lateLabel.hidden);
         DPHideChatButton.on = NO;
         DPApplyHides(&DPHideChatButton);
+
+        // Dia 1.61 pane AI controls, AssistantBarView->browserUseButton, Autopilot/Browser Use titles, and DPVerifyTurnOffAI.
+        NSView *paneControls = [[paneCls alloc] initWithFrame:NSMakeRect(0, 500, 400, 32)];
+        NSButton *browserUseControl = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 28, 28)];
+        NSStackView *paneStack = [[NSStackView alloc] initWithFrame:NSMakeRect(30, 0, 120, 28)];
+        NSView *browserUseSessionControls = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 60, 28)];
+        [paneStack addSubview:browserUseSessionControls];
+        NSButton *scheduleButton = [[NSButton alloc] initWithFrame:NSMakeRect(160, 0, 28, 28)];
+        NSView *appSuggestionPill = [[NSView alloc] initWithFrame:NSMakeRect(196, 0, 80, 28)];
+        NSButton *workspaceButton = [[NSButton alloc] initWithFrame:NSMakeRect(284, 0, 28, 28)];
+        *(void **)DPIvar(paneControls, "browserUseControl") = (__bridge void *)browserUseControl;
+        *(void **)DPIvar(paneControls, "browserUseSessionControls") = (__bridge void *)browserUseSessionControls;
+        *(void **)DPIvar(paneControls, "scheduleButton") = (__bridge void *)scheduleButton;
+        *(void **)DPIvar(paneControls, "appSuggestionPill") = (__bridge void *)appSuggestionPill;
+        *(void **)DPIvar(paneControls, "workspaceButton") = (__bridge void *)workspaceButton;
+        NSView *pillByClass = [[pillCls alloc] initWithFrame:NSMakeRect(0, 0, 60, 24)];
+        NSButton *browserUseByClass = [[paneBrowserUseBtnCls alloc] initWithFrame:NSMakeRect(0, 0, 28, 28)];
+        NSView *sessionControlsByClass = [[paneBrowserUseCtrlsCls alloc] initWithFrame:NSMakeRect(0, 0, 80, 28)];
+        NSView *paneStatusByClass = [[paneBrowserUseStatCls alloc] initWithFrame:NSMakeRect(0, 0, 80, 24)];
+        for (NSView *v in @[
+            browserUseControl, paneStack, scheduleButton,
+            appSuggestionPill, workspaceButton,
+            pillByClass, browserUseByClass, sessionControlsByClass, paneStatusByClass
+        ]) [paneControls addSubview:v];
+        [window.contentView addSubview:paneControls];
+
+        _TtC13NavigationBar16AssistantBarView *addressField = [[_TtC13NavigationBar16AssistantBarView alloc] initWithFrame:NSMakeRect(100, 6, 500, 28)];
+        addressField->browserUseButton = [[NSButton alloc] initWithFrame:NSMakeRect(440, 2, 24, 24)];
+        addressField->bookmarkButton = [[NSButton alloc] initWithFrame:NSMakeRect(470, 2, 24, 24)];
+        [addressField addSubview:addressField->browserUseButton];
+        [addressField addSubview:addressField->bookmarkButton];
+        NSView *navStatusByClass = [[navBrowserUseStatusCls alloc] initWithFrame:NSMakeRect(610, 6, 80, 24)];
+        [toolbar addSubview:addressField];
+        [toolbar addSubview:navStatusByClass];
+
+        check("DPIsAIView matches Dia 1.61 TabPaneControlsView AI ivars and dotted runtime classes",
+              DPIsAIView(browserUseControl) && DPIsAIView(browserUseSessionControls)
+              && DPIsAIView(scheduleButton) && DPIsAIView(appSuggestionPill)
+              && DPIsAIView(pillByClass) && DPIsAIView(browserUseByClass) && DPIsAIView(sessionControlsByClass)
+              && DPIsAIView(navStatusByClass) && DPIsAIView(paneStatusByClass));
+        check("DPIsAIView ignores TabPaneControlsView workspaceButton", !DPIsAIView(workspaceButton));
+        check("DPIsAIView matches AssistantBarView->browserUseButton and ignores bookmarkButton",
+              DPIsAIView(addressField->browserUseButton) && !DPIsAIView(addressField->bookmarkButton));
+        check("DPIsAITitle matches Dia 1.61 Browser Use / Autopilot / Scheduled Tasks titles",
+              DPIsAITitle(@"Browser Use") && DPIsAITitle(@"Autopilot") && DPIsAITitle(@"Scheduled Tasks")
+              && DPIsAITitle(@"Autopilot permissions") && DPIsAITitle(@"autopilot")
+              && !DPIsAITitle(@"Chat with Support") && !DPIsAITitle(@"Bookmark This Tab"));
+
+        [paneControls layout];
+        [addressField layout];
+        check("TabPaneControlsView layout hook registers paneControls in DPHideHosts",
+              [DPHideHosts containsObject:paneControls]);
+        check("Dia 1.61 AI controls stay visible when Turn Off AI is off",
+              !browserUseControl.hidden && !browserUseSessionControls.hidden
+              && !scheduleButton.hidden && !appSuggestionPill.hidden
+              && !pillByClass.hidden && !browserUseByClass.hidden && !sessionControlsByClass.hidden
+              && !navStatusByClass.hidden && !paneStatusByClass.hidden
+              && !addressField->browserUseButton.hidden
+              && !workspaceButton.hidden && !addressField->bookmarkButton.hidden);
+
+        DPHideChatButton.on = YES;
+        DPApplyHides(&DPHideChatButton);
+        check("Hide Chat Button leaves Dia 1.61 pane and address bar controls untouched",
+              !browserUseControl.hidden && !browserUseSessionControls.hidden
+              && !scheduleButton.hidden && !appSuggestionPill.hidden
+              && !pillByClass.hidden && !browserUseByClass.hidden && !sessionControlsByClass.hidden
+              && !navStatusByClass.hidden && !paneStatusByClass.hidden
+              && !addressField->browserUseButton.hidden
+              && !workspaceButton.hidden && !addressField->bookmarkButton.hidden);
+        DPHideChatButton.on = NO;
+        DPApplyHides(&DPHideChatButton);
+
+        NSMenu *menu161 = [[NSMenu alloc] initWithTitle:@"Tools"];
+        NSMenuItem *autopilotItem = [[NSMenuItem alloc] initWithTitle:@"Autopilot" action:nil keyEquivalent:@""];
+        NSMenuItem *diaHiddenItem = [[NSMenuItem alloc] initWithTitle:@"Browser Use" action:nil keyEquivalent:@""];
+        diaHiddenItem.hidden = YES;
+        [menu161 addItem:autopilotItem];
+        [menu161 addItem:diaHiddenItem];
+
+        NSView *briefSection = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 80)];
+        _TtC11Preferences25SettingsSectionHeaderView *briefHeader = [[_TtC11Preferences25SettingsSectionHeaderView alloc] initWithFrame:NSMakeRect(0, 0, 300, 24)];
+        [briefHeader addSubview:[NSTextField labelWithString:@"Morning Brief"]];
+        [briefSection addSubview:briefHeader];
+        [briefHeader layout];
+        check("Turn Off AI off: menu items, Morning Brief section, and DPVerifyTurnOffAI match initial state",
+              !autopilotItem.hidden && diaHiddenItem.hidden && !briefSection.hidden && !DPTurnOffAI.verify(&DPTurnOffAI));
+
+        DPTurnOffAI.on = YES;
+        check("DPVerifyTurnOffAI fails before apply when AI views/items are still visible", DPTurnOffAI.verify(&DPTurnOffAI) != nil);
+        DPTurnOffAI.apply(&DPTurnOffAI);
+        check("Turn Off AI ON hides TabPaneControlsView AI controls and status views and keeps workspaceButton visible",
+              browserUseControl.hidden && browserUseSessionControls.hidden
+              && scheduleButton.hidden && appSuggestionPill.hidden
+              && pillByClass.hidden && browserUseByClass.hidden && sessionControlsByClass.hidden
+              && navStatusByClass.hidden && paneStatusByClass.hidden
+              && !workspaceButton.hidden);
+        check("Turn Off AI ON hides AssistantBarView->browserUseButton and keeps bookmarkButton visible",
+              addressField->browserUseButton.hidden && !addressField->bookmarkButton.hidden);
+        check("Turn Off AI ON blocks Dia re-showing AI NSButton and NSView controls while allowing workspaceButton / bookmarkButton", ({
+            browserUseControl.hidden = NO;
+            browserUseByClass.hidden = NO;
+            pillByClass.hidden = NO;
+            sessionControlsByClass.hidden = NO;
+            navStatusByClass.hidden = NO;
+            paneStatusByClass.hidden = NO;
+            addressField->browserUseButton.hidden = NO;
+            workspaceButton.hidden = YES;
+            BOOL wsHid = workspaceButton.hidden;
+            workspaceButton.hidden = NO;
+            addressField->bookmarkButton.hidden = YES;
+            BOOL bmHid = addressField->bookmarkButton.hidden;
+            addressField->bookmarkButton.hidden = NO;
+            browserUseControl.hidden && browserUseByClass.hidden && pillByClass.hidden && sessionControlsByClass.hidden
+                && navStatusByClass.hidden && paneStatusByClass.hidden && addressField->browserUseButton.hidden
+                && wsHid && !workspaceButton.hidden && bmHid && !addressField->bookmarkButton.hidden;
+        }));
+        check("Turn Off AI ON hides tracked AI menu items and Morning Brief section and verifies clean",
+              autopilotItem.hidden && diaHiddenItem.hidden && briefSection.hidden && !DPTurnOffAI.verify(&DPTurnOffAI));
+
+        // Verify unapplied menu / brief state is caught by DPVerifyTurnOffAI even when view hides already match.
+        DPTurnOffAI.on = NO;
+        DPApplyHides(&DPTurnOffAI);
+        check("DPVerifyTurnOffAI catches still-hidden AI menu item before DPApplyTurnOffAI runs", DPTurnOffAI.verify(&DPTurnOffAI) != nil);
+        for (NSMenuItem *item in DPAIItems.allObjects) DPTrack(item);
+        check("DPVerifyTurnOffAI catches still-hidden Morning Brief section before DPHideBrief runs", DPTurnOffAI.verify(&DPTurnOffAI) != nil);
+        DPTurnOffAI.apply(&DPTurnOffAI);
+        check("Turn Off AI OFF restores Dia 1.61 TabPaneControlsView and AssistantBarView AI controls while keeping non-AI controls visible",
+              !browserUseControl.hidden && !browserUseSessionControls.hidden
+              && !scheduleButton.hidden && !appSuggestionPill.hidden
+              && !pillByClass.hidden && !browserUseByClass.hidden && !sessionControlsByClass.hidden
+              && !navStatusByClass.hidden && !paneStatusByClass.hidden
+              && !addressField->browserUseButton.hidden
+              && !workspaceButton.hidden && !addressField->bookmarkButton.hidden
+              && DPSuppressed.count == 0);
+        check("Turn Off AI OFF restores visible AI menu items, keeps Dia-hidden item hidden, restores Morning Brief, and verifies clean",
+              !autopilotItem.hidden && diaHiddenItem.hidden && !briefSection.hidden && !DPTurnOffAI.verify(&DPTurnOffAI));
 
         // Unmatched views are the ones a layout pass spends its time on, so they are remembered until they change.
         DPPatch *counted[] = { &DPCountedPatch };

@@ -441,8 +441,11 @@ static void DPPeekEachWebHook(void (^visit)(SEL sel, IMP imp)) {
 }
 
 void DPPeekEnableChatContext(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ DPPeekEachWebHook(^(SEL sel, IMP imp) { DPHook(DPDiaWebContents, sel, imp); }); });
+    if (!objc_getClass(DPDiaWebContents)) return;
+    static BOOL hooked;
+    if (hooked) return;
+    hooked = YES;
+    DPPeekEachWebHook(^(SEL sel, IMP imp) { DPHook(DPDiaWebContents, sel, imp); });
 }
 
 NSString *DPPeekChatContextProblem(void) {

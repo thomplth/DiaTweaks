@@ -1,4 +1,5 @@
 #import "HideToolbar.h"
+#import "Patches/PeekURLBar/PeekURLBar.h"
 
 static char DPPermissionToolbarKey;
 
@@ -20,7 +21,7 @@ static void DPTrackPermissionPopover(NSPopover *popover, DPToolbarHover *hover) 
     [hover.permissionPopovers addObject:popover];
     DPSet(popover, &DPPermissionToolbarKey, hover);
 
-    if (DPHideToolbar.on || DPHideToolbar.progress > 0) {
+    if (DPHideToolbar.on || DPHideToolbar.progress > 0 || DPHidePeekURLBar.on || DPHidePeekURLBar.progress > 0) {
         if (previous.pane) DPApplyToolbar(previous.pane);
         if (hover.pane) DPApplyToolbar(hover.pane);
     }

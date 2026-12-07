@@ -61,10 +61,37 @@ static BOOL DPPeekLeavesPinnedRow(id webContents, id action, NSInteger dispositi
     return !DPPeekShows(webContents) && DPPageInPinnedRow(NSApp.keyWindow, webContents);
 }
 
+static NSInteger DPWebContent_decidePolicy(id self, SEL _cmd, id webContents, id action);
+
+// Chromium is still deciding the navigation, so Dia gets the page once it has let go of it.
+static void DPPeekOpenInDiaLater(id delegate, id source, NSURL *url) {
+    __weak id weakDelegate = delegate, weakSource = source;
+    dispatch_async(dispatch_get_main_queue(), ^{ DPPeekOpenInDia(weakDelegate, weakSource, url); });
+}
+
+// A link that leaves a pinned tab's site: Dia's answer, then the same question as if the link stayed in the tab.
+static BOOL DPPeekPinnedLeaves(id self, SEL _cmd, id webContents, id action, NSInteger disposition, NSInteger policy) {
+    BOOL leaves = DPPeekLeavesPinnedRow(webContents, action, disposition, policy);
+    if (!leaves && policy == DPForegroundTab) {
+        // Ask Dia as if the link stayed in the tab: only an icon-only pinned tab turns that into a new tab.
+        leaves = disposition == DPCurrentTab;
+        if (disposition == DPForegroundTab && !(NSEvent.modifierFlags & NSEventModifierFlagCommand))
+            leaves = DPCallOriginal(DPWebContent_decidePolicy, self, webContents, DPActionStayingInTab(action)) == DPForegroundTab;
+    }
+    return leaves && DPIsWebURL(DPValueForKey(action, @"url"));
+}
+
 static NSInteger DPWebContent_decidePolicy(id self, SEL _cmd, id webContents, id action) {
     DPPeekTrackPage(webContents);
-    if (!DPPeek.on) return DPCallOriginal(DPWebContent_decidePolicy, self, webContents, action);
     NSInteger disposition = [DPValueForKey(action, @"navigationDisposition") integerValue];
+    if (!DPPeek.on) {
+        NSInteger policy = DPCallOriginal(DPWebContent_decidePolicy, self, webContents, action);
+        // Dia opens Peek itself when it picks Peek for a link, so only a link it would keep in the pinned row is handed over.
+        if (!DPPeekPinnedLinks.on || !DPPeekPinnedNative || policy == DPIgnoreAction || policy == DPPeekDisposition) return policy;
+        if (!DPPeekPinnedLeaves(self, _cmd, webContents, action, disposition, policy) || !DPPeekCanOpen(webContents)) return policy;
+        DPPeekOpenInDiaLater(self, webContents, DPValueForKey(action, @"url"));
+        return DPIgnoreAction;
+    }
     NSURL *url = DPValueForKey(action, @"url");
     if (DPPeekWanted(disposition)) {
         if (DPPeekShows(webContents)) return DPCurrentTab;
@@ -73,15 +100,7 @@ static NSInteger DPWebContent_decidePolicy(id self, SEL _cmd, id webContents, id
         return DPIgnoreAction;
     }
     NSInteger policy = DPCallOriginal(DPWebContent_decidePolicy, self, webContents, action);
-    if (!DPPeekPinnedLinks.on) return policy;
-    BOOL leaves = DPPeekLeavesPinnedRow(webContents, action, disposition, policy);
-    if (!leaves && policy == DPForegroundTab) {
-        // Ask Dia as if the link stayed in the tab: only an icon-only pinned tab turns that into a new tab.
-        leaves = disposition == DPCurrentTab;
-        if (disposition == DPForegroundTab && !(NSEvent.modifierFlags & NSEventModifierFlagCommand))
-            leaves = DPCallOriginal(DPWebContent_decidePolicy, self, webContents, DPActionStayingInTab(action)) == DPForegroundTab;
-    }
-    if (!leaves || !DPIsWebURL(url) || !DPPeekCanOpen(webContents)) return policy;
+    if (!DPPeekPinnedLinks.on || !DPPeekPinnedLeaves(self, _cmd, webContents, action, disposition, policy) || !DPPeekCanOpen(webContents)) return policy;
     DPPeekOpenLater(self, webContents, url);
     return DPIgnoreAction;
 }

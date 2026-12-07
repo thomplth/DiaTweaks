@@ -72,8 +72,11 @@ static void DPLayout_prepareLayout(NSCollectionViewLayout *self, SEL _cmd) {
     if (!DPCompactTabRows.on) return DPSet(self, &DPMovesKey, nil);
     double *contentHeight = DPIvar(self, "contentHeight");
     NSArray<NSCollectionViewLayoutAttributes *> *all = DPKeptAttributes(self);
-    CGFloat height = DPRowHeight(all), cut = height - DPCompactRowHeight();
-    if (!contentHeight || cut < 0.5) return DPSet(self, &DPMovesKey, nil);
+    CGFloat height = DPRowHeight(all), target = DPCompactRowHeight(), cut = height - target;
+    if (!contentHeight || cut < 0.5) {
+        if (!contentHeight || !all.count || fabs(height - target) > 0.5) DPSet(self, &DPMovesKey, nil);
+        return;
+    }
     NSUInteger count = all.count, rows = 0;
     NSMutableData *scratch = [NSMutableData dataWithLength:(count + 1) * sizeof(double)];
     double *top = scratch.mutableBytes;
@@ -136,24 +139,54 @@ CGFloat DPTabListDiaY(NSArray<NSArray<NSValue *> *> *moves, CGFloat y) {
     return DPDiaYIn(packed.bytes, packed.length / sizeof(DPMove), y);
 }
 
+static NSPoint DPDragPointer, DPDragHanded;
+static BOOL DPDragHandedSet, DPDragScreenQuery, DPDragScreenUsed;
+static NSMapTable<NSView *, NSValue *> *DPDragFramesBefore;
+
 @interface DPCompactDrag : NSProxy
 @property (nonatomic, strong) id<NSDraggingInfo> info;
 @property (nonatomic) NSPoint location;
 @end
 
 @implementation DPCompactDrag
-- (NSPoint)draggingLocation { return self.location; }
+- (NSWindow *)draggingDestinationWindow {
+    DPDragScreenQuery = YES;
+    return [self.info draggingDestinationWindow];
+}
+- (NSPoint)draggingLocation {
+    if (DPDragScreenQuery) {
+        DPDragScreenQuery = NO;
+        DPDragScreenUsed = YES;
+        return DPDragPointer;
+    }
+    return self.location;
+}
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)sel { return [(NSObject *)self.info methodSignatureForSelector:sel]; }
-- (void)forwardInvocation:(NSInvocation *)invocation { [invocation invokeWithTarget:self.info]; }
+- (void)forwardInvocation:(NSInvocation *)invocation {
+    DPDragScreenQuery = NO;
+    [invocation invokeWithTarget:self.info];
+}
 - (BOOL)respondsToSelector:(SEL)sel { return [(NSObject *)self.info respondsToSelector:sel]; }
 - (BOOL)conformsToProtocol:(Protocol *)protocol { return [(NSObject *)self.info conformsToProtocol:protocol]; }
 - (BOOL)isKindOfClass:(Class)cls { return [(NSObject *)self.info isKindOfClass:cls]; }
 @end
 
-static NSPoint DPDragPointer, DPDragHanded;
-static BOOL DPDragHandedSet;
+static void DPSnapshotDraggedTabs(void) {
+    if (!DPDragFramesBefore) DPDragFramesBefore = [NSMapTable weakToStrongObjectsMapTable];
+    [DPDragFramesBefore removeAllObjects];
+    for (NSWindow *window in NSApp.windows) {
+        if (!window.visible || !strstr(object_getClassName(window), "ArcDraggingWindow")) continue;
+        for (NSView *tab in window.contentView.subviews)
+            [DPDragFramesBefore setObject:[NSValue valueWithRect:tab.frame] forKey:tab];
+    }
+}
 
 id<NSDraggingInfo> DPDraggingInfoAt(id<NSDraggingInfo> info, NSPoint location) {
+    if (!DPDragHandedSet) {
+        DPSnapshotDraggedTabs();
+        DPDragScreenUsed = NO;
+    }
+    DPDragScreenQuery = NO;
     DPCompactDrag *drag = [DPCompactDrag alloc];
     drag.info = info;
     drag.location = location;
@@ -165,20 +198,34 @@ id<NSDraggingInfo> DPDraggingInfoAt(id<NSDraggingInfo> info, NSPoint location) {
     return (id<NSDraggingInfo>)drag;
 }
 
-// Dia draws the dragged tab at the proxied point; shift it back under the pointer.
+// Dia's ArcDraggingInfo asks draggingDestinationWindow before draggingLocation and gets the real pointer;
+// during a sidebar reorder draggingUpdated: leaves ArcDraggingWindow untouched, so only views Dia moved need shifting back.
 void DPPlaceDraggedTab(void) {
     if (!DPDragHandedSet) return;
     DPDragHandedSet = NO;
+    DPDragScreenQuery = NO;
     CGFloat up = DPDragPointer.y - DPDragHanded.y;
-    if (fabs(up) < 0.5) return;
+    if (DPDragScreenUsed || fabs(up) < 0.5) {
+        [DPDragFramesBefore removeAllObjects];
+        return;
+    }
     for (NSWindow *window in NSApp.windows) {
         if (!window.visible || !strstr(object_getClassName(window), "ArcDraggingWindow")) continue;
-        for (NSView *tab in window.contentView.subviews)
+        for (NSView *tab in window.contentView.subviews) {
+            NSValue *before = [DPDragFramesBefore objectForKey:tab];
+            if (before && NSEqualRects(before.rectValue, tab.frame)) continue;
             [tab setFrameOrigin:NSMakePoint(NSMinX(tab.frame), NSMinY(tab.frame) + (tab.superview.isFlipped ? -up : up))];
+        }
     }
+    [DPDragFramesBefore removeAllObjects];
 }
 
-void DPClearDraggedTab(void) { DPDragHandedSet = NO; }
+void DPClearDraggedTab(void) {
+    DPDragHandedSet = NO;
+    DPDragScreenQuery = NO;
+    DPDragScreenUsed = NO;
+    [DPDragFramesBefore removeAllObjects];
+}
 
 static id<NSDraggingInfo> DPDiaDrag(NSView *tabList, id<NSDraggingInfo> info) {
     if (!DPCompactTabRows.on) return info;

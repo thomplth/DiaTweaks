@@ -6,19 +6,22 @@ static const NSEventModifierFlags DPDragKeys = NSEventModifierFlagCommand | NSEv
 static NSEvent *DPPressed;
 static id DPMouseMonitor;
 
+static BOOL DPIsPeekContainer(NSView *view) {
+    Class card = NSClassFromString(@"DPPeekCard");
+    return (card && [view isKindOfClass:card]) || DPIsKind(view, DPDiaPeekHostView) || DPIsKind(view, DPDiaPeekHostView160);
+}
+
 static NSView *DPPageTopUnder(NSEvent *event) {
     NSWindow *window = event.window;
     if (!window || !(window.styleMask & NSWindowStyleMaskTitled) || (window.styleMask & NSWindowStyleMaskFullScreen)
         || window.parentWindow || window.sheetParent || window.attachedSheet || NSCursor.currentCursor != NSCursor.arrowCursor) return nil;
-    static Class card;
-    if (!card) card = NSClassFromString(@"DPPeekCard");
     NSView *content = window.contentView;
     NSPoint hitPoint = content.superview ? [content.superview convertPoint:event.locationInWindow fromView:nil] : event.locationInWindow;
     Class pageHost = objc_getClass("WebContentsHostView");
     // Only the page under the pointer can match, so walk up from it rather than search every view in the window.
     for (NSView *view = [content hitTest:hitPoint]; view && view != content.superview; view = view.superview) {
         if (![view isKindOfClass:pageHost] || view.isHiddenOrHasHiddenAncestor) continue;
-        for (NSView *up = view; up; up = up.superview) if ([up isKindOfClass:card]) return nil;
+        for (NSView *up = view; up; up = up.superview) if (DPIsPeekContainer(up)) return nil;
         NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
         CGFloat fromTop = view.isFlipped ? point.y : NSHeight(view.bounds) - point.y;
         if (NSPointInRect(point, view.bounds) && fromTop <= DPDragBand && point.x <= NSMaxX(view.bounds) - DPDragScroller) return view;
@@ -58,6 +61,12 @@ static void DPApplyDragWindowFromPage(DPPatch *patch) {
                   ^NSEvent *(NSEvent *event) { return DPDragMouse(event); });
 }
 
+static NSString *DPVerifyDragWindowFromPage(DPPatch *patch) {
+    if (!DPTesting && !objc_getClass("WebContentsHostView")) return @"WebContentsHostView is missing";
+    if ((DPMouseMonitor != nil) != patch->on) return patch->on ? @"page drag monitor isn't running" : @"page drag monitor is still running";
+    return nil;
+}
+
 static void DPInstallDragWindowFromPage(void) { DPApplyDragWindowFromPage(&DPDragWindowFromPage); }
 
 DP_PATCH(DPDragWindowFromPage) {
@@ -70,4 +79,5 @@ DP_PATCH(DPDragWindowFromPage) {
     .section = @"Window",
     .install = DPInstallDragWindowFromPage,
     .apply = DPApplyDragWindowFromPage,
+    .verify = DPVerifyDragWindowFromPage,
 };

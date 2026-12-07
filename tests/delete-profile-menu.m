@@ -297,9 +297,9 @@ static void DPTestSettle(void) { DPDrainMainQueue(0.2); }
 static void DPTestMetadata(void) {
     Expect([DPDeleteProfileMenu.section isEqualToString:@"Profiles"], @"the tweak sits in Profiles, with the other profile tweaks");
     Expect([DPDeleteProfileMenu.tint isEqualToString:@"systemRedColor"], @"its tint is the one the Profiles section uses");
-    Expect(DPDeleteProfileMenu.experimental, @"it's experimental");
+    Expect(!DPDeleteProfileMenu.experimental, @"it isn't experimental");
     Expect([DPDeleteProfileMenu.title isEqualToString:@"Delete Profile from Sidebar"], @"its title is the one Settings, bug.yml and the wiki use");
-    Expect(![DPDeleteProfileMenu.detail hasSuffix:@"Experimental."], @"its detail leaves the badge to .experimental");
+    Expect(![DPDeleteProfileMenu.detail hasSuffix:@"Experimental."], @"its detail has no Experimental suffix");
     Expect([DPDeleteProfileMenu.detail rangeOfString:@"profile’s"].location != NSNotFound, @"its detail keeps the curly apostrophe");
 }
 

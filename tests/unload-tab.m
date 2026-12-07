@@ -179,6 +179,25 @@ static void Check(BOOL ok, NSString *msg) {
 - (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"active"] ? self.activeValue : nil; }
 @end
 
+@interface DPActive160 : NSObject
+@property (nonatomic, copy) NSURL *url;
+@end
+@implementation DPActive160
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"url"] ? self.url : nil; }
+@end
+
+@interface DPBareContentController : NSObject
+@property (nonatomic, copy) NSString *tabID;
+@property (nonatomic, copy) NSString *contentID;
+@end
+@implementation DPBareContentController
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"tabID"]) return self.tabID;
+    if ([key isEqualToString:@"contentID"]) return self.contentID;
+    return nil;
+}
+@end
+
 // A flag but no way to tell if a page is open, as after another rename.
 @interface DPAttributes160Renamed : _TtC5TabUI33TabWebContentAttributesController {
 @public
@@ -1340,6 +1359,101 @@ static void TestTabGroups(_TtC3ADK18WebContentChromium *chromium) {
     [win close];
 }
 
+static void TestDia160URLFallbacksAndVerify(_TtC3ADK18WebContentChromium *chromium) {
+    DPTestWindow *win = MakeWindow(@"WIN-160-URL");
+    NSString *activeTabID = @"81111111-1111-1111-1111-111111111111";
+    NSString *activePaneID = @"81111111-1111-1111-1111-111111111112";
+    NSString *scriptTabID = @"82222222-2222-2222-2222-222222222221";
+    NSString *scriptPaneID = @"82222222-2222-2222-2222-222222222222";
+    NSString *dockTabID = @"83333333-3333-3333-3333-333333333331";
+    NSString *dockPaneID = @"83333333-3333-3333-3333-333333333332";
+    NSString *frontTabID = @"84444444-4444-4444-4444-444444444441";
+    NSString *frontPaneID = @"84444444-4444-4444-4444-444444444442";
+
+    _TtC5TabUI14TabContentView *activePane = nil, *scriptPane = nil, *frontPane = nil;
+    _TtC5TabUI7TabView *activeTab = MakeTabView160(win, activeTabID, activePaneID, nil, NO, YES, @"none", &activePane);
+    DPActive160 *activeObj = [DPActive160 new];
+    activeObj.url = [NSURL URLWithString:@"https://mismatch160.test/"];
+    ((DPAttributes160 *)activePane.retainedController->attributesController).activeValue = activeObj;
+
+    _TtC5TabUI7TabView *scriptTab = MakeTabView160(win, scriptTabID, scriptPaneID, nil, NO, YES, @"none", &scriptPane);
+    scriptPane.retainedController.tabID = nil;
+
+    _TtC5TabUI20TabContentController *dockContent = [_TtC5TabUI20TabContentController new];
+    dockContent.contentID = dockPaneID;
+    _TtC5TabUI15TabDockItemView *dock160 = MakeDockItem(win, [NSString stringWithFormat:@"tab(%@)", dockTabID],
+                                                        @{ @"pane" : dockContent }, nil, @"favicon");
+
+    DPTestScriptTab *stActive = MakeScriptTab(activeTabID, @"https://active160.test/");
+    DPTestScriptTab *stScript = MakeScriptTab(scriptTabID, @"https://script160.test/");
+    DPTestScriptTab *stDock = MakeScriptTab(dockTabID, @"https://dock160-home.test/");
+    DPTestScriptTab *stFront = MakeScriptTab(frontTabID, @"https://front160.test/");
+    DPTestScriptWindow *sw = [DPTestScriptWindow new];
+    sw.windowId = @"WIN-160-URL";
+    sw.appleScriptTabs = @[stActive, stScript, stDock, stFront];
+    sw.activeTab = stFront;
+    DPTestAppDelegate *appDel = [DPTestAppDelegate new];
+    appDel.appleScriptWindows = @[sw];
+    NSApp.delegate = appDel;
+
+    ArcWebContents *activePage = MakePage(nil, nil, @"https://active160.test/", 0, nil);
+    ArcWebContents *scriptPage = MakePage(nil, nil, @"https://script160.test/", 0, nil);
+    ArcWebContents *dockPage = MakePage(win, dockPaneID, @"https://dock160-navigated.test/", 0, nil);
+
+    Check([DPTabContextMenu(activeTab) itemWithTitle:@"Unload Tab"] == nil,
+          @"1.60 single-pane prefers attributesController.active.url over AppleScript fallback");
+    activeObj.url = [NSURL URLWithString:@"https://active160.test/"];
+    NSMenuItem *activeItem = [DPTabContextMenu(activeTab) itemWithTitle:@"Unload Tab"];
+    Check(activeItem != nil && activeItem.enabled,
+          @"1.60 single-pane without webContentURL resolves via attributesController.active.url");
+    activePage.onDiscard = ^(ArcWebContents *p) { [chromium webContents:p finalizeDiscardRequest:YES]; };
+    Trigger(activeItem);
+    Check(activePage.discardCount == 1, @"1.60 attributesController.active.url match discards untracked-pane page");
+
+    NSMenuItem *scriptItem = [DPTabContextMenu(scriptTab) itemWithTitle:@"Unload Tab"];
+    Check(scriptItem != nil && scriptItem.enabled,
+          @"1.60 single-pane without webContentURL or active.url resolves via DPScriptTabURL");
+    scriptPage.onDiscard = ^(ArcWebContents *p) { [chromium webContents:p finalizeDiscardRequest:YES]; };
+    Trigger(scriptItem);
+    Check(scriptPage.discardCount == 1, @"1.60 DPScriptTabURL fallback discards untracked-pane page");
+
+    NSMenuItem *dockItem = [DPTabContextMenu(dock160) itemWithTitle:@"Unload Tab"];
+    Check(dockItem != nil && dockItem.enabled,
+          @"1.60 dock tile resolves contentID from contentControllers value without contentPaneID");
+    dockPage.onDiscard = ^(ArcWebContents *p) { [chromium webContents:p finalizeDiscardRequest:YES]; };
+    Trigger(dockItem);
+    Check(dockPage.discardCount == 1, @"1.60 dock tile resolved via contentID discards navigated page");
+
+    _TtC5TabUI7TabView *frontTab = MakeTabView160(win, frontTabID, frontPaneID, nil, NO, YES, @"primary", &frontPane);
+    NSString *err = DPUnloadTab.verify(&DPUnloadTab);
+    Check([err isEqualToString:@"tab in front has no Unload Tab"],
+          [NSString stringWithFormat:@"1.60 verify fails on front HTTP tab when webContentURL and page are nil (got: %@)", err]);
+
+    DPActive160 *frontActive = [DPActive160 new];
+    frontActive.url = [NSURL URLWithString:@"https://front160.test/"];
+    ((DPAttributes160 *)frontPane.retainedController->attributesController).activeValue = frontActive;
+    err = DPUnloadTab.verify(&DPUnloadTab);
+    Check([err isEqualToString:@"tab in front has no Unload Tab"],
+          [NSString stringWithFormat:@"1.60 verify fails on front HTTP tab with active.url when page is nil (got: %@)", err]);
+
+    __attribute__((objc_precise_lifetime)) DPBareContentController *bare = [DPBareContentController new];
+    bare.contentID = @"85555555-5555-5555-5555-555555555552";
+    DPTestViewModel *frontPaneVM = frontPane->viewModel;
+    frontPaneVM->delegate = bare;
+    ((DPTestViewModel *)frontTab->viewModel).tabID = nil;
+    err = DPUnloadTab.verify(&DPUnloadTab);
+    Check([err isEqualToString:@"can't read tab URLs"],
+          [NSString stringWithFormat:@"verify fails when content controller exposes no URL source (got: %@)", err]);
+    frontPaneVM->delegate = frontPane.retainedController;
+
+    [chromium webContents:activePage didCloseWithSessionID:@50];
+    [chromium webContents:scriptPage didCloseWithSessionID:@51];
+    [chromium webContents:dockPage didCloseWithSessionID:@52];
+    NSApp.delegate = nil;
+    win.mockVisible = NO;
+    [win close];
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -1366,6 +1480,8 @@ int main(void) {
         TestTabBeforeInHoldingProfile();
         DPStage("TestTabGroups");
         TestTabGroups(chromium);
+        DPStage("TestDia160URLFallbacksAndVerify");
+        TestDia160URLFallbacksAndVerify(chromium);
 
         if (failures) {
             printf("%d unload-tab test(s) failed\n", failures);

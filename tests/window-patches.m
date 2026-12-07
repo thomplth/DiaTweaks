@@ -47,6 +47,7 @@ DPPatch DPCompactWithChat = { .on = NO };
 DPPatch DPTurnOffAI = { .on = NO };
 DPPatch DPHideSetupSuggestions = { .on = NO };
 
+BOOL DPTesting = YES;
 void DPOnLaunch(void (^block)(void)) {}
 NSString *DPChoice(DPPatch *patch) { return gMaterialChoice; }
 NSString *DPVerifyHides(DPPatch *patch) { return nil; }
@@ -816,11 +817,58 @@ int main(void) {
         CHECK(DPPressed == nil, "turning DragWindowFromPage off clears pending DPPressed event");
 
         DPDragWindowFromPage.on = YES;
+        DPDragWindowFromPage.apply(&DPDragWindowFromPage);
         CHECK(DPDragMouse(winDown) == nil && DPPressed == winDown, "captures drag start for real drag");
         NSEvent *sameDrag = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:NSMakePoint(120, 580) modifierFlags:0
                                               timestamp:4 windowNumber:dragWin.windowNumber context:nil eventNumber:4 clickCount:1 pressure:1];
         CHECK(DPDragMouse(sameDrag) == nil && DPPressed == nil && gWindowDragCalls == 1,
               "same-window drag beyond slop starts performWindowDragWithEvent:");
+
+        Class peek160Cls = DPRegisterClass(DPDiaPeekHostView160, NSView.class);
+        NSView *peek160 = [[peek160Cls alloc] initWithFrame:NSMakeRect(200, 100, 500, 400)];
+        NSView *peek160Wrap = [[NSView alloc] initWithFrame:peek160.bounds];
+        WebContentsHostView *peek160Web = [[WebContentsHostView alloc] initWithFrame:peek160Wrap.bounds];
+        [peek160Wrap addSubview:peek160Web];
+        [peek160 addSubview:peek160Wrap];
+        [dragWin.contentView addSubview:peek160];
+        NSEvent *peekDown = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(300, 480) modifierFlags:0
+                                              timestamp:5 windowNumber:dragWin.windowNumber context:nil eventNumber:5 clickCount:1 pressure:1];
+        NSEvent *peekDrag = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:NSMakePoint(320, 480) modifierFlags:0
+                                              timestamp:6 windowNumber:dragWin.windowNumber context:nil eventNumber:6 clickCount:1 pressure:1];
+        gWindowDragCalls = 0;
+        CHECK(DPDragMouse(peekDown) == peekDown && DPPressed == nil && DPDragMouse(peekDrag) == peekDrag && gWindowDragCalls == 0,
+              "DragWindowFromPage ignores Dia 1.60+ PeekHostView pages");
+
+        CHECK(DPDragMouse(winDown) == nil && DPPressed == winDown, "regular tab page outside PeekHostView still captures drag start");
+        CHECK(DPDragMouse(sameDrag) == nil && DPPressed == nil && gWindowDragCalls == 1,
+              "regular tab page outside PeekHostView still starts performWindowDragWithEvent:");
+        [peek160 removeFromSuperview];
+
+        Class peek159Cls = DPRegisterClass(DPDiaPeekHostView, NSView.class);
+        NSView *peek159 = [[peek159Cls alloc] initWithFrame:NSMakeRect(200, 100, 500, 400)];
+        NSView *peek159Wrap = [[NSView alloc] initWithFrame:peek159.bounds];
+        WebContentsHostView *peek159Web = [[WebContentsHostView alloc] initWithFrame:peek159Wrap.bounds];
+        [peek159Wrap addSubview:peek159Web];
+        [peek159 addSubview:peek159Wrap];
+        [dragWin.contentView addSubview:peek159];
+        gWindowDragCalls = 0;
+        CHECK(DPDragMouse(peekDown) == peekDown && DPPressed == nil && DPDragMouse(peekDrag) == peekDrag && gWindowDragCalls == 0,
+              "DragWindowFromPage ignores Dia 1.59 WorkspacePeekHostView pages");
+
+        CHECK(DPDragMouse(winDown) == nil && DPPressed == winDown, "regular tab page outside WorkspacePeekHostView still captures drag start");
+        CHECK(DPDragMouse(sameDrag) == nil && DPPressed == nil && gWindowDragCalls == 1,
+              "regular tab page outside WorkspacePeekHostView still starts performWindowDragWithEvent:");
+        [peek159 removeFromSuperview];
+
+        CHECK(DPDragWindowFromPage.verify(&DPDragWindowFromPage) == nil, "DragWindowFromPage verify passes while on and synced");
+        DPDragWindowFromPage.on = NO;
+        CHECK(DPDragWindowFromPage.verify(&DPDragWindowFromPage) != nil, "DragWindowFromPage verify fails if monitor stays running while off");
+        DPDragWindowFromPage.apply(&DPDragWindowFromPage);
+        CHECK(DPDragWindowFromPage.verify(&DPDragWindowFromPage) == nil, "DragWindowFromPage verify passes while off and synced");
+        DPDragWindowFromPage.on = YES;
+        CHECK(DPDragWindowFromPage.verify(&DPDragWindowFromPage) != nil, "DragWindowFromPage verify fails if monitor isn't running while on");
+        DPDragWindowFromPage.on = NO;
+        DPDragWindowFromPage.apply(&DPDragWindowFromPage);
         // #621: a toolbar hit test runs on every mouse move; it must not rescan every button's accessibility label.
         [gFakeDefaults setBool:NO forKey:@"commandBarChatLocked"];
         DPCompactWithChat.on = NO;

@@ -202,10 +202,17 @@ void DPPeekRetarget(NSView *host, DPPeekHostInfo *info, DPPeekState *state) {}
 
 @interface DPTestPeekHostView : NSView {
   @public
+#ifdef DP_TEST_DIA_161
+    NSView *$__lazy_storage_$_transitionView, *$__lazy_storage_$_cardView, *$__lazy_storage_$_contentContainerView, *$__lazy_storage_$_transitionSourceImageView;
+    BOOL isExpanded, isAnimating;
+    NSRect expandedFrame, sourceRectInWindow;
+    CGFloat sourceCornerRadius, dismissalProgress;
+#else
     NSView *transitionView, *cardView, *contentContainerView, *transitionSourceImageView;
     BOOL expanded, isAnimating;
     NSRect expandedFrame, sourceRectInWindow;
     CGFloat sourceCornerRadius, dismissalProgress;
+#endif
 }
 @end
 
@@ -306,16 +313,16 @@ static _TtC5TabUI15TabDockItemView *MakePinnedTile(NSView *parent, NSString *con
 static DPTestPeekHostView *MakeHost(NSView *parent, ArcWebContents *page, BOOL expanded) {
     DPTestPeekHostView *host =
         [[DPTestPeekHostView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
-    host->transitionView = [[NSView alloc] initWithFrame:host.bounds];
-    host->cardView = [[DPFocusView alloc] initWithFrame:NSMakeRect(100, 100, 400, 250)];
-    host->contentContainerView = [[DPFocusView alloc] initWithFrame:host->cardView.bounds];
-    host->transitionSourceImageView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
-    host->expandedFrame = host->cardView.frame;
-    host->expanded = expanded;
-    [host addSubview:host->transitionView];
-    [host addSubview:host->cardView];
-    [host->cardView addSubview:host->contentContainerView];
-    if (page.nativeView) [host->contentContainerView addSubview:page.nativeView];
+    DPTestHostTransition(host) = [[NSView alloc] initWithFrame:host.bounds];
+    DPTestHostCard(host) = [[DPFocusView alloc] initWithFrame:NSMakeRect(100, 100, 400, 250)];
+    DPTestHostContainer(host) = [[DPFocusView alloc] initWithFrame:DPTestHostCard(host).bounds];
+    DPTestHostSource(host) = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+    host->expandedFrame = DPTestHostCard(host).frame;
+    DPTestHostExpanded(host) = expanded;
+    [host addSubview:DPTestHostTransition(host)];
+    [host addSubview:DPTestHostCard(host)];
+    [DPTestHostCard(host) addSubview:DPTestHostContainer(host)];
+    if (page.nativeView) [DPTestHostContainer(host) addSubview:page.nativeView];
     // Dia's controller stays the host's next responder after the host leaves the window.
     DPTestPeekViewController *controller = [DPTestPeekViewController new];
     controller.view = host;
@@ -541,7 +548,7 @@ int main(void) {
         DPTestPeekHostView *host6 = MakeHost(pane, peekPage, YES);
         DrainMain();
         Check(DPPeekTabIndicatorCount() == 1 && BadgeOn(recycledA) != nil, "a reopened Peek is parked with its 👀");
-        host6->expanded = NO;
+        DPTestHostExpanded(host6) = NO;
         host6->isAnimating = YES;
         [host6 setHidden:YES];
         Check(DPPeekTabIndicatorCount() == 0 && BadgeOn(recycledA) == nil && !DPPeekTabIndicatorWatching(),
@@ -556,7 +563,7 @@ int main(void) {
         recycledA.viewModel.stateSubject.currentValue.selectionStyle = @"none";
         [awayHost removeFromSuperview];
         [awayHost setHidden:YES];
-        awayHost->expanded = NO;
+        DPTestHostExpanded(awayHost) = NO;
         [awayHost setHidden:YES];
         Check(awayHost.window == nil && [peekPage.nativeView isDescendantOf:awayHost], "the page is still inside the host that left the window");
         Check(DPPeekTabIndicatorCount() == 1 && BadgeOn(recycledA) != nil, "Dia hiding a folded Peek that left with its tab keeps it parked and its 👀");
@@ -570,7 +577,7 @@ int main(void) {
         Check(DPPeekTabIndicatorCount() == 1 && BadgeOn(recycledA) != nil, "a folded host hidden before it is adopted leaves the parking alone");
         [returningHost removeFromSuperview];
         [peekPage.nativeView removeFromSuperview];
-        [awayHost->contentContainerView addSubview:peekPage.nativeView];
+        [DPTestHostContainer(awayHost) addSubview:peekPage.nativeView];
 
         sw.activeID = uuidA;
         recycledA.viewModel.stateSubject.currentValue.selectionStyle = @"selected";
@@ -583,7 +590,7 @@ int main(void) {
         Check(DPPeekTabIndicatorCount() == 1, "a Peek is parked before it is closed");
         [closingHost removeFromSuperview];
         ControllerOf(closingHost)->isDismissing = YES;
-        closingHost->expanded = NO;
+        DPTestHostExpanded(closingHost) = NO;
         [closingHost setHidden:YES];
         Check(DPPeekTabIndicatorCount() == 0 && BadgeOn(recycledA) == nil && !DPPeekTabIndicatorWatching(), "a Peek Dia is dismissing drops the parking and the 👀 even after it left the window");
 
@@ -916,11 +923,11 @@ int main(void) {
         Check(DPPeekTabIndicatorCount() == 0 && !DPPeekTabIndicatorWatching(), "turning the tweak off drops every parked Peek and the watcher");
         Check(BadgeCount(window.contentView) == 0 && BadgeCount(pinWindow.contentView) == 0, "turning the tweak off removes every 👀");
         Check(DPPeekTabIndicator.verify(&DPPeekTabIndicator) == nil, "verify passes once the tweak is off");
-        Check(host15.superview == pinPane && host15->cardView.superview == host15 && host15->transitionView.superview == host15,
+        Check(host15.superview == pinPane && DPTestHostCard(host15).superview == host15 && DPTestHostTransition(host15).superview == host15,
               "turning the tweak off leaves Dia's own Peek views alone");
         gCancelCalls = 0;
         [host15 cancelOperation:nil];
-        Check(gCancelCalls == 1 && host15->cardView.superview == host15, "an off tweak lets Esc through without touching the Peek");
+        Check(gCancelCalls == 1 && DPTestHostCard(host15).superview == host15, "an off tweak lets Esc through without touching the Peek");
         RunLoop(0.3);
         Check(DPPeekTabIndicatorCount() == 0 && BadgeCount(pinWindow.contentView) == 0, "an off tweak adopts nothing new");
 

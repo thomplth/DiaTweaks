@@ -37,18 +37,64 @@ static uint8_t *DPIvarBytes(id object, const char *name, size_t length) {
     return (uint8_t *)(__bridge void *)object + offset;
 }
 
-static uint8_t DPThemeTag(NSView *button) {
-    uint8_t *theme = DPIvarBytes(button, "theme", 33);
-    return theme ? theme[32] : 9;
+static uint8_t *DPThemeBytes(NSView *button, size_t *tagIndex) {
+    for (Class cls = button ? object_getClass(button) : Nil; cls; cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        if (!ivars) continue;
+        size_t instanceSize = class_getInstanceSize(cls);
+        for (unsigned int i = 0; i < count; i++) {
+            const char *name = ivar_getName(ivars[i]);
+            if (!name || strcmp(name, "theme") != 0) continue;
+            ptrdiff_t offset = ivar_getOffset(ivars[i]);
+            ptrdiff_t next = (i + 1 < count) ? ivar_getOffset(ivars[i + 1]) : (ptrdiff_t)instanceSize;
+            uint8_t *bytes = NULL;
+            if (offset >= 0 && next - offset >= 9 && (size_t)next <= instanceSize) {
+                if (tagIndex) *tagIndex = (size_t)(next - offset) - 8;
+                bytes = (uint8_t *)(__bridge void *)button + offset;
+            }
+            free(ivars);
+            return bytes;
+        }
+        free(ivars);
+    }
+    return NULL;
+}
+
+static BOOL DPThemeHasPayload(const uint8_t *theme) {
+    uint64_t first = 0;
+    memcpy(&first, theme, sizeof(first));
+    return first != 0;
 }
 
 static void DPSetPresetSelection(NSView *picker, BOOL suppress) {
-    uint8_t *name = DPIvarBytes(picker, "selectedThemeName", 1);
-    uint8_t selected = suppress || !name ? 9 : *name;
-    for (NSView *view in DPPickerStack(picker).arrangedSubviews) {
+    NSArray<NSView *> *views = DPPickerStack(picker).arrangedSubviews;
+    uint8_t *name = suppress ? NULL : DPIvarBytes(picker, "selectedThemeName", 1);
+    BOOL hasPayloads = NO;
+    if (name) {
+        for (NSView *view in views) {
+            if (!DPIsKind(view, DPDiaThemeOption)) continue;
+            size_t tagIndex = 0;
+            uint8_t *theme = DPThemeBytes(view, &tagIndex);
+            if (theme && DPThemeHasPayload(theme)) {
+                hasPayloads = YES;
+                break;
+            }
+        }
+    }
+    for (NSView *view in views) {
         if (!DPIsKind(view, DPDiaThemeOption)) continue;
         BOOL *flag = (BOOL *)DPIvarBytes(view, "isSelected", sizeof(BOOL));
-        if (flag) *flag = DPThemeTag(view) == selected;
+        if (flag) {
+            if (suppress || !name) {
+                *flag = NO;
+            } else {
+                size_t tagIndex = 0;
+                uint8_t *theme = DPThemeBytes(view, &tagIndex);
+                uint8_t tag = !theme ? 0xff : (hasPayloads && !DPThemeHasPayload(theme)) ? 9 : theme[tagIndex];
+                *flag = tag == *name;
+            }
+        }
         view.needsDisplay = YES;
     }
 }
