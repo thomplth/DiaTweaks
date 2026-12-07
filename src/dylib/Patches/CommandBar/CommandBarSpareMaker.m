@@ -57,7 +57,7 @@ static void DPMakeSpare(void) {
     if (window.styleMask & NSWindowStyleMaskFullScreen) return;
     static CFTimeInterval lookedAt;
     DPCommandBarOverlay *spare = DPSpareIn(window);
-    if (spare && CACurrentMediaTime() - lookedAt > 3) {
+    if (spare && CACurrentMediaTime() - lookedAt > 10) {
         lookedAt = CACurrentMediaTime();
         if (!DPScriptTab(window, DPTabID(spare.openedTab))) DPDropSpare(window);
     }
@@ -66,15 +66,16 @@ static void DPMakeSpare(void) {
         if (DPSpareIn(other)) { anySpare = YES; break; }
     if (!DPWanted && !anySpare && !DPMakingAnySpare()) DPWanted = YES;
     if (!DPWanted) return;
-    if (DPSpareIn(window) || DPGet(window, &DPOverlayKey) || DPHidingATab(window) || DPHasStrip(window) || DPVisiblePeek(window)) return;
+    if (DPSpareIn(window) || DPGet(window, &DPOverlayKey) || !DPIsKind(window.firstResponder, "RenderWidgetHostViewCocoa")) return;
+    if (DPHidingATab(window) || DPHasStrip(window) || DPVisiblePeek(window)) return;
+    for (NSWindow *child in window.childWindows) if (child.visible) return;
+    if (DPBlankPage(window)) return;
     id scriptWindow = DPScriptWindow(window);
     if (!scriptWindow) return;
-    for (NSWindow *child in window.childWindows) if (child.visible) return;
     id frontTab = DPValueForKey(scriptWindow, @"activeTab");
     NSString *front = DPTabID(frontTab);
-    if (!front || [DPSplits(window) containsObject:front] || [DPBlanks(window) containsObject:front] || DPBlankPage(window)) return;
+    if (!front || [DPSplits(window) containsObject:front] || [DPBlanks(window) containsObject:front]) return;
     if (![DPValueForKey(frontTab, @"URL") description].length) return;
-    if (!DPIsKind(window.firstResponder, "RenderWidgetHostViewCocoa")) return;
     NSMenuItem *item = DPMenuItemTitled(NSApp.mainMenu, @"New Tab");
     if (!item.action) return;
     if (!DPSpareAttempts) DPSpareAttempts = [NSMapTable weakToStrongObjectsMapTable];

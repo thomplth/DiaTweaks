@@ -82,14 +82,16 @@ static void DPNoteTabs(NSMutableSet<NSString *> *tabs, id scriptWindow) {
 }
 
 static void DPForgetClosedTabs(NSWindow *window, id scriptWindow, NSString *active) {
+    NSMutableSet *seen = DPGet(window, &DPSeenSetKey), *kept = DPGet(window, &DPKeptSetKey);
+    if (!seen.count && !kept.count) return;
     id profiles = DPValueForKey(scriptWindow, @"appleScriptProfiles");
     if (![profiles isKindOfClass:NSArray.class]) return;
     NSMutableSet *live = [NSMutableSet set];
     for (id profile in profiles) DPNoteTabs(live, profile);
     if (!live.count) return;
     if (active) [live addObject:active];
-    [DPSeenTabs(window) intersectSet:live];
-    [DPKeptTabs(window) intersectSet:live];
+    [seen intersectSet:live];
+    [kept intersectSet:live];
 }
 
 static void DPNoteRecent(NSWindow *window, NSString *active) {
@@ -445,7 +447,26 @@ static void DPHidePage(NSView *page, BOOL hidden) {
 }
 
 BOOL DPHasStrip(NSWindow *window) {
-    return DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabStripTabs) && !view.isHiddenOrHasHiddenAncestor; }) != nil;
+    if (!window) return NO;
+    static NSMapTable<NSWindow *, NSView *> *strips, *footers;
+    if (!strips) {
+        strips = [NSMapTable weakToWeakObjectsMapTable];
+        footers = [NSMapTable weakToWeakObjectsMapTable];
+    }
+    NSView *strip = [strips objectForKey:window];
+    if (strip && strip.window == window && !strip.isHiddenOrHasHiddenAncestor) return YES;
+    NSView *footer = [footers objectForKey:window];
+    if (footer && footer.window == window) return NO;
+    strip = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabStripTabs) && !view.isHiddenOrHasHiddenAncestor; });
+    if (strip) {
+        [strips setObject:strip forKey:window];
+        [footers removeObjectForKey:window];
+        return YES;
+    }
+    [strips removeObjectForKey:window];
+    footer = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSidebarFooter); });
+    if (footer) [footers setObject:footer forKey:window];
+    return NO;
 }
 
 static BOOL DPInBlankPage(NSResponder *responder) {
@@ -473,6 +494,7 @@ void DPMakeBlank(NSView *page, NSString *tab, NSString *closing) {
 }
 
 NSView *DPBlankPage(NSWindow *window) {
+    if (![(NSSet *)DPGet(window, &DPBlankKey) count]) return nil;
     return DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaNewTabPage) && DPGet(view, &DPBlankKey); });
 }
 
@@ -1148,19 +1170,49 @@ static void DPPopover_viewDidMoveToWindow(NSView *self, SEL _cmd) {
     if (overlay) DPShowWhenBuilt(overlay);
 }
 
-static void DPContentPane_viewDidMoveToWindow(NSView *self, SEL _cmd) {
-    DPCallOriginal(DPContentPane_viewDidMoveToWindow, self);
-    if (!DPCommandBar.on) return;
-    __weak NSWindow *window = self.window;
-    if (!window) return;
+static char DPPaneNoteGenKey;
+
+static void DPNoteContentPane(NSWindow *window, BOOL inSplit) {
+    if (!window || !DPCommandBar.on) return;
     id scriptWindow = DPScriptWindow(window);
     NSString *active = DPNoteActiveTab(window, scriptWindow, NULL);
-    if (active && DPInSplit(self)) [DPSplits(window) addObject:active];
+    if (active && inSplit) [DPSplits(window) addObject:active];
     else if (active) [(NSMutableSet *)DPGet(window, &DPSplitKey) removeObject:active];
     DPCommandBarOverlay *overlay = DPGet(window, &DPOverlayKey);
     if (overlay.openedTab) DPWatchNewTab(overlay, scriptWindow);
-    if ([(NSSet *)DPGet(window, &DPBlankKey) count])
-        dispatch_async(dispatch_get_main_queue(), ^{ DPCloseLeftBlank(window); });
+    NSSet *blanks = DPGet(window, &DPBlankKey);
+    if (blanks.count && !overlay) {
+        NSString *previous = DPPreviousTabID(window), *latest = [DPGet(window, &DPRecentKey) lastObject];
+        if ([blanks containsObject:previous] && ![blanks containsObject:latest]
+            && DPScriptTabIn(scriptWindow, previous) && DPScriptTabIn(scriptWindow, latest))
+            dispatch_async(dispatch_get_main_queue(), ^{ DPCloseLeftBlank(window); });
+    }
+}
+
+static void DPContentPane_viewDidMoveToWindow(NSView *self, SEL _cmd) {
+    DPCallOriginal(DPContentPane_viewDidMoveToWindow, self);
+    if (!DPCommandBar.on) return;
+    NSWindow *window = self.window;
+    if (!window) return;
+    BOOL inSplit = DPInSplit(self);
+    static BOOL inDia;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ inDia = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.dia"]; });
+    DPCommandBarOverlay *overlay = DPGet(window, &DPOverlayKey);
+    NSSet *blanks = DPGet(window, &DPBlankKey);
+    NSString *latest = [DPGet(window, &DPRecentKey) lastObject];
+    BOOL leavingBlank = blanks.count && latest && [blanks containsObject:latest];
+    BOOL immediate = !inDia || !DPGet(window, &DPSeenKey) || overlay.openedTab || leavingBlank
+        || [(NSSet *)DPGet(window, &DPSplitKey) count] > 0 || inSplit;
+    if (immediate) return DPNoteContentPane(window, inSplit);
+    NSUInteger gen = [DPGet(window, &DPPaneNoteGenKey) unsignedIntegerValue] + 1;
+    DPSet(window, &DPPaneNoteGenKey, @(gen));
+    __weak NSWindow *weakWindow = window;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        NSWindow *w = weakWindow;
+        if (!w || [DPGet(w, &DPPaneNoteGenKey) unsignedIntegerValue] != gen) return;
+        DPNoteContentPane(w, NO);
+    });
 }
 
 static void DPScheduleLayoutCheck(NSWindow *window) {

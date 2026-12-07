@@ -90,7 +90,10 @@ static BOOL DPWorkspace_setIcon(NSWorkspace *self, SEL _cmd, NSImage *image, NSS
 static void DPInstallAppIcon(void) {
     DPHook("NSWorkspace", @selector(setIcon:forFile:options:), (IMP)DPWorkspace_setIcon);
     DPInstallDockTile();
-    DPOnLaunch(^{ if ((DPAppIcon.on || DPOwnTileInDock()) && DPCatalogLinked()) DPDrawOwnTile(); });
+    DPOnLaunch(^{
+        if ((DPAppIcon.on || DPOwnTileInDock()) && DPCatalogLinked())
+            dispatch_async(dispatch_get_main_queue(), ^{ DPDrawOwnTile(); });
+    });
 }
 
 static NSString *DPVerifyAppIcon(DPPatch *patch) {

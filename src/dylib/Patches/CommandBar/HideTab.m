@@ -48,13 +48,9 @@ static BOOL DPExpectsUnknown(NSString *tab) {
     return NO;
 }
 
-// A tab closed by any route but the bar leaves its entry behind, and a hidden tab nobody can show again would hold the list for good.
-// One never yet seen listed gets two seconds to appear first.
-static void DPReapHidden(void) {
-    static CFTimeInterval last;
+static void DPReapHiddenNow(void) {
     CFTimeInterval now = CACurrentMediaTime();
-    if ((!DPHidden.count && !DPParked.count) || now - last < 0.2) return;
-    last = now;
+    if (!DPHidden.count && !DPParked.count) return;
     BOOL reaped = NO;
     for (NSString *tab in [DPHidden setByAddingObjectsFromSet:DPParked]) {
         NSWindow *window = [DPOwner objectForKey:tab];
@@ -66,6 +62,35 @@ static void DPReapHidden(void) {
         else if (listing == 0 && !state) DPPresence[tab] = @(now);
     }
     if (reaped) dispatch_async(dispatch_get_main_queue(), ^{ DPRelayoutLists(); });
+}
+
+// A tab closed by any route but the bar leaves its entry behind, and a hidden tab nobody can show again would hold the list for good.
+// One never yet seen listed gets two seconds to appear first.
+static void DPReapHidden(void) {
+    static CFTimeInterval last;
+    static BOOL asyncScheduled, inDia;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ inDia = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.dia"]; });
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!DPHidden.count && !DPParked.count) return;
+    // Never block AppKit collection-view layout (prepareLayout) on a synchronous appleScriptWindows snapshot in Dia.
+    BOOL steadyParked = DPParked.count > 0 && DPHidden.count == DPParked.count;
+    if (steadyParked)
+        for (NSString *tab in DPHidden)
+            if (![DPParked containsObject:tab] || !(DPPresence[tab] && DPPresence[tab].doubleValue < 0)) { steadyParked = NO; break; }
+    CFTimeInterval interval = steadyParked ? 10.0 : (inDia ? 2.0 : 0.2);
+    if (now - last < interval) return;
+    last = now;
+    if (inDia || steadyParked) {
+        if (asyncScheduled) return;
+        asyncScheduled = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            asyncScheduled = NO;
+            DPReapHiddenNow();
+        });
+        return;
+    }
+    DPReapHiddenNow();
 }
 
 BOOL DPHidingATab(NSWindow *window) {

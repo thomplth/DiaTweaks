@@ -6,6 +6,12 @@ static NSImage *DPMinus, *DPClose;
 static char DPDiaImageKey;
 static BOOL DPMinusShown;
 
+static void DPEnsureMinusImages(void) {
+    if (DPMinus && DPClose) return;
+    DPMinus = [NSImage imageWithSystemSymbolName:@"minus" accessibilityDescription:@"Close"];
+    DPClose = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close"];
+}
+
 static id DPMinusController(NSView *content) {
     NSView *tab = DPEnclosingTab(content);
     if (!tab || !DPIsOpenPinned(content) || !DPStateSelected(DPTabState(tab)) || [DPSwiftValue(tab, @"contentViews") count] != 1) return nil;
@@ -46,7 +52,9 @@ static void DPContent_layout(NSView *self, SEL _cmd) {
         return;
     }
     BOOL minus = DPMinusOn() && DPMinusController(self);
-    NSImage *target = minus ? DPMinus : (DPNeedsCloseIcon(self, dia) ? DPClose : nil);
+    BOOL needClose = !minus && DPNeedsCloseIcon(self, dia);
+    if (minus || needClose) DPEnsureMinusImages();
+    NSImage *target = minus ? DPMinus : (needClose ? DPClose : nil);
     if (target) DPOverride(button, &DPDiaImageKey, dia, target), DPMinusShown = YES;
     else if (DPGet(button, &DPDiaImageKey)) DPSet(button, &DPDiaImageKey, nil);
     NSImage *shown = target ?: dia;
@@ -76,7 +84,7 @@ static NSString *DPVerifyPinnedTabMinusButton(DPPatch *patch) {
         id attributes = DPAttributes(content);
         if (attributes && !DPAttributesKnowOpenState(attributes))
             return @"can't tell which tabs have a page open";
-        BOOL minus = button.image == DPMinus;
+        BOOL minus = DPMinus && button.image == DPMinus;
         if (DPMinusOn() && DPMinusController(content) && !minus) return @"open pinned tab has no minus button";
         if (!DPMinusOn() && minus) return @"tab keeps the minus button";
     }
@@ -84,8 +92,6 @@ static NSString *DPVerifyPinnedTabMinusButton(DPPatch *patch) {
 }
 
 static void DPInstallPinnedTabMinusButton(void) {
-    DPMinus = [NSImage imageWithSystemSymbolName:@"minus" accessibilityDescription:@"Close"];
-    DPClose = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close"];
     DPHook(DPDiaTabContentView, @selector(layout), (IMP)DPContent_layout);
     DPHook(DPDiaTabContentView, NSSelectorFromString(@"closeButtonClicked"), (IMP)DPContent_closeButtonClicked);
 }

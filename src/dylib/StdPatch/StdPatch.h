@@ -165,6 +165,7 @@ NSArray<NSView *> *DPFindViews(const char *className);
 NSArray<NSView *> *DPFindAllViews(const char *className);  // Also those in windows that aren't showing.
 NSString *DPTabLayout(void);
 NSView *DPSubview(NSView *parent, const char *className);
+Class DPClassNamed(const char *name);
 BOOL DPIsKind(id object, const char *className);
 // Dia's Peek view and controller, which 1.60 renamed: the class this Dia has, or the 1.59 name when it has neither.
 const char *DPPeekHostViewName(void);

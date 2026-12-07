@@ -7,6 +7,13 @@ extern DPPatch DPSidebarNavigation;
 
 static const CGFloat DPSlotSize = 30, DPSlotGap = 4, DPRowHeight = 34;
 static char DPSlotKey, DPHomeKey, DPDiaFrameKey, DPShiftKey, DPHostedKey, DPNavKey, DPSyncingKey;
+static NSHashTable<NSView *> *DPNavHeaders, *DPNavToolbars;
+
+static void DPTrackNavView(NSHashTable<NSView *> * __strong *table, NSView *view) {
+    if (!view) return;
+    if (!*table) *table = [NSHashTable weakObjectsHashTable];
+    [*table addObject:view];
+}
 
 // Dia's own toolbar buttons move here, so their menus, long press, hover and enabled state stay Dia's.
 @interface DPSidebarNavView : NSView
@@ -142,7 +149,13 @@ static void DPHostControls(NSView *bar, DPSidebarNavView *nav) {
 }
 
 static NSStackView *DPHeaderRow(NSWindow *window) {
-    NSView *header = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSidebarHeader) && !view.isHiddenOrHasHiddenAncestor; });
+    NSView *header = nil;
+    for (NSView *candidate in DPNavHeaders)
+        if (candidate.window == window && !candidate.isHiddenOrHasHiddenAncestor) { header = candidate; break; }
+    if (!header) {
+        header = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSidebarHeader) && !view.isHiddenOrHasHiddenAncestor; });
+        if (header) DPTrackNavView(&DPNavHeaders, header);
+    }
     return (NSStackView *)DPFindView(header, ^BOOL(NSView *view) { return [view isKindOfClass:NSStackView.class]; });
 }
 
@@ -159,10 +172,17 @@ static void DPRemoveNav(NSWindow *window) {
 
 static NSView *DPFocusedBar(NSWindow *window, NSView *current) {
     NSMutableArray<NSView *> *bars = [NSMutableArray array];
-    DPFindView(window.contentView, ^BOOL(NSView *view) {
-        if (DPIsKind(view, DPDiaToolbar) && !view.isHiddenOrHasHiddenAncestor) [bars addObject:view];
-        return NO;
-    });
+    for (NSView *candidate in DPNavToolbars)
+        if (candidate.window == window && !candidate.isHiddenOrHasHiddenAncestor) [bars addObject:candidate];
+    if (!bars.count) {
+        DPFindView(window.contentView, ^BOOL(NSView *view) {
+            if (DPIsKind(view, DPDiaToolbar) && !view.isHiddenOrHasHiddenAncestor) {
+                [bars addObject:view];
+                DPTrackNavView(&DPNavToolbars, view);
+            }
+            return NO;
+        });
+    }
     NSResponder *typing = window.firstResponder;
     for (NSView *bar in bars)
         if ([typing isKindOfClass:NSView.class] && bar.superview && [(NSView *)typing isDescendantOf:bar.superview]) return bar;
@@ -203,21 +223,25 @@ static void DPScheduleSync(NSWindow *window) {
 
 static void DPToolbar_layout(NSView *self, SEL _cmd) {
     DPCallOriginal(DPToolbar_layout, self);
+    DPTrackNavView(&DPNavToolbars, self);
     if (DPSidebarNavigation.on || DPGet(self, &DPHostedKey)) DPScheduleSync(self.window);
 }
 
 static void DPToolbar_viewWillMoveToWindow(NSView *self, SEL _cmd, NSWindow *window) {
+    if (window) DPTrackNavView(&DPNavToolbars, self);
     if (DPGet(self, &DPHostedKey)) DPScheduleSync(self.window);
     DPCallOriginal(DPToolbar_viewWillMoveToWindow, self, window);
 }
 
 static void DPHeader_layout(NSView *self, SEL _cmd) {
     DPCallOriginal(DPHeader_layout, self);
+    DPTrackNavView(&DPNavHeaders, self);
     if (DPSidebarNavigation.on || DPNavIn(self.window)) DPScheduleSync(self.window);
 }
 
 // Collapsing or auto-hiding the sidebar hides the view around the header without laying it out.
 static void DPHeaderVisibilityChanged(NSView *self) {
+    DPTrackNavView(&DPNavHeaders, self);
     if (DPSidebarNavigation.on || DPNavIn(self.window)) DPScheduleSync(self.window);
 }
 

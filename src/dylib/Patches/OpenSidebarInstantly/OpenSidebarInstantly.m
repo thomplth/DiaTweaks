@@ -1,8 +1,6 @@
-#import "StdPatch/StdPatch.h"
+#import "StdPatch/CodeCache.h"
 #import <mach/mach.h>
 #import <mach/mach_vm.h>
-#import <mach-o/dyld.h>
-#import <mach-o/getsect.h>
 #import <libkern/OSCacheControl.h>
 
 extern DPPatch DPOpenSidebarInstantly;
@@ -71,18 +69,22 @@ static uint32_t *DPFindSiteIn(const uint32_t *text, NSUInteger words) {
 }
 
 static uint32_t *DPFindSite(void) {
-    const struct mach_header_64 *header = NULL;
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const struct mach_header *image = _dyld_get_image_header(i);
-        if (image && image->filetype == MH_EXECUTE) {
-            header = (const struct mach_header_64 *)image;
-            break;
-        }
-    }
+    const struct mach_header_64 *header = DPMainExecutableHeader();
     if (!header) return NULL;
     unsigned long size = 0;
     const uint32_t *text = (const uint32_t *)getsectiondata(header, "__TEXT", "__text", &size);
-    return DPFindSiteIn(text, size / 4);
+    if (!text) return NULL;
+    NSUInteger words = size / 4;
+    NSString *uuid = DPMainExecutableUUID(header);
+    NSArray<NSNumber *> *cached = DPCachedCodeOffsets(@"openSidebarInstantly", uuid);
+    if (cached.count == 1) {
+        NSUInteger off = cached[0].unsignedIntegerValue;
+        if (off + DPSignatureCount <= words && DPMatchesAt(text + off))
+            return (uint32_t *)(text + off + DPSiteIndex);
+    }
+    uint32_t *found = DPFindSiteIn(text, words);
+    if (found) DPSaveCodeOffsets(@"openSidebarInstantly", uuid, @[@((NSUInteger)(found - text) - DPSiteIndex)]);
+    return found;
 }
 
 static BOOL DPRewrite(uint32_t expected0, uint32_t expected1, uint32_t value0, uint32_t value1) {

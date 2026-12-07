@@ -1,4 +1,5 @@
 #import "StdPatch/Hide.h"
+#import <mach-o/dyld.h>
 #import <objc/message.h>
 #import <os/log.h>
 #import <pthread.h>
@@ -21,17 +22,69 @@ static BOOL DPSameClassName(const char *actual, const char *name) {
     return !*actual;
 }
 
+typedef struct {
+    const char *key;
+    uint32_t images;
+} DPClassMiss;
+
 // Hot hooks look Dia's classes up by name on every call; the slot is only a hint, checked against the class's own name.
-static Class DPClassNamed(const char *name) {
+// Missing dotted Swift names fall into libswiftCore's full binary metadata scan on every objc_getClass call, so cache
+// misses in Dia (invalidated whenever dyld loads another image).
+Class DPClassNamed(const char *name) {
+    if (!name) return Nil;
     static _Atomic(void *) cache[256];
     uint32_t hash = 2166136261u;
     for (const unsigned char *p = (const unsigned char *)name; *p; p++) hash = (hash ^ *p) * 16777619u;
     _Atomic(void *) *slot = &cache[hash & 255];
     Class cls = (__bridge Class)atomic_load_explicit(slot, memory_order_relaxed);
     if (cls && DPSameClassName(class_getName(cls), name)) return cls;
+
+    static BOOL cacheMisses;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cacheMisses = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.dia"]
+            || getenv("DIAPATCH_CACHE_CLASS_MISSES") != NULL;
+    });
+    static os_unfair_lock missLock = OS_UNFAIR_LOCK_INIT;
+    static DPClassMiss misses[128];
+    uint32_t images = 0;
+    if (cacheMisses) {
+        images = _dyld_image_count();
+        os_unfair_lock_lock(&missLock);
+        uint32_t idx = hash & 127u;
+        for (uint32_t probe = 0; probe < 128; probe++) {
+            DPClassMiss *entry = &misses[(idx + probe) & 127u];
+            if (!entry->key) break;
+            if (!strcmp(entry->key, name)) {
+                if (entry->images == images) {
+                    os_unfair_lock_unlock(&missLock);
+                    return Nil;
+                }
+                break;
+            }
+        }
+        os_unfair_lock_unlock(&missLock);
+    }
+
     cls = objc_getClass(name);
-    if (cls) atomic_store_explicit(slot, (__bridge void *)cls, memory_order_relaxed);
-    return cls;
+    if (cls) {
+        atomic_store_explicit(slot, (__bridge void *)cls, memory_order_relaxed);
+        return cls;
+    }
+    if (cacheMisses) {
+        os_unfair_lock_lock(&missLock);
+        uint32_t idx = hash & 127u;
+        for (uint32_t probe = 0; probe < 128; probe++) {
+            DPClassMiss *entry = &misses[(idx + probe) & 127u];
+            if (!entry->key || !strcmp(entry->key, name)) {
+                if (!entry->key) entry->key = strdup(name);
+                entry->images = images;
+                break;
+            }
+        }
+        os_unfair_lock_unlock(&missLock);
+    }
+    return Nil;
 }
 
 NSView *DPFindView(NSView *root, BOOL (^match)(NSView *)) {
@@ -290,15 +343,38 @@ id DPActionStayingInTab(id action) {
     return staying;
 }
 
+static inline BOOL DPIsUpperHex(unichar c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+}
+
+static inline BOOL DPIsUUIDAt(const unichar *buf, NSUInteger i) {
+    if (buf[i + 8] != '-' || buf[i + 13] != '-' || buf[i + 18] != '-' || buf[i + 23] != '-') return NO;
+    for (NSUInteger k = 0; k < 36; k++) {
+        if (k == 8 || k == 13 || k == 18 || k == 23) continue;
+        if (!DPIsUpperHex(buf[i + k])) return NO;
+    }
+    return YES;
+}
+
 NSArray<NSString *> *DPUUIDsIn(NSString *text) {
-    if (!text.length) return @[];
-    static NSRegularExpression *uuid;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ uuid = [NSRegularExpression regularExpressionWithPattern:@"[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}" options:0 error:nil]; });
-    NSMutableArray *found = [NSMutableArray new];
-    for (NSTextCheckingResult *match in [uuid matchesInString:text options:0 range:NSMakeRange(0, text.length)])
-        [found addObject:[text substringWithRange:match.range]];
-    return found;
+    NSUInteger len = text.length;
+    if (len < 36) return @[];
+    unichar stackBuf[256];
+    unichar *buf = len <= 256 ? stackBuf : malloc(len * sizeof(unichar));
+    if (!buf) return @[];
+    [text getCharacters:buf range:NSMakeRange(0, len)];
+    NSMutableArray *found = nil;
+    for (NSUInteger i = 0; i + 36 <= len; ) {
+        if (DPIsUpperHex(buf[i]) && DPIsUUIDAt(buf, i)) {
+            if (!found) found = [NSMutableArray arrayWithCapacity:2];
+            [found addObject:[NSString stringWithCharacters:buf + i length:36]];
+            i += 36;
+        } else {
+            i++;
+        }
+    }
+    if (buf != stackBuf) free(buf);
+    return found ?: @[];
 }
 
 NSWindowController *DPOpenTabSwitcher(void) {

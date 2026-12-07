@@ -100,9 +100,12 @@ static NSButton *DPMakeFolderButton(void) {
 static void DPSyncFolderButton(NSView *cell) {
     NSView *header = DPFolderHeader(cell);
     NSButton *button = DPGet(cell, &DPFolderButtonKey);
-    BOOL folder = DPPinnedTabCloseButton.on && header && DPIsPinnedFolder(cell);
-    if (folder) DPTrackHeader(cell, header);
-    BOOL show = folder && DPPointerOn(header);
+    if (!DPPinnedTabCloseButton.on || !header) {
+        if (button && !button.hidden) button.hidden = YES;
+        return;
+    }
+    DPTrackHeader(cell, header);
+    BOOL show = DPPointerOn(header) && DPIsPinnedFolder(cell);
     if (show) {
         if (!button) DPSet(cell, &DPFolderButtonKey, button = DPMakeFolderButton());
         if (button.superview != header) [header addSubview:button];

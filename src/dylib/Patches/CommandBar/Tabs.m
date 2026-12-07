@@ -96,12 +96,19 @@ id DPScriptProfileHolding(id scriptWindow, NSString *tabID) {
 
 // 1 when the window lists the tab, 0 when it lists others, -1 when Dia isn't saying (no scripting window, or none listing a tab, as mid-swipe).
 NSInteger DPTabListing(id scriptWindow, NSString *tabID) {
+    if (!scriptWindow || !tabID) return -1;
+    // Check the active space first so a parked spare in the current profile doesn't materialize every other profile's tabs.
+    NSArray *activeTabs = DPScriptTabs(scriptWindow);
+    for (id tab in activeTabs)
+        if ([DPValueForKey(tab, @"tabId") isEqual:tabID]) return 1;
     id profiles = DPValueForKey(scriptWindow, @"appleScriptProfiles");
-    if (!tabID || ![profiles isKindOfClass:NSArray.class]) return -1;
-    NSUInteger listed = 0;
+    if (![profiles isKindOfClass:NSArray.class]) return activeTabs.count ? 0 : -1;
+    NSUInteger listed = activeTabs.count;
     for (id profile in profiles) {
-        if (DPScriptTabIn(profile, tabID)) return 1;
-        listed += DPScriptTabs(profile).count;
+        NSArray *tabs = DPScriptTabs(profile);
+        for (id tab in tabs)
+            if ([DPValueForKey(tab, @"tabId") isEqual:tabID]) return 1;
+        listed += tabs.count;
     }
     return listed ? 0 : -1;
 }

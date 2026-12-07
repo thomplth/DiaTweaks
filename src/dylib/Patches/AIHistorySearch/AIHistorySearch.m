@@ -1,8 +1,6 @@
-#import "StdPatch/StdPatch.h"
+#import "StdPatch/CodeCache.h"
 #import "Patches/TurnOffAI/TurnOffAI.h"
 #import <libkern/OSCacheControl.h>
-#import <mach-o/dyld.h>
-#import <mach-o/getsect.h>
 #import <mach/mach_vm.h>
 
 extern DPPatch DPExcludeSitesFromAIHistory;
@@ -89,27 +87,60 @@ NSUInteger DPFindSitesIn(const uint32_t *text, NSUInteger words, const DPWord *s
     return count;
 }
 
+static BOOL DPMatchesSignatureAt(const uint32_t *code, const DPWord *signature, NSUInteger length) {
+    for (NSUInteger j = 0; j < length; j++)
+        if ((code[j] & signature[j].mask) != signature[j].value) return NO;
+    return YES;
+}
+
 static BOOL DPLocate(void) {
     if (DPSearched) return DPSyncSite != NULL;
     DPSearched = YES;
-    const struct mach_header_64 *header = NULL;
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const struct mach_header *image = _dyld_get_image_header(i);
-        if (image && image->filetype == MH_EXECUTE) {
-            header = (const struct mach_header_64 *)image;
-            break;
-        }
-    }
+    const struct mach_header_64 *header = DPMainExecutableHeader();
     if (!header) return NO;
     unsigned long size = 0;
     const uint32_t *text = (const uint32_t *)getsectiondata(header, "__TEXT", "__text", &size);
     if (!text) return NO;
     NSUInteger words = size / sizeof *text;
-    uint32_t *sync = NULL;
-    if (DPFindSitesIn(text, words, DPSyncSignature, DPSyncSignatureCount, &sync, DPSyncSiteIndex, 1) != 1) return NO;
-    DPAsyncSiteCount = DPFindSitesIn(text, words, DPAsyncSignature, DPAsyncSignatureCount, DPAsyncSite, DPAsyncSiteIndex, DPAsyncSites);
-    if (DPAsyncSiteCount != DPAsyncSites) return NO;
-    DPSyncSite = sync;
+    NSString *uuid = DPMainExecutableUUID(header);
+    NSArray<NSNumber *> *cached = DPCachedCodeOffsets(@"aiHistorySearch", uuid);
+    if (cached.count == 1 + DPAsyncSites) {
+        NSUInteger syncOff = cached[0].unsignedIntegerValue;
+        BOOL ok = syncOff + DPSyncSignatureCount <= words && DPMatchesSignatureAt(text + syncOff, DPSyncSignature, DPSyncSignatureCount);
+        for (NSUInteger k = 0; ok && k < DPAsyncSites; k++) {
+            NSUInteger off = cached[1 + k].unsignedIntegerValue;
+            ok = off + DPAsyncSignatureCount <= words && DPMatchesSignatureAt(text + off, DPAsyncSignature, DPAsyncSignatureCount);
+        }
+        if (ok) {
+            DPSyncSite = (uint32_t *)(text + syncOff + DPSyncSiteIndex);
+            for (NSUInteger k = 0; k < DPAsyncSites; k++)
+                DPAsyncSite[k] = (uint32_t *)(text + cached[1 + k].unsignedIntegerValue + DPAsyncSiteIndex);
+            DPAsyncSiteCount = DPAsyncSites;
+            return YES;
+        }
+    }
+    // Single pass over __TEXT,__text to locate both sync and async sites without scanning 116 MB twice.
+    NSUInteger syncCount = 0, asyncCount = 0;
+    NSUInteger syncStart = 0, asyncStart[DPAsyncSites] = {0};
+    const uint32_t syncFirst = DPSyncSignature[0].value, asyncFirst = DPAsyncSignature[0].value;
+    for (NSUInteger i = 0; i < words; i++) {
+        uint32_t w = text[i];
+        if (w == syncFirst && i + DPSyncSignatureCount <= words && DPMatchesSignatureAt(text + i, DPSyncSignature, DPSyncSignatureCount)) {
+            if (syncCount < 1) syncStart = i;
+            syncCount++;
+        }
+        if (w == asyncFirst && i + DPAsyncSignatureCount <= words && DPMatchesSignatureAt(text + i, DPAsyncSignature, DPAsyncSignatureCount)) {
+            if (asyncCount < DPAsyncSites) asyncStart[asyncCount] = i;
+            asyncCount++;
+        }
+    }
+    if (syncCount != 1 || asyncCount != DPAsyncSites) return NO;
+    DPSyncSite = (uint32_t *)(text + syncStart + DPSyncSiteIndex);
+    for (NSUInteger k = 0; k < DPAsyncSites; k++) DPAsyncSite[k] = (uint32_t *)(text + asyncStart[k] + DPAsyncSiteIndex);
+    DPAsyncSiteCount = DPAsyncSites;
+    NSMutableArray<NSNumber *> *offsets = [NSMutableArray arrayWithObject:@(syncStart)];
+    for (NSUInteger k = 0; k < DPAsyncSites; k++) [offsets addObject:@(asyncStart[k])];
+    DPSaveCodeOffsets(@"aiHistorySearch", uuid, offsets);
     return YES;
 }
 

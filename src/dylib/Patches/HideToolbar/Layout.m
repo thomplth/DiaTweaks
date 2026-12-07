@@ -46,7 +46,18 @@ static BOOL DPShowsNewTab(NSView *pane) {
 
 // Only the sidebar layout has a footer, even with the sidebar hidden.
 BOOL DPTabsAtTop(NSWindow *window) {
-    return window && !DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSidebarFooter); });
+    if (!window) return NO;
+    static NSMapTable<NSWindow *, NSView *> *footers;
+    if (!footers) footers = [NSMapTable weakToWeakObjectsMapTable];
+    NSView *footer = [footers objectForKey:window];
+    if (footer && footer.window == window) return NO;
+    footer = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSidebarFooter); });
+    if (footer) {
+        [footers setObject:footer forKey:window];
+        return NO;
+    }
+    [footers removeObjectForKey:window];
+    return YES;
 }
 
 BOOL DPKeptInPlace(NSView *pane) {
@@ -251,7 +262,7 @@ void DPRelayoutToolbarHeaders(NSWindow *window) {
     NSMutableSet<NSView *> *headers = [NSMutableSet set];
     for (NSView *header in DPToolbarHeaders)
         if (!window || header.window == window) [headers addObject:header];
-    if (DPHideToolbar.on || DPHideToolbar.progress > 0) {
+    if ((DPHideToolbar.on || DPHideToolbar.progress > 0) && (!window || !headers.count)) {
         Class cls = objc_getClass(DPDiaSidebarHeader);
         if (cls) {
             if (window) DPCollectSidebarHeaders(window.contentView, cls, headers);
@@ -364,7 +375,11 @@ static void DPToolbarHeader_layout(NSView *self, SEL _cmd) {
 
 static void DPToolbarHeader_viewDidMoveToWindow(NSView *self, SEL _cmd) {
     DPCallOriginal(DPToolbarHeader_viewDidMoveToWindow, self);
-    if (self.window && (DPHideToolbar.on || DPHideToolbar.progress > 0)) self.needsLayout = YES;
+    if (self.window) {
+        if (!DPToolbarHeaders) DPToolbarHeaders = [NSHashTable weakObjectsHashTable];
+        [DPToolbarHeaders addObject:self];
+        if (DPHideToolbar.on || DPHideToolbar.progress > 0) self.needsLayout = YES;
+    }
 }
 
 void DPInstallToolbarHeaderHook(void) {

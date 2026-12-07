@@ -31,11 +31,14 @@ BOOL DPIsAITitle(NSString *title) {
 }
 
 static BOOL DPIsAIIvarChild(NSView *view) {
+    Class addr = DPClassNamed(DPDiaAddressField);
+    Class pane = DPClassNamed(DPDiaTabPaneControls);
+    if (!addr && !pane) return NO;
     static const char *const names[] = {
         "browserUseButton", "browserUseControl", "browserUseSessionControls", "scheduleButton", "appSuggestionPill", NULL
     };
     for (NSView *up = view.superview; up; up = up.superview) {
-        if (!DPIsKind(up, DPDiaAddressField) && !DPIsKind(up, DPDiaTabPaneControls)) continue;
+        if (!(addr && [up isKindOfClass:addr]) && !(pane && [up isKindOfClass:pane])) continue;
         for (const char *const *name = names; *name; name++) {
             void **slot = DPIvar(up, *name);
             if (slot && *slot == (__bridge void *)view) return YES;
@@ -46,12 +49,12 @@ static BOOL DPIsAIIvarChild(NSView *view) {
 }
 
 static BOOL DPIsAIView(NSView *view) {
-    return DPIsChatButton(view) || DPIsKind(view, DPDiaLibraryButton) || DPIsKind(view, DPDiaLibraryCell)
+    return DPIsKind(view, DPDiaLibraryButton) || DPIsKind(view, DPDiaLibraryCell)
         || DPIsKind(view, DPDiaSkillsSuggestions) || DPIsKind(view, DPDiaPersonalizeButton) || DPIsKind(view, DPDiaChatUsage)
         || DPIsKind(view, DPDiaCapabilityButton) || DPIsKind(view, DPDiaTrialButton) || DPIsKind(view, DPDiaAppsUpsellBar)
         || DPIsKind(view, DPDiaTabSuggestionPill) || DPIsKind(view, DPDiaTabBrowserUseButton)
         || DPIsKind(view, DPDiaTabBrowserUseCtrls) || DPIsKind(view, DPDiaBrowserUseStatus)
-        || DPIsKind(view, DPDiaPaneBrowserUseStat) || DPIsAIIvarChild(view);
+        || DPIsKind(view, DPDiaPaneBrowserUseStat) || DPIsChatButton(view) || DPIsAIIvarChild(view);
 }
 
 static void DPHost_layout(NSView *self, SEL _cmd) {

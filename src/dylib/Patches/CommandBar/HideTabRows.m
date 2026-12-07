@@ -1,8 +1,20 @@
 #import "Patches/CommandBar/HideTab.h"
 
 NSString *DPRowName(NSCollectionView *list, NSIndexPath *path) {
-    Ivar implVar = list.dataSource ? class_getInstanceVariable(object_getClass(list.dataSource), "_impl") : NULL;
-    id impl = implVar ? object_getIvar(list.dataSource, implVar) : nil;
+    id dataSource = list.dataSource;
+    if (!dataSource) return nil;
+    static Class cachedClass;
+    static Ivar cachedIvar;
+    Class cls = object_getClass(dataSource);
+    Ivar implVar;
+    if (cls == cachedClass) {
+        implVar = cachedIvar;
+    } else {
+        implVar = class_getInstanceVariable(cls, "_impl");
+        cachedClass = cls;
+        cachedIvar = implVar;
+    }
+    id impl = implVar ? object_getIvar(dataSource, implVar) : nil;
     if (![impl respondsToSelector:@selector(itemIdentifierForIndexPath:)]) return nil;
     return [[impl performSelector:@selector(itemIdentifierForIndexPath:) withObject:path] description];
 }

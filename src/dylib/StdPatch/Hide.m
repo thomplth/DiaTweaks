@@ -3,13 +3,13 @@
 #include <dlfcn.h>
 
 NSHashTable<NSView *> *DPHideHosts, *DPSuppressed;
-static char DPHidersKey, DPHidersUnmatchedKey;
-static DPPatch **DPHidePatches;
-static NSUInteger DPHidePatchCount;
+static char DPHidersKey, DPHidersUnmatchedKey, DPActiveHiderKey;
+static DPPatch **DPHidePatches, **DPHideActivePatches;
+static NSUInteger DPHidePatchCount, DPHideActivePatchCount;
 static DPPatch *const *DPHideSource;
 static NSUInteger DPHideSourceCount;
 static BOOL DPAnyHideOn;
-// Bumped when the rules themselves change, which is what makes a cached miss worth re-checking.
+// Bumped when the rules themselves change, which is what makes a cached result worth re-checking.
 static _Atomic(uint32_t) DPHidesGeneration = 1;
 
 @interface DPHideMiss : NSObject {
@@ -18,6 +18,7 @@ static _Atomic(uint32_t) DPHidesGeneration = 1;
     NSUInteger _subviews;
     const void *_superview;
     NSString *_label;
+    DPPatch *_patch;
 }
 @end
 
@@ -25,16 +26,20 @@ static _Atomic(uint32_t) DPHidesGeneration = 1;
 @end
 
 static void DPSyncAnyHidesOn(void) {
-    BOOL any = NO;
-    for (NSUInteger i = 0; i < DPHidePatchCount && !any; i++) any = DPHidePatches[i]->on;
-    DPAnyHideOn = any;
+    DPHideActivePatchCount = 0;
+    for (NSUInteger i = 0; i < DPHidePatchCount; i++)
+        if (DPHidePatches[i]->on && !DPHidePatches[i]->unavailable) DPHideActivePatches[DPHideActivePatchCount++] = DPHidePatches[i];
+    DPAnyHideOn = DPHideActivePatchCount > 0;
 }
 
 static void DPCacheHidePatches(void) {
     if (DPHideSource == DPPatches && DPHideSourceCount == DPPatchCount) return;
     free(DPHidePatches);
+    free(DPHideActivePatches);
     DPHidePatches = DPPatchCount ? calloc(DPPatchCount, sizeof *DPHidePatches) : NULL;
+    DPHideActivePatches = DPPatchCount ? calloc(DPPatchCount, sizeof *DPHideActivePatches) : NULL;
     DPHidePatchCount = 0;
+    DPHideActivePatchCount = 0;
     DPHideSource = DPPatches;
     DPHideSourceCount = DPPatchCount;
     for (NSUInteger i = 0; i < DPPatchCount; i++)
@@ -63,11 +68,13 @@ static NSArray<NSValue *> *DPHiders(NSView *view) {
     uint32_t generation = atomic_load_explicit(&DPHidesGeneration, memory_order_relaxed);
     NSUInteger subviewCount = view.subviews.count;
     const void *superview = (__bridge const void *)view.superview;
-    NSString *label = DPSharedLabel(view) ?: @"";
-    if (miss && miss->_generation == generation && miss->_subviews == subviewCount && miss->_superview == superview
-        && [miss->_label isEqualToString:label]) {
-        DPShareLabel(nil);
-        return nil;
+    NSString *label = nil;
+    if (miss && miss->_generation == generation && miss->_subviews == subviewCount && miss->_superview == superview) {
+        label = DPSharedLabel(view) ?: @"";
+        if ([miss->_label isEqualToString:label]) {
+            DPShareLabel(nil);
+            return nil;
+        }
     }
     NSMutableArray<NSValue *> *hiders = nil;
     for (NSUInteger i = 0; i < DPHidePatchCount; i++) {
@@ -76,11 +83,8 @@ static NSArray<NSValue *> *DPHiders(NSView *view) {
         if (!hiders) hiders = [NSMutableArray array];
         [hiders addObject:[NSValue valueWithPointer:patch]];
     }
-    DPShareLabel(nil);
-    if (hiders) {
-        if (!upsellBar) DPSet(view, &DPHidersKey, hiders);
-        if (miss) DPSet(view, &DPHidersUnmatchedKey, nil);
-    } else if (!DPIsKind(view, DPDiaCapsuleButton) && !upsellBar) {
+    if (!hiders && !DPIsKind(view, DPDiaCapsuleButton) && !upsellBar) {
+        if (!label) label = DPSharedLabel(view) ?: @"";
         if (!miss) {
             miss = [DPHideMiss new];
             DPSet(view, &DPHidersUnmatchedKey, miss);
@@ -89,7 +93,11 @@ static NSArray<NSValue *> *DPHiders(NSView *view) {
         miss->_subviews = subviewCount;
         miss->_superview = superview;
         miss->_label = [label copy];
+    } else if (hiders) {
+        if (!upsellBar) DPSet(view, &DPHidersKey, hiders);
+        if (miss) DPSet(view, &DPHidersUnmatchedKey, nil);
     }
+    DPShareLabel(nil);
     return hiders;
 }
 
@@ -100,9 +108,50 @@ DPPatch *DPHider(NSView *view) {
     return hiders.firstObject.pointerValue;
 }
 
+// Layout enforcement only needs an active hide rule; skipping off rules avoids running expensive predicates like Turn Off AI.
 static DPPatch *DPActiveHider(NSView *view) {
-    DPPatch *hider = DPHider(view);
-    return hider && hider->on ? hider : NULL;
+    if (DPTesting) {
+        DPPatch *hider = DPHider(view);
+        return hider && hider->on ? hider : NULL;
+    }
+    if (!DPAnyHidesOn()) return NULL;
+    BOOL upsellBar = DPIsKind(view, DPDiaAppsUpsellBar);
+    uint32_t generation = atomic_load_explicit(&DPHidesGeneration, memory_order_relaxed);
+    NSUInteger subviewCount = view.subviews.count;
+    const void *superview = (__bridge const void *)view.superview;
+    DPShareLabel(view);
+    DPHideMiss *cached = upsellBar ? nil : DPGet(view, &DPActiveHiderKey);
+    NSString *label = nil;
+    if (cached && cached->_generation == generation && cached->_subviews == subviewCount && cached->_superview == superview) {
+        label = DPSharedLabel(view) ?: @"";
+        if ([cached->_label isEqualToString:label]) {
+            DPPatch *patch = cached->_patch;
+            DPShareLabel(nil);
+            return patch;
+        }
+    }
+    DPPatch *found = NULL;
+    for (NSUInteger i = 0; i < DPHideActivePatchCount; i++) {
+        DPPatch *patch = DPHideActivePatches[i];
+        if (patch->on && !patch->unavailable && patch->hides(view)) {
+            found = patch;
+            break;
+        }
+    }
+    if (!upsellBar && (found || !DPIsKind(view, DPDiaCapsuleButton))) {
+        if (!label) label = DPSharedLabel(view) ?: @"";
+        if (!cached) {
+            cached = [DPHideMiss new];
+            DPSet(view, &DPActiveHiderKey, cached);
+        }
+        cached->_generation = generation;
+        cached->_subviews = subviewCount;
+        cached->_superview = superview;
+        cached->_label = [label copy];
+        cached->_patch = found;
+    }
+    DPShareLabel(nil);
+    return found;
 }
 
 static _Thread_local __unsafe_unretained NSView *DPSettingHidden;
@@ -153,6 +202,7 @@ void DPEnforceHides(NSView *root) {
 void DPApplyHides(DPPatch *patch) {
     DPCacheHidePatches();
     DPSyncAnyHidesOn();
+    atomic_fetch_add(&DPHidesGeneration, 1);
     if (patch->on) for (NSView *host in DPHideHosts.allObjects) DPEnforceHides(host);
     else for (NSView *view in DPSuppressed.allObjects) if (!DPActiveHider(view)) view.hidden = NO;
     DPRelayoutViews(DPHideHosts);

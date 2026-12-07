@@ -1,7 +1,5 @@
-#import "StdPatch/StdPatch.h"
+#import "StdPatch/CodeCache.h"
 #import <libkern/OSCacheControl.h>
-#import <mach-o/dyld.h>
-#import <mach-o/getsect.h>
 #import <mach/mach_vm.h>
 
 extern DPPatch DPNarrowerSidebar;
@@ -10,26 +8,33 @@ extern DPPatch DPNarrowerSidebar;
 static const uint32_t DPSidebarClampWide[4] = { 0xd2d80008, 0xf2e80ce8, 0x9e670101, 0x1e616800 };
 static const uint32_t DPSidebarClampNarrow[4] = { 0xd2d00008, 0xf2e80c88, 0x9e670101, 0x1e616800 };
 
+static BOOL DPSidebarClampLocated;
+static uint32_t *DPSidebarClampSite;
+
 static uint32_t *DPSidebarClamp(void) {
-    static uint32_t *site;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        const struct mach_header_64 *header = NULL;
-        for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-            const struct mach_header *image = _dyld_get_image_header(i);
-            if (image && image->filetype == MH_EXECUTE) {
-                header = (const struct mach_header_64 *)image;
-                break;
-            }
-        }
-        if (!header) return;
-        unsigned long size = 0;
-        uint32_t *text = (uint32_t *)getsectiondata(header, "__TEXT", "__text", &size);
-        NSUInteger found = 0;
-        for (NSUInteger i = 0; text && i + 4 <= size / 4; i++)
-            if (text[i] == DPSidebarClampWide[0] && !memcmp(text + i, DPSidebarClampWide, sizeof DPSidebarClampWide)) found++, site = text + i;
-        if (found != 1) site = NULL;
-    });
+    if (DPSidebarClampLocated) return DPSidebarClampSite;
+    DPSidebarClampLocated = YES;
+    const struct mach_header_64 *header = DPMainExecutableHeader();
+    if (!header) return NULL;
+    unsigned long size = 0;
+    uint32_t *text = (uint32_t *)getsectiondata(header, "__TEXT", "__text", &size);
+    if (!text) return NULL;
+    NSUInteger words = size / 4;
+    NSString *uuid = DPMainExecutableUUID(header);
+    NSArray<NSNumber *> *cached = DPCachedCodeOffsets(@"narrowerSidebar", uuid);
+    if (cached.count == 1) {
+        NSUInteger off = cached[0].unsignedIntegerValue;
+        if (off + 4 <= words && (!memcmp(text + off, DPSidebarClampWide, sizeof DPSidebarClampWide)
+                                 || !memcmp(text + off, DPSidebarClampNarrow, sizeof DPSidebarClampNarrow)))
+            return (DPSidebarClampSite = text + off);
+    }
+    NSUInteger found = 0;
+    uint32_t *site = NULL;
+    for (NSUInteger i = 0; i + 4 <= words; i++)
+        if (text[i] == DPSidebarClampWide[0] && !memcmp(text + i, DPSidebarClampWide, sizeof DPSidebarClampWide)) found++, site = text + i;
+    if (found != 1) return NULL;
+    DPSidebarClampSite = site;
+    DPSaveCodeOffsets(@"narrowerSidebar", uuid, @[@((NSUInteger)(site - text))]);
     return site;
 }
 
@@ -59,13 +64,21 @@ static BOOL DPIsNarrow(void) { return DPIsSidebarClamp(DPSidebarClampNarrow); }
 static BOOL DPKnowsSidebarClamp(void) { return DPIsSidebarClamp(DPSidebarClampWide) || DPIsNarrow(); }
 
 static void DPApplyNarrowerSidebar(DPPatch *patch) {
-    if (!DPKnowsSidebarClamp()) return (void)NSLog(@"DiaPatches: Narrower Sidebar found no sidebar clamp to change");
+    if (!patch->on && !DPSidebarClampSite) return;
+    if (!DPKnowsSidebarClamp()) {
+        if (!patch->on) return;
+        patch->unavailable = YES;
+        DPSetPatch(patch, NO, !DPTesting);
+        dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil]; });
+        return (void)NSLog(@"DiaPatches: Narrower Sidebar found no sidebar clamp to change");
+    }
     if (patch->on == DPIsNarrow()) return;
     if (!DPWriteSidebarClamp(patch->on ? DPSidebarClampNarrow : DPSidebarClampWide))
         NSLog(@"DiaPatches: Narrower Sidebar couldn't change the sidebar clamp");
 }
 
 static void DPInstallNarrowerSidebar(void) {
+    if (!DPNarrowerSidebar.on) return;
     if (!DPKnowsSidebarClamp()) {
         DPNarrowerSidebar.unavailable = YES;
         DPNarrowerSidebar.on = NO;
@@ -75,6 +88,7 @@ static void DPInstallNarrowerSidebar(void) {
 }
 
 static NSString *DPVerifyNarrowerSidebar(DPPatch *patch) {
+    if (!patch->on && !DPSidebarClampSite) return nil;
     if (!DPKnowsSidebarClamp()) return @"Dia's sidebar clamp isn't where this patch expects it";
     if (patch->on != DPIsNarrow()) return patch->on ? @"the sidebar still stops at 190" : @"the sidebar still stops at 164";
     return nil;
