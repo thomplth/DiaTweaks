@@ -558,9 +558,12 @@ static _TtC5TabUI7TabView *MakePinTab(NSString *tabID, NSArray<NSString *> *cont
 @property (nonatomic, weak) _TtC5TabUI7TabView *tab;
 @property (nonatomic) NSInteger calls;
 @property (nonatomic) BOOL stuck;
+@property (nonatomic) BOOL open;
 @end
 @implementation DPRemoveFromGroup
+- (void)menuDidClose:(NSMenu *)menu { self.open = NO; }
 - (void)menuNeedsUpdate:(NSMenu *)menu {
+    self.open = YES;
     [menu removeAllItems];
     [menu addItemWithTitle:@"Remove from Group" action:@selector(removeFromGroup:) keyEquivalent:@""].target = self.stuck ? nil : self;
 }
@@ -603,6 +606,7 @@ static void TestPinTabShortcutUnpinsTabsInPinnedFolders(void) {
     CHECK(keyMonitor(cmdD) == nil, "Cmd+D on a tab in a pinned folder is handled");
     CHECK(DPPumpUntil(^BOOL { return !tab.pinned; }), "Cmd+D unpins a tab in a nested pinned folder");
     CHECK(remover.calls == 2 && tab.replaceCalls == 0, "Cmd+D takes the tab out of each folder before unpinning it");
+    CHECK(!remover.open, "Cmd+D closes Dia's Tabs menu again after filling it");
 
     tab.pinned = YES;
     tab.folderDepth = 1;

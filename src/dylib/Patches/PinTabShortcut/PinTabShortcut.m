@@ -89,13 +89,16 @@ static void DPPinCurrentURL(NSWindow *window, NSURL *url, int tries) {
     }
 }
 
-// Dia fills its Tabs menu only as the menu opens.
+// Dia fills its Tabs menu only as the menu opens, so open and close it around the lookup as a click on the menu would.
 static NSMenuItem *DPRemoveFromGroupItem(void) {
     NSMenu *tabs = [NSApp.mainMenu itemWithTitle:@"Tabs"].submenu;
     id<NSMenuDelegate> delegate = tabs.delegate;
+    if ([delegate respondsToSelector:@selector(menuWillOpen:)]) [delegate menuWillOpen:tabs];
     if ([delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [delegate menuNeedsUpdate:tabs];
     [tabs update];
-    return DPShownItem([tabs itemWithTitle:@"Remove from Group"]);
+    NSMenuItem *item = DPShownItem([tabs itemWithTitle:@"Remove from Group"]);
+    if ([delegate respondsToSelector:@selector(menuDidClose:)]) [delegate menuDidClose:tabs];
+    return item;
 }
 
 static NSString *DPTabIDOf(NSView *tab) { return DPUUIDsIn([DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID") description]).firstObject; }
@@ -108,7 +111,7 @@ static BOOL DPUnpinFromFolder(NSWindow *window, NSString *tabID, int tries) {
     NSMenuItem *unpin = DPShownItem([menu itemWithTitle:@"Unpin"]);
     if (unpin) return DPRunItem(unpin), YES;
     NSMenuItem *lift = DPFindShownItem(menu, @"Edit Pinned Page") ? DPRemoveFromGroupItem() : nil;
-    if (lift) DPRunItem(lift);
+    if (lift) [NSApp sendAction:lift.action to:lift.target from:lift];
     if (!lift || tries <= 0) return lift != nil;
     __weak NSWindow *weakWindow = window;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{
