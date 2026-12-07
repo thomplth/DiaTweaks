@@ -1403,6 +1403,26 @@ int main(void) {
             }
         gChoice = @"window";
 
+        NSView *lonePage, *lonePanel;
+        DPCommandBarOverlay *loneBar = DPOpenBar(ntpCls, @"window-lone", YES, &lonePage, &lonePanel);
+        NSTextView *loneText = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 300, 20)];
+        [lonePage addSubview:loneText];
+        [loneBar.host makeFirstResponder:loneText];
+        NSWindow *loneWindow = loneBar.host;
+        loneBar.returnTab = nil;
+        [loneBar.watch invalidate];
+        DPCancelCommandBar(loneBar);
+        NSResponder *loneFocus = loneWindow.firstResponder;
+        CHECK(lonePage.hidden && lonePanel.superview && [lonePanel isDescendantOf:lonePage], "cancelling a bar with nowhere to go leaves its tab blank");
+        CHECK(!([loneFocus isKindOfClass:NSView.class] && [(NSView *)loneFocus isDescendantOf:lonePage]),
+              "a blank tab never keeps typing in its hidden bar");
+        CHECK(![loneWindow makeFirstResponder:loneText] && loneWindow.firstResponder != loneText, "Dia can't hand a blank tab's hidden bar the keyboard again");
+        NSTextView *elsewhereText = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 300, 20)];
+        [loneWindow.contentView addSubview:elsewhereText];
+        CHECK([loneWindow makeFirstResponder:elsewhereText] && loneWindow.firstResponder == elsewhereText, "views outside a blank tab still take the keyboard");
+        [elsewhereText removeFromSuperview];
+        [lonePage removeFromSuperview];
+
         // #619: each window keeps its own bar height, so one window's new tab bar never places another window's Cmd+L popover.
         DPCommandBarOverlay *newTabBarA = [[DPCommandBarOverlay alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
         newTabBarA.host = browser;

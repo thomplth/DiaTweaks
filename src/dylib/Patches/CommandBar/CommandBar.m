@@ -448,11 +448,25 @@ BOOL DPHasStrip(NSWindow *window) {
     return DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabStripTabs) && !view.isHiddenOrHasHiddenAncestor; }) != nil;
 }
 
+static BOOL DPInBlankPage(NSResponder *responder) {
+    if (![responder isKindOfClass:NSView.class]) return NO;
+    for (NSView *view = (NSView *)responder; view; view = view.superview)
+        if (DPIsKind(view, DPDiaNewTabPage)) return DPGet(view, &DPBlankKey) != nil;
+    return NO;
+}
+
+// Dia keeps handing focus back to its new tab page's bar, which a blank tab hides, so the user would type into a bar they can't see.
+static BOOL DPWindow_makeFirstResponder(NSWindow *self, SEL _cmd, NSResponder *responder) {
+    if (DPCommandBar.on && DPInBlankPage(responder)) return NO;
+    return DPCallOriginal(DPWindow_makeFirstResponder, self, responder);
+}
+
 void DPMakeBlank(NSView *page, NSString *tab, NSString *closing) {
     if (!tab || DPInSplit(page)) return;
     [DPBlanks(page.window) addObject:tab];
     DPSet(page, &DPBlankKey, @YES);
     DPHidePage(page, YES);
+    if (DPInBlankPage(page.window.firstResponder)) [page.window makeFirstResponder:nil];
     if (DPHasStrip(page.window) || !DPOnlyListedTab(tab, closing, page.window) || DPHasURL(DPScriptTab(page.window, tab))) return;
     DPHideBlank(tab, YES, page.window);
     if (DPHidesTab(tab)) DPHideBars(page, YES);
@@ -1337,6 +1351,7 @@ static void DPInstallCommandBar(void) {
     DPHook(DPDiaPopover, @selector(hitTest:), (IMP)DPPopover_hitTest);
     DPHook(DPDiaNewTabButton, @selector(mouseDown:), (IMP)DPNewTabButton_mouseDown);
     DPHook(DPDiaTabSurfaceButton, @selector(mouseDown:), (IMP)DPPlusButton_mouseDown);
+    DPHook(DPDiaWindow, @selector(makeFirstResponder:), (IMP)DPWindow_makeFirstResponder);
     DPHook(DPDiaTabList, @selector(handleBackgroundDoubleClick:), (IMP)DPTabList_backgroundDoubleClick);
     DPHook(DPDiaContentPane, @selector(viewDidMoveToWindow), (IMP)DPContentPane_viewDidMoveToWindow);
     DPHook(DPDiaTabList, @selector(viewDidMoveToWindow), (IMP)DPTabList_viewDidMoveToWindow);
