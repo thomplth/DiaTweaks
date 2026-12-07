@@ -206,6 +206,7 @@ static NSArray<NSView *> *DPAllWindowViews(const char *className) {
 
 static void DPApplyPinnedTabCloseButton(DPPatch *patch) {
     DPRelayoutTabContents();
+    DPSyncFolderButtons();
     if (patch->on) {
         for (NSView *tab in DPAllWindowViews(DPDiaTabView)) DPAllowClose(tab);
         return;
@@ -232,6 +233,8 @@ static void DPApplyPinnedTabCloseButton(DPPatch *patch) {
 }
 
 static NSString *DPVerifyPinnedTabCloseButton(DPPatch *patch) {
+    NSString *folderError = DPVerifyFolderButtons(patch->on);
+    if (folderError) return folderError;
     for (NSView *tab in DPFindViews(DPDiaTabView)) {
         __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(tab);
         if (!controller || tab.needsLayout) continue;
@@ -270,6 +273,7 @@ static void DPInstallPinnedTabCloseButton(void) {
     DPHook(DPDiaHoverTracker, @selector(mouseExited:), (IMP)DPTracker_mouseExited);
     DPHook(DPDiaTabView, @selector(layout), (IMP)DPTab_layout);
     DPHook(DPDiaTabContentView, @selector(layout), (IMP)DPCloseContent_layout);
+    DPInstallFolderButtons();
 }
 
 DP_PATCH(DPPinnedTabCloseButton) {
@@ -278,7 +282,7 @@ DP_PATCH(DPPinnedTabCloseButton) {
     .section = @"Sidebar & Tab Bar",
     .group = @"pinnedTabs",
     .title = @"Close Button on Pinned Tabs",
-    .detail = @"Show the close button when you point at a pinned tab outside a folder, as Dia does for tabs in a pinned folder.",
+    .detail = @"Show the close button when you point at a pinned tab outside a folder, as Dia does for tabs in a pinned folder, and on a pinned folder, where it deletes the folder as Close does for other groups.",
     .symbol = @"xmark.circle.fill",
     .tint = @"systemTealColor",
     .classes = DPClasses(DPDiaTabView, DPDiaTabContentView, DPDiaHoverTracker),

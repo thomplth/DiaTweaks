@@ -12,6 +12,10 @@ BOOL DPClickWithCloseStyle(NSView *content, uint8_t closeStyle, void (^click)(vo
 BOOL DPClickKeepingTab(NSView *content, void (^click)(void));
 BOOL DPCloseKeepingTab(NSView *content);
 
+void DPInstallFolderButtons(void);
+void DPSyncFolderButtons(void);
+NSString *DPVerifyFolderButtons(BOOL on);
+
 // Dia 1.60 renamed isInFavoritesOrPinnedContainer to isPinned and replaced activeURL with active.
 static inline BOOL *DPPinnedIvar(id attributes) {
     return (BOOL *)(DPIvar(attributes, "isPinned") ?: DPIvar(attributes, "isInFavoritesOrPinnedContainer"));

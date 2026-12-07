@@ -14,6 +14,10 @@ NSArray<NSView *> *DPFindViews(const char *name) {
 
 #import "Patches/PinnedTabCloseButton/PinnedTabCloseButton.m"
 
+void DPInstallFolderButtons(void) {}
+void DPSyncFolderButtons(void) {}
+NSString *DPVerifyFolderButtons(BOOL on) { return nil; }
+
 @interface _TtC5TabUI33TabWebContentAttributesController : NSObject
 @end
 @implementation _TtC5TabUI33TabWebContentAttributesController
