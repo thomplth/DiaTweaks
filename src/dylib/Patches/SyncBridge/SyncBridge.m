@@ -5,7 +5,7 @@ extern DPPatch DPSyncBridge;
 
 static BOOL DPBridgeLaunched, DPBridgeServing;
 static dispatch_source_t DPBridgeObserver;
-static dispatch_queue_t DPBridgeOpenQueue;
+static BOOL DPBridgeCreatingWindow;
 static NSMutableArray<void (^)(NSDictionary *)> *DPBridgeSnapshotReplies;
 static NSArray *DPBridgePreviousWindows;
 static BOOL DPBridgeChanged, DPBridgeWindowUpdated;
@@ -52,16 +52,107 @@ static void DPBridgeObserve(NSUInteger clients) {
     dispatch_activate(DPBridgeObserver);
 }
 
-static NSString *DPBridgeQuoted(NSString *text) {
-    return [[text stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
-}
-
 static NSInteger DPBridgeProfileMatch(id profile, NSDictionary *ids, NSString *requestedID, NSString *requestedName) {
     NSString *name = DPBridgeText(profile, @selector(name));
     NSString *identifier = DPBridgeProfileID(profile, ids);
     BOOL sameName = requestedName.length && [name isEqualToString:requestedName];
     if (requestedID.length && [identifier isEqualToString:requestedID]) return sameName ? 3 : 2;
     return sameName && (!requestedID.length || [identifier isEqualToString:name]) ? 1 : 0;
+}
+
+static void DPBridgeMakeTab(NSString *windowID, NSString *profileName, NSURL *url, BOOL focus, void (^done)(NSString *)) {
+    NSString *source = [NSString stringWithFormat:
+        @"on run argv\n"
+         "set targetWindow to item 1 of argv\n"
+         "set targetName to item 2 of argv\n"
+         "set targetURL to item 3 of argv\n"
+         "set shouldFocus to item 4 of argv is \"1\"\n"
+         "with timeout of 5 seconds\n"
+         "tell application id \"%@\"\n"
+         "set matchingProfiles to {}\n"
+         "repeat with candidate in profiles of window id targetWindow\n"
+         "considering case\n"
+         "if name of candidate is targetName then set end of matchingProfiles to contents of candidate\n"
+         "end considering\n"
+         "end repeat\n"
+         "if (count of matchingProfiles) is not 1 then error \"Dia could not uniquely identify the destination profile\"\n"
+         "set targetProfile to item 1 of matchingProfiles\n"
+         "set newTab to make new tab at end of tabs of targetProfile with properties {URL:targetURL}\n"
+         "if shouldFocus then focus newTab\n"
+         "end tell\n"
+         "end timeout\n"
+         "return missing value\n"
+         "end run", NSBundle.mainBundle.bundleIdentifier];
+
+    // Dia answers its own Apple events on the main thread, so waiting here would time out.
+    NSTask *task = [NSTask new];
+    NSPipe *errors = [NSPipe pipe];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+    task.arguments = @[@"-e", source, @"--", windowID, profileName, url.absoluteString, focus ? @"1" : @"0"];
+    task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+    task.standardError = errors;
+    task.terminationHandler = ^(NSTask *finished) {
+        NSData *data = [errors.fileHandleForReading readDataToEndOfFile];
+        NSString *detail = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *message = finished.terminationStatus == 0 ? nil : detail.length ? detail : @"Dia could not open the tab";
+        dispatch_async(dispatch_get_main_queue(), ^{ done(message); });
+    };
+    NSError *error = nil;
+    if (![task launchAndReturnError:&error]) return done(error.localizedDescription ?: @"Dia could not start AppleScript");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (task.running) [task terminate];
+    });
+}
+
+static void DPBridgeOpenWhenReady(NSString *name, NSString *identifier, NSURL *url, BOOL focus,
+                                  NSTimeInterval deadline, void (^done)(NSString *)) {
+    if (!DPBridgeServing) return done(@"Sync Bridge is disabled");
+    NSDictionary *ids = DPBridgeProfileIDs(DPBridgeModel());
+    NSString *windowID = nil, *profileName = nil;
+    NSInteger best = 0;
+    BOOL hasWindow = NO;
+    BOOL hasProfiles = NO;
+    for (id window in DPAppleScriptWindows()) {
+        NSString *candidateWindowID = DPBridgeText(window, @selector(windowId));
+        if (!candidateWindowID.length || DPBridgeIsPrivateWindow(window, DPBridgeWindow(candidateWindowID))) continue;
+        hasWindow = YES;
+        NSArray *profiles = DPBridgeProfiles(window);
+        hasProfiles |= profiles.count > 0;
+        NSCountedSet<NSString *> *names = [NSCountedSet new];
+        for (id profile in profiles) {
+            NSString *candidateName = DPBridgeText(profile, @selector(name));
+            if (candidateName) [names addObject:candidateName];
+        }
+        for (id profile in profiles) {
+            NSString *candidateName = DPBridgeText(profile, @selector(name));
+            if (!candidateName || [names countForObject:candidateName] != 1) continue;
+            NSInteger score = DPBridgeProfileMatch(profile, ids, identifier, name);
+            if (score <= best) continue;
+            windowID = candidateWindowID;
+            profileName = candidateName;
+            best = score;
+        }
+    }
+    if (hasProfiles) DPBridgeCreatingWindow = NO;
+    if (windowID) return DPBridgeMakeTab(windowID, profileName, url, focus, done);
+    if (hasProfiles) return done(@"Dia could not uniquely identify the destination profile");
+    if (NSProcessInfo.processInfo.systemUptime >= deadline) {
+        DPBridgeCreatingWindow = NO;
+        return done(@"Dia did not open a new window");
+    }
+    if (!hasWindow && !DPBridgeCreatingWindow) {
+        DPBridgeCreatingWindow = YES;
+        if (focus) [NSApp activateIgnoringOtherApps:YES];
+        if (![NSApp sendAction:@selector(newWindow:) to:nil from:nil] &&
+            ![NSApp sendAction:@selector(newDocument:) to:nil from:nil]) {
+            DPBridgeCreatingWindow = NO;
+            return done(@"Dia does not support opening a new window");
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        DPBridgeOpenWhenReady(name, identifier, url, focus, deadline, done);
+    });
 }
 
 static void DPBridgeOpen(NSDictionary<NSString *, NSString *> *params, void (^done)(NSString *error)) {
@@ -72,36 +163,8 @@ static void DPBridgeOpen(NSDictionary<NSString *, NSString *> *params, void (^do
         return done(@"A valid URL is required");
     if (!name.length && !identifier.length) return done(@"A profileId or profileName is required");
     if (focus && ![focus isEqualToString:@"0"] && ![focus isEqualToString:@"1"]) return done(@"focus must be 0 or 1");
-    NSDictionary *ids = DPBridgeProfileIDs(DPBridgeModel());
-    NSArray *windows = DPAppleScriptWindows();
-    NSString *windowID = nil;
-    NSUInteger index = 0;
-    NSInteger best = 0;
-    for (id window in windows) {
-        NSString *candidateWindowID = DPBridgeText(window, @selector(windowId));
-        if (!candidateWindowID.length) continue;
-        NSArray *profiles = DPBridgeProfiles(window);
-        for (NSUInteger i = 0; i < profiles.count; i++) {
-            NSInteger score = DPBridgeProfileMatch(profiles[i], ids, identifier, name);
-            if (score <= best) continue;
-            windowID = candidateWindowID;
-            index = i + 1;
-            best = score;
-        }
-    }
-    if (!index) return done(@"Dia profile not found in an open window");
-    NSString *action = [focus isEqualToString:@"0"] ? @"" : @"focus ";
-    NSString *source = [NSString stringWithFormat:@"with timeout of 5 seconds\n"
-                        "tell application id \"%@\" to tell window id \"%@\" to %@"
-                        "(make new tab at end of tabs of profile %lu with properties {URL:\"%@\"})\nend timeout",
-                        NSBundle.mainBundle.bundleIdentifier, DPBridgeQuoted(windowID), action, (unsigned long)index, DPBridgeQuoted(url.absoluteString)];
-    // DiaAppleScriptProfile requires an NSScriptCommand to create a tab. Waiting on the main thread stalls its reply.
-    dispatch_async(DPBridgeOpenQueue, ^{
-        NSDictionary *error = nil;
-        NSAppleEventDescriptor *result = [[[NSAppleScript alloc] initWithSource:source] executeAndReturnError:&error];
-        NSString *message = result && !error ? nil : error[NSAppleScriptErrorMessage] ?: @"Dia could not open the tab";
-        dispatch_async(dispatch_get_main_queue(), ^{ done(message); });
-    });
+    DPBridgeOpenWhenReady(name, identifier, url, ![focus isEqualToString:@"0"],
+                          NSProcessInfo.processInfo.systemUptime + 3, done);
 }
 
 static NSString *DPBridgeActOnTab(NSDictionary<NSString *, NSString *> *params, BOOL focus) {
@@ -151,6 +214,7 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply) {
 
 static void DPBridgeShutDown(void) {
     DPBridgeServing = NO;
+    DPBridgeCreatingWindow = NO;
     DPBridgeObserve(0);
     DPBridgeSnapshotReplies = nil;
     DPBridgeStop();
@@ -170,8 +234,6 @@ static void DPApplySyncBridge(DPPatch *patch) {
 }
 
 static void DPInstallSyncBridge(void) {
-    DPBridgeOpenQueue = dispatch_queue_create("com.diapatches.sync-bridge.open",
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     DPOnLaunch(^{
         for (NSNotificationName name in @[NSWindowDidUpdateNotification, NSWindowDidBecomeKeyNotification, NSWindowWillCloseNotification]) {
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

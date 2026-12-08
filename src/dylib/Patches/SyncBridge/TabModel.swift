@@ -46,8 +46,19 @@ private func payload(_ value: Any?) -> Mirror.Child? {
     value.flatMap { Mirror(reflecting: $0).children.first }
 }
 
+private func isPrivateContext(_ context: Any?) -> Bool {
+    let kind = String(describing: field(context, "type") ?? "").lowercased()
+    return kind == "incognito" || kind.hasPrefix("incognito(")
+        || field(context, "isIncognito") as? Bool == true || field(context, "isOffTheRecord") as? Bool == true
+}
+
+@_cdecl("DPBridgeIsPrivateContext")
+public func DPBridgeIsPrivateContext(_ context: AnyObject) -> ObjCBool {
+    ObjCBool(isPrivateContext(context) || isPrivateContext(field(context, "id")))
+}
+
 private func profileID(_ context: Any?) -> String? {
-    guard String(describing: field(context, "type") ?? "") != "incognito" else { return nil }
+    guard !isPrivateContext(context) else { return nil }
     return field(context, "profileID.directoryBasename") as? String
 }
 

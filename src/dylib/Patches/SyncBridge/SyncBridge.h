@@ -11,6 +11,8 @@ id DPBridgeGet(id object, SEL selector);
 NSString *DPBridgeText(id object, SEL selector);
 NSArray *DPBridgeProfiles(id window);
 NSWindow *DPBridgeWindow(NSString *windowID);
+BOOL DPBridgeIsPrivateWindow(id window, NSWindow *native);
+BOOL DPBridgeIsPrivateContext(id context);
 NSDictionary *DPBridgeModel(void);
 NSString *DPBridgeSpace(id profile);
 NSSet<NSString *> *DPBridgeExpandedGroups(NSWindow *window);
