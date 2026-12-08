@@ -23,5 +23,7 @@ NSString *DPBridgeGroupViewID(NSView *view);
 NSDictionary<NSString *, NSString *> *DPBridgeProfileIDs(NSDictionary *model);
 NSString *DPBridgeProfileID(id profile, NSDictionary<NSString *, NSString *> *ids);
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot));
+void DPBridgeMarkChanged(void);
 void DPBridgeInstallControls(void);
+void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), DPBridgeActionReply reply);
 BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply done);

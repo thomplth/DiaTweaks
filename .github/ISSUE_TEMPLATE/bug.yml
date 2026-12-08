@@ -72,6 +72,7 @@ body:
         - Undo Closing a Tab
         - Group Tabs by Domain
         - Merge Subdomains
+        - Sync Bridge
         - Close Tabs from Tab Switcher
         - Open New Tabs Next to Current
         - Hide Sleeping Tabs

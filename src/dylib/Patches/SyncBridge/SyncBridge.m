@@ -10,6 +10,14 @@ static NSArray *DPBridgePreviousWindows;
 static BOOL DPBridgeChanged, DPBridgeWindowUpdated, DPBridgeSnapshotStale;
 static NSTimeInterval DPBridgeNextEvent, DPBridgeLastSample;
 
+void DPBridgeMarkChanged(void) {
+    if (!DPBridgeServing) return;
+    DPBridgeSnapshotStale = YES;
+    DPBridgePreviousWindows = nil;
+    DPBridgeChanged = NO;
+    DPBridgeSendChanged();
+}
+
 static void DPBridgeCollectSnapshot(void) {
     NSMutableArray *replies = DPBridgeSnapshotReplies;
     DPBridgeLastSample = NSProcessInfo.processInfo.systemUptime;
@@ -188,16 +196,15 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply) {
         if ([method isEqualToString:@"snapshot"]) return DPBridgeTakeSnapshot(^(NSDictionary *snapshot) {
             reply(@{@"type": @"response", @"id": requestID, @"ok": @YES, @"snapshot": snapshot});
         });
-        DPBridgeActionReply actionDone = ^(NSString *error) {
-            done(error);
-            if (error || !DPBridgeServing) return;
-            DPBridgeSnapshotStale = YES;
-            DPBridgePreviousWindows = nil;
-            DPBridgeChanged = NO;
-            DPBridgeSendChanged();
-        };
-        if ([method isEqualToString:@"openInProfile"]) return DPBridgeOpen(params, actionDone);
-        if (DPBridgeControl(method, params, actionDone)) return;
+        if ([method isEqualToString:@"openInProfile"]) {
+            return DPBridgeRunCommand(params[@"commandId"], ^(DPBridgeActionReply complete) {
+                DPBridgeOpen(params, ^(NSString *error) {
+                    DPBridgeMarkChanged();
+                    complete(error);
+                });
+            }, done);
+        }
+        if (DPBridgeControl(method, params, done)) return;
         done(@"Unknown method");
     });
 }

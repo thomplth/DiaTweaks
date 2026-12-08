@@ -166,9 +166,12 @@ static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger in
             if ([metadata[@"parents"][tabID] isEqual:key]) tab[@"groupId"] = group[@"groupId"];
         }
         BOOL collapsed = ![expanded containsObject:key];
-        result.groups[key] = @{@"groupId": group[@"groupId"], @"title": group[@"title"], @"colorIndex": group[@"colorIndex"],
-                               @"collapsed": @(collapsed), @"isPinned": DPBridgeGroupPinned(members, group[@"isPinned"]),
-                               @"tabIds": tabIDs, @"tabSessionIds": sessionIDs.array};
+        NSMutableDictionary *raw = [@{@"groupId": group[@"groupId"], @"title": group[@"title"], @"colorIndex": group[@"colorIndex"],
+                                      @"collapsed": @(collapsed), @"isPinned": DPBridgeGroupPinned(members, group[@"isPinned"]),
+                                      @"tabIds": tabIDs, @"tabSessionIds": sessionIDs.array} mutableCopy];
+        NSString *parent = metadata[@"parents"][key];
+        raw[@"parentGroupId"] = groups[parent ?: @""][@"groupId"];
+        result.groups[key] = raw;
     }
     result.payload = [@{@"profileId": profileID, @"name": DPBridgeText(profile, @selector(name)) ?: @"", @"index": @(index),
                         @"isActive": @(active), @"tabs": tabs, @"groups": @[]} mutableCopy];
@@ -187,6 +190,7 @@ static void DPBridgeMergeGroup(id info, NSArray<DPBridgeProfileSnapshot *> *prof
     NSString *key = groupID.lowercaseString;
     for (DPBridgeProfileSnapshot *profile in profiles) {
         NSDictionary *known = profile.groups[key];
+        NSString *canonicalID = known[@"groupId"] ?: groupID;
         NSMutableOrderedSet *tabIDs = [NSMutableOrderedSet orderedSetWithArray:known[@"tabIds"] ?: @[]];
         for (NSNumber *session in sessions) {
             NSDictionary *tab = profile.tabsBySession[session];
@@ -198,19 +202,22 @@ static void DPBridgeMergeGroup(id info, NSArray<DPBridgeProfileSnapshot *> *prof
             NSMutableDictionary *tab = profile.tabsByID[tabID.lowercaseString];
             if (!tab) continue;
             NSString *parent = [tab[@"groupId"] lowercaseString];
-            if (!parent || [parent isEqual:key]) tab[@"groupId"] = groupID;
+            if (!parent || [parent isEqual:key]) tab[@"groupId"] = canonicalID;
             [members addObject:tab];
         }
         NSInteger color = [info respondsToSelector:@selector(color)] ? ((NSInteger (*)(id, SEL))objc_msgSend)(info, @selector(color)) : 0;
         BOOL collapsed = [info respondsToSelector:@selector(collapsed)] && DPMsgBool(info, @selector(collapsed));
-        profile.groups[key] = @{@"groupId": groupID, @"title": DPBridgeText(info, @selector(title)) ?: @"", @"colorIndex": @(color),
-                                 @"collapsed": @(collapsed), @"isPinned": DPBridgeGroupPinned(members, known[@"isPinned"]),
-                                 @"tabIds": tabIDs.array, @"tabSessionIds": sessions.array};
+        NSMutableDictionary *raw = [@{@"groupId": canonicalID, @"title": DPBridgeText(info, @selector(title)) ?: @"", @"colorIndex": @(color),
+                                      @"collapsed": @(collapsed), @"isPinned": DPBridgeGroupPinned(members, known[@"isPinned"]),
+                                      @"tabIds": tabIDs.array, @"tabSessionIds": sessions.array} mutableCopy];
+        raw[@"parentGroupId"] = known[@"parentGroupId"];
+        profile.groups[key] = raw;
     }
 }
 
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
     NSDictionary *model = DPBridgeModel(), *profileIDs = DPBridgeProfileIDs(model);
+    BOOL hasTabMetadata = NO;
     NSMutableArray *windows = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSArray<DPBridgeProfileSnapshot *> *> *profilesByWindow = [NSMutableDictionary new];
     for (id window in DPAppleScriptWindows()) {
@@ -229,6 +236,7 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
             BOOL active = activeSpace ? [DPBridgeSpace(profile) isEqualToString:activeSpace]
                 : activeIndex ? [activeIndex unsignedIntegerValue] == index : [DPBridgeText(profile, @selector(name)) isEqual:activeName];
             DPBridgeProfileSnapshot *result = DPBridgeCaptureProfile(profile, index, active, windowID, model, profileIDs, expanded);
+            if (model[@"profiles"][result.payload[@"profileId"]]) hasTabMetadata = YES;
             [profiles addObject:result];
             [rawProfiles addObject:result.payload];
         }
@@ -242,13 +250,13 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
         @"capturedAt": @(NSDate.date.timeIntervalSince1970),
         @"windows": windows
     }];
-    if (!model) snapshot[@"isPartial"] = @YES;
+    __block BOOL partial = windows.count && !hasTabMetadata;
     __block NSUInteger pending = 0;
     __block BOOL finished = NO;
     void (^finish)(BOOL) = ^(BOOL timedOut) {
         if (finished) return;
         finished = YES;
-        if (timedOut) snapshot[@"isPartial"] = @YES;
+        if (partial || timedOut) snapshot[@"isPartial"] = @YES;
         for (NSArray *profiles in profilesByWindow.allValues) for (DPBridgeProfileSnapshot *profile in profiles) {
             NSArray *keys = [profile.groups.allKeys sortedArrayUsingSelector:@selector(compare:)];
             profile.payload[@"groups"] = [profile.groups objectsForKeys:keys notFoundMarker:@{}];
@@ -272,7 +280,11 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
         ask(delegate, @selector(browser:getAllTabGroupsWithCompletion:), browser, ^(NSArray *groups) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (finished) return;
-                for (id group in [groups isKindOfClass:NSArray.class] ? groups : @[]) DPBridgeMergeGroup(group, matching);
+                if ([groups isKindOfClass:NSArray.class]) {
+                    for (id group in groups) DPBridgeMergeGroup(group, matching);
+                } else {
+                    partial = YES;
+                }
                 if (--pending == 0) finish(NO);
             });
         });
