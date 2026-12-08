@@ -229,13 +229,19 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
         [windows addObject:@{@"windowId": windowID, @"title": DPBridgeText(window, @selector(name)) ?: native.title ?: @"",
                              @"activeProfileName": activeName, @"isFocused": @(native.isKeyWindow), @"profiles": rawProfiles}];
     }
-    NSDictionary *snapshot = @{@"protocolVersion": @1, @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
-                               @"capturedAt": @(NSDate.date.timeIntervalSince1970), @"windows": windows};
+    NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"protocolVersion": @1,
+        @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
+        @"capturedAt": @(NSDate.date.timeIntervalSince1970),
+        @"windows": windows
+    }];
+    if (!model) snapshot[@"isPartial"] = @YES;
     __block NSUInteger pending = 0;
     __block BOOL finished = NO;
-    void (^finish)(void) = ^{
+    void (^finish)(BOOL) = ^(BOOL timedOut) {
         if (finished) return;
         finished = YES;
+        if (timedOut) snapshot[@"isPartial"] = @YES;
         for (NSArray *profiles in profilesByWindow.allValues) for (DPBridgeProfileSnapshot *profile in profiles) {
             NSArray *keys = [profile.groups.allKeys sortedArrayUsingSelector:@selector(compare:)];
             profile.payload[@"groups"] = [profile.groups objectsForKeys:keys notFoundMarker:@{}];
@@ -264,10 +270,10 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (finished) return;
                 for (id group in [groups isKindOfClass:NSArray.class] ? groups : @[]) DPBridgeMergeGroup(group, matching);
-                if (--pending == 0) finish();
+                if (--pending == 0) finish(NO);
             });
         });
     }
-    if (!pending) return finish();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), finish);
+    if (!pending) return finish(NO);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ finish(YES); });
 }
