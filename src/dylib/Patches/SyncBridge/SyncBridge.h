@@ -2,6 +2,7 @@
 
 typedef void (^DPBridgeReply)(NSDictionary *response);
 typedef void (^DPBridgeRequest)(NSDictionary *request, DPBridgeReply reply);
+typedef void (^DPBridgeActionReply)(NSString *error);
 
 BOOL DPBridgeListen(NSString *path, DPBridgeRequest request, void (^clientCountChanged)(NSUInteger));
 void DPBridgeStop(void);
@@ -12,10 +13,15 @@ NSString *DPBridgeText(id object, SEL selector);
 NSArray *DPBridgeProfiles(id window);
 NSWindow *DPBridgeWindow(NSString *windowID);
 BOOL DPBridgeIsPrivateWindow(id window, NSWindow *native);
+BOOL DPBridgeIsPrivateBrowser(id browser);
+BOOL DPBridgeBrowserMatchesProfile(id browser, NSString *profileID, NSString *profileName);
 BOOL DPBridgeIsPrivateContext(id context);
 NSDictionary *DPBridgeModel(void);
 NSString *DPBridgeSpace(id profile);
 NSSet<NSString *> *DPBridgeExpandedGroups(NSWindow *window);
+NSString *DPBridgeGroupViewID(NSView *view);
 NSDictionary<NSString *, NSString *> *DPBridgeProfileIDs(NSDictionary *model);
 NSString *DPBridgeProfileID(id profile, NSDictionary<NSString *, NSString *> *ids);
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot));
+void DPBridgeInstallControls(void);
+BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply done);

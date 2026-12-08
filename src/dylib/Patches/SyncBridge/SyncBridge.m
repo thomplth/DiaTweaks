@@ -1,5 +1,4 @@
 #import "SyncBridge.h"
-#import "Patches/CommandBar/Tabs.h"
 
 extern DPPatch DPSyncBridge;
 
@@ -8,19 +7,17 @@ static dispatch_source_t DPBridgeObserver;
 static BOOL DPBridgeCreatingWindow;
 static NSMutableArray<void (^)(NSDictionary *)> *DPBridgeSnapshotReplies;
 static NSArray *DPBridgePreviousWindows;
-static BOOL DPBridgeChanged, DPBridgeWindowUpdated;
+static BOOL DPBridgeChanged, DPBridgeWindowUpdated, DPBridgeSnapshotStale;
 static NSTimeInterval DPBridgeNextEvent, DPBridgeLastSample;
 
-static void DPBridgeTakeSnapshot(void (^reply)(NSDictionary *)) {
-    BOOL collecting = DPBridgeSnapshotReplies != nil;
-    if (!collecting) DPBridgeSnapshotReplies = [NSMutableArray new];
-    if (reply) [DPBridgeSnapshotReplies addObject:[reply copy]];
-    if (collecting) return;
+static void DPBridgeCollectSnapshot(void) {
     NSMutableArray *replies = DPBridgeSnapshotReplies;
     DPBridgeLastSample = NSProcessInfo.processInfo.systemUptime;
     DPBridgeWindowUpdated = NO;
+    DPBridgeSnapshotStale = NO;
     DPBridgeSnapshot(^(NSDictionary *snapshot) {
         if (DPBridgeSnapshotReplies != replies) return;
+        if (DPBridgeSnapshotStale) return DPBridgeCollectSnapshot();
         DPBridgeSnapshotReplies = nil;
         NSArray *windows = snapshot[@"windows"];
         if (DPBridgePreviousWindows && ![DPBridgePreviousWindows isEqualToArray:windows]) DPBridgeChanged = YES;
@@ -33,6 +30,13 @@ static void DPBridgeTakeSnapshot(void (^reply)(NSDictionary *)) {
         }
         for (void (^send)(NSDictionary *) in replies) send(snapshot);
     });
+}
+
+static void DPBridgeTakeSnapshot(void (^reply)(NSDictionary *)) {
+    BOOL collecting = DPBridgeSnapshotReplies != nil;
+    if (!collecting) DPBridgeSnapshotReplies = [NSMutableArray new];
+    if (reply) [DPBridgeSnapshotReplies addObject:[reply copy]];
+    if (!collecting) DPBridgeCollectSnapshot();
 }
 
 static void DPBridgeObserve(NSUInteger clients) {
@@ -167,27 +171,6 @@ static void DPBridgeOpen(NSDictionary<NSString *, NSString *> *params, void (^do
                           NSProcessInfo.processInfo.systemUptime + 3, done);
 }
 
-static NSString *DPBridgeActOnTab(NSDictionary<NSString *, NSString *> *params, BOOL focus) {
-    NSString *windowID = params[@"windowId"], *tabID = params[@"tabId"];
-    if (!windowID.length || !tabID.length) return @"windowId and tabId are required";
-    for (id window in DPAppleScriptWindows()) {
-        if (![DPBridgeText(window, @selector(windowId)) isEqualToString:windowID]) continue;
-        id tab = DPScriptTabInAnyProfile(window, tabID) ?: DPScriptTabIn(window, tabID);
-        if (!tab) return @"Dia tab not found";
-        if (focus && [tab respondsToSelector:@selector(focus:)]) {
-            [NSApp activateIgnoringOtherApps:YES];
-            NSWindow *native = DPBridgeWindow(windowID);
-            if (native.isMiniaturized) [native deminiaturize:nil];
-            [native makeKeyAndOrderFront:nil];
-            DPFocusTab(tab);
-        } else if (!focus && [tab respondsToSelector:@selector(close:)]) {
-            DPCloseTab(tab);
-        } else return @"Dia does not support this tab action";
-        return nil;
-    }
-    return @"Dia window not found";
-}
-
 static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply) {
     NSString *requestID = request[@"id"], *method = request[@"method"];
     NSDictionary *params = request[@"params"];
@@ -205,9 +188,16 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply) {
         if ([method isEqualToString:@"snapshot"]) return DPBridgeTakeSnapshot(^(NSDictionary *snapshot) {
             reply(@{@"type": @"response", @"id": requestID, @"ok": @YES, @"snapshot": snapshot});
         });
-        if ([method isEqualToString:@"openInProfile"]) return DPBridgeOpen(params, done);
-        if ([method isEqualToString:@"closeTab"]) return done(DPBridgeActOnTab(params, NO));
-        if ([method isEqualToString:@"focusTab"]) return done(DPBridgeActOnTab(params, YES));
+        DPBridgeActionReply actionDone = ^(NSString *error) {
+            done(error);
+            if (error || !DPBridgeServing) return;
+            DPBridgeSnapshotStale = YES;
+            DPBridgePreviousWindows = nil;
+            DPBridgeChanged = NO;
+            DPBridgeSendChanged();
+        };
+        if ([method isEqualToString:@"openInProfile"]) return DPBridgeOpen(params, actionDone);
+        if (DPBridgeControl(method, params, actionDone)) return;
         done(@"Unknown method");
     });
 }
@@ -234,6 +224,7 @@ static void DPApplySyncBridge(DPPatch *patch) {
 }
 
 static void DPInstallSyncBridge(void) {
+    DPBridgeInstallControls();
     DPOnLaunch(^{
         for (NSNotificationName name in @[NSWindowDidUpdateNotification, NSWindowDidBecomeKeyNotification, NSWindowWillCloseNotification]) {
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

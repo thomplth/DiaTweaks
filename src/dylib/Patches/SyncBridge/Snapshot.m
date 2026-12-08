@@ -25,10 +25,17 @@ static BOOL DPBridgeHasPrivateFlag(id object) {
     return NO;
 }
 
-static BOOL DPBridgeIsPrivateBrowser(id browser) {
+BOOL DPBridgeIsPrivateBrowser(id browser) {
     id context = DPBridgeGet(browser, @selector(context));
     return DPBridgeHasPrivateFlag(browser) || DPBridgeHasPrivateFlag(context) || DPBridgeHasPrivateFlag(DPBridgeGet(context, @selector(id))) ||
         (context && DPBridgeIsPrivateContext(context));
+}
+
+BOOL DPBridgeBrowserMatchesProfile(id browser, NSString *profileID, NSString *profileName) {
+    id context = DPBridgeGet(browser, @selector(context));
+    NSString *directory = DPBridgeText(DPBridgeGet(context, @selector(id)), @selector(directoryBasename));
+    NSString *name = DPBridgeText(context, @selector(userVisibleName));
+    return [profileID isEqual:directory] || ([profileID isEqual:profileName] && [profileName isEqual:name]);
 }
 
 BOOL DPBridgeIsPrivateWindow(id window, NSWindow *native) {
@@ -255,13 +262,9 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
         NSWindow *native = DPBrowserWindow(browser);
         NSArray *profiles = profilesByWindow[native.identifier ?: DPBridgeText(browser, @selector(windowIdentifier)) ?: @""];
         if (!profiles.count) continue;
-        id context = DPBridgeGet(browser, @selector(context));
-        NSString *directory = DPBridgeText(DPBridgeGet(context, @selector(id)), @selector(directoryBasename));
-        NSString *name = DPBridgeText(context, @selector(userVisibleName));
         NSMutableArray *matching = [NSMutableArray new];
         for (DPBridgeProfileSnapshot *profile in profiles) {
-            NSString *identifier = profile.payload[@"profileId"], *profileName = profile.payload[@"name"];
-            if ([identifier isEqual:directory] || ([identifier isEqual:profileName] && [profileName isEqual:name])) [matching addObject:profile];
+            if (DPBridgeBrowserMatchesProfile(browser, profile.payload[@"profileId"], profile.payload[@"name"])) [matching addObject:profile];
         }
         if (!matching.count) continue;
         pending++;

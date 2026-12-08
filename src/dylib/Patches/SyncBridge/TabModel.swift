@@ -39,7 +39,11 @@ private func pairs(_ dictionary: Any?) -> [(Any, Any)] {
 private func identifier(_ value: Any?) -> String? {
     if let string = value as? String { return string }
     if let uuid = value as? UUID { return uuid.uuidString }
-    return field(value, "rawValue") as? String ?? field(value, "value") as? String
+    for key in ["rawValue", "value"] {
+        if let string = field(value, key) as? String { return string }
+        if let uuid = field(value, key) as? UUID { return uuid.uuidString }
+    }
+    return nil
 }
 
 private func payload(_ value: Any?) -> Mirror.Child? {
@@ -169,4 +173,13 @@ public func DPBridgeExpandedGroups(_ window: NSWindow) -> NSSet {
         return identifier(group)?.lowercased()
     }
     return NSSet(array: expanded)
+}
+
+@_cdecl("DPBridgeGroupViewID")
+public func DPBridgeGroupViewID(_ view: NSView) -> NSString? {
+    let model = field(view, "viewModel")
+    for key in ["groupID", "tabGroupID", "id", "stateSubject.currentValue.groupID"] {
+        if let id = identifier(field(model, key)) { return id.lowercased() as NSString }
+    }
+    return nil
 }
