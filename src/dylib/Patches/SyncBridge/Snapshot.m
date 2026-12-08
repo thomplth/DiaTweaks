@@ -218,37 +218,48 @@ static void DPBridgeMergeGroup(id info, NSArray<DPBridgeProfileSnapshot *> *prof
 
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
     NSDictionary *model = DPBridgeModel(), *profileIDs = DPBridgeProfileIDs(model);
-    BOOL missingProfiles = NO;
+    BOOL incompleteWindow = NO;
     NSMutableArray *windows = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSArray<DPBridgeProfileSnapshot *> *> *profilesByWindow = [NSMutableDictionary new];
     for (id window in DPAppleScriptWindows()) {
         NSString *windowID = DPBridgeText(window, @selector(windowId));
-        if (!windowID.length) continue;
-        NSWindow *native = DPBridgeWindow(windowID);
+        NSWindow *native = windowID.length ? DPBridgeWindow(windowID) : nil;
         if (DPBridgeIsPrivateWindow(window, native)) continue;
+        if (!windowID.length) {
+            incompleteWindow = YES;
+            [windows addObject:@{@"windowId": @"", @"title": @"", @"activeProfileName": @"",
+                                 @"isFocused": @NO, @"profiles": @[], @"isPartial": @YES}];
+            continue;
+        }
         id activeProfile = DPBridgeGet(window, @selector(activeProfile));
         NSString *activeSpace = activeProfile ? DPBridgeSpace(activeProfile) : nil;
         id activeIndex = DPValueForKey(activeProfile, @"orderedIndex");
         NSString *activeName = DPBridgeText(activeProfile, @selector(name)) ?: @"";
         NSSet *expanded = native ? DPBridgeExpandedGroups(native) : [NSSet set];
         NSMutableArray *profiles = [NSMutableArray new], *rawProfiles = [NSMutableArray new];
+        BOOL windowPartial = !native || !activeName.length;
+        BOOL capturedActiveProfile = NO;
+        NSUInteger index = 0;
         for (id profile in DPBridgeProfiles(window)) {
-            NSUInteger index = profiles.count + 1;
+            index++;
             BOOL active = activeSpace ? [DPBridgeSpace(profile) isEqualToString:activeSpace]
                 : activeIndex ? [activeIndex unsignedIntegerValue] == index : [DPBridgeText(profile, @selector(name)) isEqual:activeName];
             DPBridgeProfileSnapshot *result = DPBridgeCaptureProfile(profile, index, active, windowID, model, profileIDs, expanded);
-            if (!native) result.payload[@"isPartial"] = @YES;
+            if (![result.payload[@"profileId"] length]) { windowPartial = YES; continue; }
+            capturedActiveProfile |= active;
             [profiles addObject:result];
             [rawProfiles addObject:result.payload];
         }
-        if (!profiles.count) missingProfiles = YES;
+        windowPartial |= !capturedActiveProfile;
+        incompleteWindow |= windowPartial;
         profilesByWindow[windowID] = profiles;
         [windows addObject:@{@"windowId": windowID, @"title": DPBridgeText(window, @selector(name)) ?: native.title ?: @"",
-                             @"activeProfileName": activeName, @"isFocused": @(native.isKeyWindow), @"profiles": rawProfiles}];
+                             @"activeProfileName": activeName, @"isFocused": @(native.isKeyWindow), @"profiles": rawProfiles,
+                             @"isPartial": @(windowPartial)}];
     }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:@{
         @"protocolVersion": @1,
-        @"capabilities": @[@"guardedDelete", @"explicitCollapse"],
+        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose"],
         @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"capturedAt": @(NSDate.date.timeIntervalSince1970),
         @"windows": windows
@@ -260,7 +271,7 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
         finished = YES;
         for (NSArray *matching in pending) for (DPBridgeProfileSnapshot *profile in matching) profile.payload[@"isPartial"] = @YES;
         [pending removeAllObjects];
-        BOOL partial = missingProfiles;
+        BOOL partial = incompleteWindow;
         for (NSArray *profiles in profilesByWindow.allValues) for (DPBridgeProfileSnapshot *profile in profiles) {
             partial |= [profile.payload[@"isPartial"] boolValue];
             NSArray *keys = [profile.groups.allKeys sortedArrayUsingSelector:@selector(compare:)];

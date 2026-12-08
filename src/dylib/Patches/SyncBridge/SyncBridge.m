@@ -1,4 +1,5 @@
 #import "SyncBridge.h"
+#import <os/lock.h>
 
 extern DPPatch DPSyncBridge;
 
@@ -7,6 +8,8 @@ _Atomic(uint64_t) DPBridgeGeneration;
 static BOOL DPBridgeLaunched, DPBridgeServing;
 static dispatch_source_t DPBridgeObserver;
 static BOOL DPBridgeCreatingWindow;
+static os_unfair_lock DPBridgeOpenTasksLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableSet<NSTask *> *DPBridgeOpenTasks;
 static NSMutableArray<void (^)(NSDictionary *)> *DPBridgeSnapshotReplies;
 static NSArray *DPBridgePreviousWindows;
 static BOOL DPBridgeChanged, DPBridgeWindowUpdated, DPBridgeSnapshotStale;
@@ -74,7 +77,8 @@ static NSInteger DPBridgeProfileMatch(id profile, NSDictionary *ids, NSString *r
     return sameName && (!requestedID.length || [identifier isEqualToString:name]) ? 1 : 0;
 }
 
-static void DPBridgeMakeTab(NSString *windowID, NSString *profileName, NSURL *url, BOOL focus, void (^done)(NSString *)) {
+static void DPBridgeMakeTab(NSString *windowID, NSString *profileName, NSURL *url, BOOL focus,
+                            uint64_t startGen, void (^done)(NSString *)) {
     NSString *source = [NSString stringWithFormat:
         @"on run argv\n"
          "set targetWindow to item 1 of argv\n"
@@ -106,6 +110,9 @@ static void DPBridgeMakeTab(NSString *windowID, NSString *profileName, NSURL *ur
     task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
     task.standardError = errors;
     task.terminationHandler = ^(NSTask *finished) {
+        os_unfair_lock_lock(&DPBridgeOpenTasksLock);
+        [DPBridgeOpenTasks removeObject:finished];
+        os_unfair_lock_unlock(&DPBridgeOpenTasksLock);
         NSData *data = [errors.fileHandleForReading readDataToEndOfFile];
         NSString *detail = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -113,9 +120,20 @@ static void DPBridgeMakeTab(NSString *windowID, NSString *profileName, NSURL *ur
         dispatch_async(dispatch_get_main_queue(), ^{ done(message); });
     };
     NSError *error = nil;
-    if (![task launchAndReturnError:&error]) return done(error.localizedDescription ?: @"Dia could not start AppleScript");
+    os_unfair_lock_lock(&DPBridgeOpenTasksLock);
+    BOOL enabled = DPBridgeGeneration == startGen;
+    BOOL launched = enabled && [task launchAndReturnError:&error];
+    if (launched) {
+        if (!DPBridgeOpenTasks) DPBridgeOpenTasks = [NSMutableSet new];
+        [DPBridgeOpenTasks addObject:task];
+    }
+    os_unfair_lock_unlock(&DPBridgeOpenTasksLock);
+    if (!enabled) return done(@"Sync Bridge is disabled");
+    if (!launched) return done(error.localizedDescription ?: @"Dia could not start AppleScript");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (task.running) [task terminate];
+        os_unfair_lock_lock(&DPBridgeOpenTasksLock);
+        if ([DPBridgeOpenTasks containsObject:task] && task.running) [task terminate];
+        os_unfair_lock_unlock(&DPBridgeOpenTasksLock);
     });
 }
 
@@ -149,13 +167,14 @@ static void DPBridgeOpenWhenReady(NSString *name, NSString *identifier, NSURL *u
         }
     }
     if (hasProfiles) DPBridgeCreatingWindow = NO;
-    if (windowID) return DPBridgeMakeTab(windowID, profileName, url, focus, done);
+    if (windowID) return DPBridgeMakeTab(windowID, profileName, url, focus, generation, done);
     if (hasProfiles) return done(@"Dia could not uniquely identify the destination profile");
     if (NSProcessInfo.processInfo.systemUptime >= deadline) {
         DPBridgeCreatingWindow = NO;
         return done(@"Dia did not open a new window");
     }
     if (!hasWindow && !DPBridgeCreatingWindow) {
+        if (DPBridgeGeneration != generation) return done(@"Sync Bridge is disabled");
         DPBridgeCreatingWindow = YES;
         if (focus) [NSApp activateIgnoringOtherApps:YES];
         if (![NSApp sendAction:@selector(newWindow:) to:nil from:nil] &&
@@ -213,7 +232,11 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply, uint64_t 
 }
 
 static void DPBridgeStopServing(void) {
+    os_unfair_lock_lock(&DPBridgeOpenTasksLock);
     ++DPBridgeGeneration;
+    for (NSTask *task in DPBridgeOpenTasks) if (task.running) [task terminate];
+    [DPBridgeOpenTasks removeAllObjects];
+    os_unfair_lock_unlock(&DPBridgeOpenTasksLock);
     DPBridgeStop();
 }
 
