@@ -12,29 +12,52 @@ static NSTimeInterval DPBridgeNow(void) { return NSProcessInfo.processInfo.syste
 
 @interface DPBridgeControlState : NSObject
 @property(nonatomic) NSTimeInterval deadline;
+@property(nonatomic) uint64_t generation;
 @property(nonatomic) BOOL cancelled;
 @property(nonatomic) BOOL mutated;
-@property(nonatomic) BOOL lifted;
 @property(nonatomic, copy) NSString *liftedFrom;
+@property(nonatomic, copy) NSString *originalFolderID;
+@property(nonatomic) BOOL observedLift;
+@property(nonatomic) BOOL verifiedUnpin;
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, copy) NSString *revealedProfileID;
+@property(nonatomic, strong) NSMutableOrderedSet<NSString *> *revealedGroups;
+@property(nonatomic, copy) NSString *(^describeFailure)(DPBridgeControlState *, NSString *);
 @property(nonatomic, copy) DPBridgeActionReply reply;
 @end
 
 @implementation DPBridgeControlState
 @end
 
+static void DPBridgeRestoreAncestors(DPBridgeControlState *state);
+static NSMutableSet<DPBridgeControlState *> *DPBridgeActiveControls;
+
 static void DPBridgeFinish(DPBridgeControlState *state, NSString *error) {
     DPBridgeActionReply reply = state.reply;
     if (!reply) return;
     state.reply = nil;
-    if (state.mutated) DPBridgeMarkChanged();
-    if (error && state.lifted) error = @"Tab was moved out of its folder before unpinning failed";
+    [DPBridgeActiveControls removeObject:state];
+    if (DPBridgeGeneration == state.generation) {
+        if (error && state.describeFailure) error = state.describeFailure(state, error);
+        DPBridgeRestoreAncestors(state);
+        if (state.mutated) DPBridgeMarkChanged();
+    }
+    state.cancelled = YES;
     reply(error);
+}
+
+void DPBridgeCancelControls(void) {
+    for (DPBridgeControlState *state in DPBridgeActiveControls.allObjects)
+        DPBridgeFinish(state, @"Sync Bridge is disabled");
 }
 
 static BOOL DPBridgeCanContinue(DPBridgeControlState *state) {
     if (state.cancelled || !state.reply) return NO;
+    if (DPBridgeGeneration != state.generation) {
+        DPBridgeFinish(state, @"Sync Bridge is disabled");
+        return NO;
+    }
     if (DPBridgeNow() < state.deadline) return YES;
-    state.cancelled = YES;
     DPBridgeFinish(state, @"Dia did not complete the action");
     return NO;
 }
@@ -46,8 +69,9 @@ static BOOL DPBridgeBeginMutation(DPBridgeControlState *state) {
 }
 
 static BOOL DPBridgeMutationSettled(DPBridgeControlState *state) {
+    if (!DPBridgeCanContinue(state)) return NO;
     DPBridgeMarkChanged();
-    return DPBridgeCanContinue(state);
+    return YES;
 }
 
 static void DPBridgeRetry(DPBridgeControlState *state, dispatch_block_t attempt) {
@@ -134,23 +158,50 @@ static NSEvent *DPBridgeFolderEvent(NSView *folder, NSEventType type) {
                              pressure:type != NSEventTypeLeftMouseUp];
 }
 
-static void DPBridgeToggleFolder(DPBridgeControlState *state, NSView *folder) {
+static void DPBridgeClickFolder(DPBridgeControlState *state, NSView *folder) {
+    if (state.cancelled || DPBridgeGeneration != state.generation) return;
     NSView *target = DPIsKind(folder, DPDiaTabGroupView) ? DPBridgeFolderHeader(folder) : folder;
-    if (!DPBridgeBeginMutation(state)) return;
     [target mouseDown:DPBridgeFolderEvent(folder, NSEventTypeLeftMouseDown)];
     // mouseDown starts AppKit's click, so finish that same gesture even if its handler runs past the deadline.
-    if (target.window) [target mouseUp:DPBridgeFolderEvent(folder, NSEventTypeLeftMouseUp)];
+    if (!state.cancelled && DPBridgeGeneration == state.generation && target.window)
+        [target mouseUp:DPBridgeFolderEvent(folder, NSEventTypeLeftMouseUp)];
 }
 
-static void DPBridgeRevealGroupAncestor(DPBridgeControlState *state, NSWindow *window, NSDictionary *metadata, NSString *itemID) {
+static void DPBridgeToggleFolder(DPBridgeControlState *state, NSView *folder) {
+    if (DPBridgeBeginMutation(state)) DPBridgeClickFolder(state, folder);
+}
+
+static void DPBridgeRestoreAncestors(DPBridgeControlState *state) {
+    NSWindow *window = state.window;
+    if (!window || !state.revealedGroups.count) return;
+    NSDictionary *groups = DPBridgeModel()[@"profiles"][state.revealedProfileID][@"groups"];
+    NSArray *revealed = state.revealedGroups.array;
+    [state.revealedGroups removeAllObjects];
+    for (NSString *groupID in revealed.reverseObjectEnumerator) {
+        if (state.cancelled || DPBridgeGeneration != state.generation) return;
+        if (!groups[groupID] || ![DPBridgeExpandedGroups(window) containsObject:groupID]) continue;
+        NSView *folder = DPBridgeFolderRow(window, groupID);
+        if (folder) DPBridgeClickFolder(state, folder);
+    }
+}
+
+static void DPBridgeRevealGroupAncestor(DPBridgeControlState *state, NSWindow *window, NSString *profileID,
+                                        NSDictionary *metadata, NSString *itemID) {
+    if (!DPBridgeCanContinue(state)) return;
     NSDictionary *parents = metadata[@"parents"];
     NSSet *expanded = DPBridgeExpandedGroups(window);
-    NSMutableSet *visited = [NSMutableSet new];
-    for (NSString *group = parents[itemID]; group && ![visited containsObject:group]; group = parents[group]) {
-        [visited addObject:group];
+    NSMutableOrderedSet *ancestors = [NSMutableOrderedSet new];
+    for (NSString *group = parents[itemID]; group && ![ancestors containsObject:group]; group = parents[group])
+        [ancestors addObject:group];
+    for (NSString *group in ancestors.reverseObjectEnumerator) {
         if ([expanded containsObject:group]) continue;
         NSView *folder = DPBridgeFolderRow(window, group);
-        if (folder) return DPBridgeToggleFolder(state, folder);
+        if (!folder) continue;
+        if (!DPBridgeBeginMutation(state)) return;
+        if (!state.revealedGroups) state.revealedGroups = [NSMutableOrderedSet new];
+        state.revealedProfileID = profileID;
+        [state.revealedGroups addObject:group];
+        return DPBridgeClickFolder(state, folder);
     }
 }
 
@@ -207,6 +258,7 @@ static BOOL DPBridgeRunMenuItem(DPBridgeControlState *state, NSMenu *menu, NSStr
 }
 
 static BOOL DPBridgeLiftTab(DPBridgeControlState *state) {
+    if (!DPBridgeCanContinue(state)) return NO;
     NSMenu *tabs = [NSApp.mainMenu itemWithTitle:@"Tabs"].submenu;
     id<NSMenuDelegate> delegate = tabs.delegate;
     if ([delegate respondsToSelector:@selector(menuWillOpen:)]) [delegate menuWillOpen:tabs];
@@ -244,26 +296,32 @@ static void DPBridgeCloseTabs(DPBridgeControlState *state, NSArray *tabs, NSStri
 static BOOL DPBridgeClosePinnedRow(DPBridgeControlState *state, NSView *row) {
     NSView *content = DPFindView(row, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabContentView); });
     SEL click = NSSelectorFromString(@"closeButtonClicked");
-    if (![content respondsToSelector:click] || !DPBridgeCanContinue(state)) return NO;
+    if (![content respondsToSelector:click] || !DPBridgeBeginMutation(state)) return NO;
     return DPClickWithCloseStyle(content, 0, ^{
-        if (DPBridgeBeginMutation(state)) ((void (*)(id, SEL))objc_msgSend)(content, click);
+        if (DPBridgeCanContinue(state)) ((void (*)(id, SEL))objc_msgSend)(content, click);
     });
 }
 
 static void DPBridgeKeepPinnedURL(DPBridgeControlState *state, NSWindow *window, NSString *windowID, NSString *tabID,
-                                  NSString *url, NSTimeInterval deadline, DPBridgeActionReply done) {
+                                  NSString *url, BOOL replacementRequested, NSTimeInterval deadline, DPBridgeActionReply done) {
     if (!DPBridgeCanContinue(state)) return;
     id tab = DPBridgeFindTab(windowID, tabID);
     if (!tab) return done(@"Dia tab not found");
     if (url && ![DPBridgeText(tab, @selector(URL)) isEqual:url]) return done(@"The tab's URL changed while pinning");
     NSView *row = DPBridgeTabRow(window, tabID);
     NSMenu *menu = row ? DPTabContextMenu(row) : nil;
-    if (DPBridgeMenuItem(menu, @"Unpin") || DPBridgeMenuItem(menu, @"Edit Pinned Page")) {
-        DPBridgeRunMenuItem(state, menu, @"Replace Pinned URL with Current");
-        return done(nil);
+    NSString *replaceTitle = @"Replace Pinned URL with Current";
+    NSMenuItem *replace = DPBridgeMenuItem(menu, replaceTitle);
+    BOOL pinnedMenuReady = DPBridgeMenuItem(menu, @"Unpin") || DPBridgeMenuItem(menu, @"Edit Pinned Page");
+    if (!replacementRequested && replace && DPBridgeRunMenuItem(state, menu, replaceTitle)) {
+        replacementRequested = YES;
+        deadline = DPBridgeNow() + 0.4;
+    } else if (DPBridgeNow() >= deadline) {
+        if (pinnedMenuReady && !replace) return done(nil);
+        return done(replace || replacementRequested ? @"Dia pinned the tab but could not replace its pinned URL with the current page" :
+                    @"Dia pinned the tab but could not check its pinned URL");
     }
-    if (DPBridgeNow() >= deadline) return done(@"Dia pinned the tab but could not check its pinned URL");
-    DPBridgeRetry(state, ^{ DPBridgeKeepPinnedURL(state, window, windowID, tabID, url, deadline, done); });
+    DPBridgeRetry(state, ^{ DPBridgeKeepPinnedURL(state, window, windowID, tabID, url, replacementRequested, deadline, done); });
 }
 
 static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, NSString *windowID, NSString *tabID,
@@ -272,8 +330,9 @@ static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, 
     id tab = DPBridgeFindTab(windowID, tabID);
     if (!tab) return done(@"Dia tab not found");
     NSDictionary *metadata = DPBridgeModel()[@"profiles"][profileID];
+    if (!metadata) return done(@"Dia could not verify the tab's pin state");
     NSString *parent = metadata[@"parents"][tabID.lowercaseString];
-    if (metadata && state.liftedFrom && ![parent isEqual:state.liftedFrom]) state.lifted = YES;
+    if (state.originalFolderID && ![parent isEqual:state.originalFolderID]) state.observedLift = YES;
     if (DPBridgeTabIsPinned(tab, metadata, tabID) == pin) return done(nil);
     if (DPBridgeNow() >= deadline) return done(@"Dia did not change the tab's pin state");
     NSView *row = DPBridgeTabRow(window, tabID);
@@ -282,19 +341,21 @@ static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, 
     if (![parent isEqual:state.liftedFrom] && DPBridgeRunMenuItem(state, menu, pin ? @"Pin as Tab" : @"Unpin")) {
         return DPBridgeVerify(state, deadline, ^BOOL{
             id current = DPBridgeFindTab(windowID, tabID);
-            return current && DPBridgeTabIsPinned(current, DPBridgeModel()[@"profiles"][profileID], tabID) == pin;
+            NSDictionary *live = DPBridgeModel()[@"profiles"][profileID];
+            return current && live && DPBridgeTabIsPinned(current, live, tabID) == pin;
         }, @"Dia did not change the tab's pin state", ^(NSString *error) {
             if (error || !pin) return done(error);
-            DPBridgeKeepPinnedURL(state, window, windowID, tabID, url, deadline, done);
+            DPBridgeKeepPinnedURL(state, window, windowID, tabID, url, NO, DPBridgeNow() + 0.4, done);
         });
     }
     if (!selected) {
         DPBridgeSelectTab(state, window, tab);
         selected = YES;
     } else if (!row) {
-        DPBridgeRevealGroupAncestor(state, window, metadata, tabID.lowercaseString);
+        DPBridgeRevealGroupAncestor(state, window, profileID, metadata, tabID.lowercaseString);
     } else if (!pin && parent && ![parent isEqual:state.liftedFrom] && DPBridgeMenuItem(menu, @"Edit Pinned Page") &&
                DPBridgeSameID(DPActiveTabID(window), tabID) && window.isKeyWindow && DPBridgeLiftTab(state)) {
+        if (!state.originalFolderID) state.originalFolderID = parent;
         state.liftedFrom = parent;
     }
     DPBridgeRetry(state, ^{ DPBridgeSetTabPinned(state, window, windowID, tabID, profileID, pin, selected, deadline, done); });
@@ -302,14 +363,35 @@ static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, 
 
 static void DPBridgeChangeTabPin(DPBridgeControlState *state, DPBridgeAction action, NSWindow *window, NSString *windowID,
                                  NSString *tabID, NSString *profileID) {
+    if (!DPBridgeCanContinue(state)) return;
+    if (action != DPBridgePinTab) {
+        state.originalFolderID = DPBridgeModel()[@"profiles"][profileID][@"parents"][tabID.lowercaseString];
+        state.describeFailure = ^NSString *(DPBridgeControlState *currentState, NSString *error) {
+            id tab = DPBridgeFindTab(windowID, tabID);
+            if (!tab) return error;
+            NSDictionary *live = DPBridgeModel()[@"profiles"][profileID];
+            BOOL lifted = live ? currentState.originalFolderID &&
+                ![live[@"parents"][tabID.lowercaseString] isEqual:currentState.originalFolderID] : currentState.observedLift;
+            if (action == DPBridgeCloseTab) {
+                BOOL unpinned = live ? !DPBridgeTabIsPinned(tab, live, tabID) : currentState.verifiedUnpin;
+                if (unpinned) {
+                    return lifted ? @"Tab was unpinned from its folder before close failed — still open as unpinned" :
+                        @"Tab was unpinned before close failed — still open";
+                }
+                if (lifted) return live ? @"Tab was moved out of its folder before close failed — still open as pinned" :
+                    @"Tab was moved out of its folder before close failed — still open";
+            } else if (lifted) {
+                return @"Tab was moved out of its folder before unpinning failed";
+            }
+            return error;
+        };
+    }
     NSString *previousTabID = DPActiveTabID(window);
     DPBridgeSetTabPinned(state, window, windowID, tabID, profileID, action == DPBridgePinTab, NO, DPBridgeNow() + 2, ^(NSString *error) {
         if (!DPBridgeCanContinue(state)) return;
-        if (!error) {
-            state.liftedFrom = nil;
-            state.lifted = NO;
-        }
+        if (action == DPBridgeCloseTab && !error) state.verifiedUnpin = YES;
         if (previousTabID && !DPBridgeSameID(previousTabID, tabID) && DPBridgeSameID(DPActiveTabID(window), tabID)) {
+            DPBridgeRestoreAncestors(state);
             id previous = DPBridgeFindTab(windowID, previousTabID);
             if (DPBridgeBeginMutation(state)) DPFocusTab(previous);
         }
@@ -339,7 +421,7 @@ static void DPBridgeClosePinnedTab(DPBridgeControlState *state, NSWindow *window
     if (!row && metadata[@"parents"][key] && DPBridgeNow() < revealDeadline) {
         id active = DPBridgeGet(DPScriptWindow(window), @selector(activeProfile));
         if (!profile || (active && DPBridgeSameID(DPBridgeSpace(active), DPBridgeSpace(profile)))) {
-            DPBridgeRevealGroupAncestor(state, window, metadata, key);
+            DPBridgeRevealGroupAncestor(state, window, profileID, metadata, key);
         } else if (DPBridgeBeginMutation(state)) {
             DPFocusTab(profile);
         }
@@ -350,6 +432,7 @@ static void DPBridgeClosePinnedTab(DPBridgeControlState *state, NSWindow *window
 
 static void DPBridgeControlTab(DPBridgeControlState *state, DPBridgeAction action, id scriptWindow, NSWindow *window,
                                NSDictionary *params) {
+    if (!DPBridgeCanContinue(state)) return;
     NSString *windowID = params[@"windowId"], *tabID = params[@"tabId"], *profileID = params[@"profileId"];
     if (!tabID.length) return DPBridgeFinish(state, @"tabId is required");
     if ((action == DPBridgePinTab || action == DPBridgeUnpinTab) && !profileID.length)
@@ -373,25 +456,34 @@ static void DPBridgeControlTab(DPBridgeControlState *state, DPBridgeAction actio
     }
     profileID = profileID ?: @"";
     if (action == DPBridgeCloseTab) {
-        if (DPBridgeTabIsPinned(tab, model[@"profiles"][profileID], tabID))
+        NSDictionary *metadata = model[@"profiles"][profileID];
+        if (!metadata) return DPBridgeFinish(state, @"Dia could not verify the tab's pin state");
+        if (DPBridgeTabIsPinned(tab, metadata, tabID))
             return DPBridgeClosePinnedTab(state, window, windowID, tabID, targetProfile, profileID, DPBridgeNow() + 1.5);
         return DPBridgeCloseTabs(state, @[tab], windowID, ^(NSString *error) { DPBridgeFinish(state, error); });
     }
     DPBridgeChangeTabPin(state, action, window, windowID, tabID, profileID);
 }
 
-static BOOL DPBridgeGroupHasUnconfirmedTabs(NSDictionary *metadata, NSString *groupID, NSSet<NSString *> *expectedTabIDs) {
-    if (!expectedTabIDs) return NO;
+static BOOL DPBridgeGroupMembershipMatches(NSDictionary *metadata, NSString *groupID, NSSet<NSString *> *expectedTabIDs) {
     NSDictionary *parents = metadata[@"parents"], *groups = metadata[@"groups"];
+    NSArray *children = groups[groupID][@"children"];
+    if (!parents || !children || !expectedTabIDs) return NO;
+    NSSet *childTabs = [NSSet setWithArray:DPBridgeGroupMembers(groups, children)];
+    if (![childTabs isEqualToSet:expectedTabIDs]) return NO;
+    NSMutableSet *members = [NSMutableSet new];
     for (NSString *itemID in parents) {
-        if (groups[itemID] || [expectedTabIDs containsObject:itemID]) continue;
+        if (groups[itemID]) continue;
         NSMutableSet *visited = [NSMutableSet new];
         for (NSString *parent = parents[itemID]; parent && ![visited containsObject:parent]; parent = parents[parent]) {
-            if ([parent isEqual:groupID]) return YES;
+            if ([parent isEqual:groupID]) {
+                [members addObject:itemID];
+                break;
+            }
             [visited addObject:parent];
         }
     }
-    return NO;
+    return [members isEqualToSet:expectedTabIDs];
 }
 
 static void DPBridgeControlGroupRow(DPBridgeControlState *state, DPBridgeAction action, NSWindow *window, id profile,
@@ -400,14 +492,17 @@ static void DPBridgeControlGroupRow(DPBridgeControlState *state, DPBridgeAction 
     if (!DPBridgeCanContinue(state)) return;
     NSDictionary *metadata = DPBridgeModel()[@"profiles"][profileID];
     NSDictionary *group = metadata[@"groups"][groupID];
+    NSString *membershipError = pinned ? @"Folder membership changed on Mac — no tabs were closed" :
+        @"Group membership changed on Mac — the new tabs were left open";
     if (action == DPBridgeCloseGroup) {
         if (!metadata) return DPBridgeFinish(state, @"Dia could not verify the group's membership");
         if (!group) return DPBridgeFinish(state, nil);
         if ([group[@"isPinned"] boolValue] != pinned) return DPBridgeFinish(state, @"The group's pin state has changed");
-        if (DPBridgeGroupHasUnconfirmedTabs(metadata, groupID, expectedTabIDs)) {
-            return DPBridgeFinish(state, pinned ? @"Folder membership changed on Mac — no tabs were closed" :
-                                  @"Group membership changed on Mac — the new tabs were left open");
-        }
+        if (![group[@"space"] isEqual:DPBridgeSpace(profile)] ||
+            (!pinned && ![group[@"window"] isEqual:window.identifier]))
+            return DPBridgeFinish(state, @"Dia group not found in this window and profile");
+        if (!DPBridgeGroupMembershipMatches(metadata, groupID, expectedTabIDs))
+            return DPBridgeFinish(state, membershipError);
     }
     if (!window) return DPBridgeFinish(state, @"Dia window not found");
     BOOL wasExpanded = [DPBridgeExpandedGroups(window) containsObject:groupID];
@@ -418,7 +513,7 @@ static void DPBridgeControlGroupRow(DPBridgeControlState *state, DPBridgeAction 
         if (DPBridgeNow() >= deadline) return DPBridgeFinish(state, @"Dia could not show the group header");
         id active = DPBridgeGet(DPScriptWindow(window), @selector(activeProfile));
         if (active && DPBridgeSameID(DPBridgeSpace(active), DPBridgeSpace(profile))) {
-            DPBridgeRevealGroupAncestor(state, window, metadata, groupID);
+            DPBridgeRevealGroupAncestor(state, window, profileID, metadata, groupID);
         } else if (DPBridgeBeginMutation(state)) {
             DPFocusTab(profile);
         }
@@ -433,17 +528,17 @@ static void DPBridgeControlGroupRow(DPBridgeControlState *state, DPBridgeAction 
             return [DPBridgeExpandedGroups(window) containsObject:groupID] != wasExpanded;
         }, @"Dia did not change the folder's expansion", done);
     }
+    if (!DPBridgeCanContinue(state)) return;
     NSMenu *menu = DPBridgeFolderMenu(folder);
     if (pinned != ([menu itemWithTitle:@"Unpin"] != nil)) return done(@"The group's pin state has changed");
     if (action == DPBridgeCloseGroup) {
         NSDictionary *live = DPBridgeModel()[@"profiles"][profileID];
         NSDictionary *liveGroup = live[@"groups"][groupID];
-        if (!live || !liveGroup || [liveGroup[@"isPinned"] boolValue] != pinned)
-            return done(@"Dia could not verify the group's pin state");
-        if (DPBridgeGroupHasUnconfirmedTabs(live, groupID, expectedTabIDs)) {
-            return done(pinned ? @"Folder membership changed on Mac — no tabs were closed" :
-                        @"Group membership changed on Mac — the new tabs were left open");
-        }
+        if (!liveGroup || [liveGroup[@"isPinned"] boolValue] != pinned ||
+            ![liveGroup[@"space"] isEqual:DPBridgeSpace(profile)] ||
+            (!pinned && ![liveGroup[@"window"] isEqual:window.identifier]))
+            return done(@"Dia could not verify the group's location and pin state");
+        if (!DPBridgeGroupMembershipMatches(live, groupID, expectedTabIDs)) return done(membershipError);
     }
     NSString *title = action == DPBridgeUngroup ? @"Separate Tabs" : pinned ? @"Delete" : @"Close";
     if (!DPBridgeRunMenuItem(state, menu, title)) return done(@"Dia does not support this group action");
@@ -510,8 +605,8 @@ static void DPBridgeRunGroupAction(DPBridgeControlState *state, DPBridgeAction a
         id properties = [objc_getClass(DPDiaTabGroupProperties) new];
         if (![properties respondsToSelector:@selector(setCollapsed:)] || ![delegate respondsToSelector:selector])
             return DPBridgeFinish(state, @"Dia cannot change this group's expansion");
-        ((void (*)(id, SEL, id))objc_msgSend)(properties, @selector(setCollapsed:), @(collapsed));
         if (!DPBridgeBeginMutation(state)) return;
+        ((void (*)(id, SEL, id))objc_msgSend)(properties, @selector(setCollapsed:), @(collapsed));
         if (collapsed) DPFoldedAt = CACurrentMediaTime();
         void (*update)(id, SEL, id, NSString *, id, void (^)(id)) = (void *)objc_msgSend;
         return update(delegate, selector, browser, groupID, properties, ^(id result) {
@@ -525,14 +620,17 @@ static void DPBridgeRunGroupAction(DPBridgeControlState *state, DPBridgeAction a
     }
     NSDictionary *metadata = DPBridgeModel()[@"profiles"][profileID];
     NSString *key = groupID.lowercaseString;
-    if ([metadata[@"groups"][key][@"isPinned"] boolValue])
+    NSDictionary *liveGroup = metadata[@"groups"][key];
+    if ([liveGroup[@"isPinned"] boolValue])
         return DPBridgeFinish(state, @"The group's pin state has changed");
-    if (!sessions) return DPBridgeFinish(state, @"Dia could not read the group's membership");
-    if (DPBridgeGroupHasUnconfirmedTabs(metadata, key, expectedTabIDs))
-        return DPBridgeFinish(state, @"Group membership changed on Mac — no tabs were closed");
+    if (!sessions || ![liveGroup[@"window"] isEqual:windowID] || ![liveGroup[@"space"] isEqual:DPBridgeSpace(profile)])
+        return DPBridgeFinish(state, @"Dia could not verify the group's membership");
+    NSString *membershipError = @"Group membership changed on Mac — no tabs were closed";
+    if (!DPBridgeGroupMembershipMatches(metadata, key, expectedTabIDs)) return DPBridgeFinish(state, membershipError);
     NSSet *memberSessions = [NSSet setWithArray:sessions];
     NSMutableSet *unmatched = [memberSessions mutableCopy];
     NSMutableArray *tabs = [NSMutableArray new];
+    NSMutableSet *selectedIDs = [NSMutableSet new];
     for (id tab in DPAppleScriptTabs(profile)) {
         NSString *tabID = DPBridgeText(tab, @selector(tabId));
         if (!tabID.length) continue;
@@ -541,14 +639,13 @@ static void DPBridgeRunGroupAction(DPBridgeControlState *state, DPBridgeAction a
         if (sid > 0) [matching addObject:@(sid)];
         [matching intersectSet:memberSessions];
         if (!matching.count) continue;
-        if (expectedTabIDs && ![expectedTabIDs containsObject:tabID.lowercaseString])
-            return DPBridgeFinish(state, @"Group membership changed on Mac — no tabs were closed");
         if (DPBridgeTabIsPinned(tab, metadata, tabID)) return DPBridgeFinish(state, @"The group contains a pinned tab");
         if (![matching isSubsetOfSet:unmatched]) return DPBridgeFinish(state, @"Dia could not uniquely identify every group member");
         [unmatched minusSet:matching];
+        [selectedIDs addObject:tabID.lowercaseString];
         [tabs addObject:tab];
     }
-    if (unmatched.count) return DPBridgeFinish(state, @"Dia could not identify every group member");
+    if (unmatched.count || ![selectedIDs isEqualToSet:expectedTabIDs]) return DPBridgeFinish(state, membershipError);
     DPBridgeCloseTabs(state, tabs, windowID, ^(NSString *error) {
         if (error) return DPBridgeFinish(state, error);
         if (!DPBridgeCanContinue(state)) return;
@@ -569,12 +666,14 @@ static void DPBridgeRunGroupAction(DPBridgeControlState *state, DPBridgeAction a
 
 static void DPBridgeControlGroup(DPBridgeControlState *state, DPBridgeAction action, id scriptWindow, NSWindow *window,
                                  NSDictionary *params) {
+    if (!DPBridgeCanContinue(state)) return;
     NSString *windowID = params[@"windowId"], *groupID = params[@"groupId"], *profileID = params[@"profileId"];
     if (!groupID.length || !profileID.length) return DPBridgeFinish(state, @"groupId and profileId are required");
     NSString *windowPrefix = [windowID stringByAppendingString:@"::"];
     if ([groupID hasPrefix:windowPrefix]) groupID = [groupID substringFromIndex:windowPrefix.length];
     groupID = groupID.lowercaseString;
     NSString *pinnedParam = params[@"isPinned"], *collapsedParam = params[@"collapsed"], *members = params[@"expectedTabIds"];
+    if (action == DPBridgeCloseGroup && !members) return DPBridgeFinish(state, @"expectedTabIds is required for group deletion");
     if (action == DPBridgeCloseGroup && ![@[@"0", @"1"] containsObject:pinnedParam ?: @""])
         return DPBridgeFinish(state, @"isPinned must be 0 or 1");
     if (collapsedParam && ![@[@"0", @"1"] containsObject:collapsedParam])
@@ -655,6 +754,7 @@ BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *par
     if (!methods) methods = @[@"focusTab", @"closeTab", @"pinTab", @"unpinTab", @"closeTabGroup", @"ungroupTabGroup", @"toggleCollapseTabGroup"];
     NSUInteger action = [methods indexOfObject:method];
     if (action == NSNotFound) return NO;
+    uint64_t startGen = DPBridgeGeneration;
     DPBridgeRunCommand(params[@"commandId"], ^(DPBridgeActionReply done) {
         NSString *windowID = params[@"windowId"];
         if (!windowID.length) return done(@"windowId is required");
@@ -662,12 +762,14 @@ BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *par
         NSWindow *window = DPBridgeWindow(windowID);
         if (!scriptWindow || !window || DPBridgeIsPrivateWindow(scriptWindow, window)) return done(@"Dia window not found");
         DPBridgeControlState *state = [DPBridgeControlState new];
+        state.generation = startGen;
         state.deadline = DPBridgeNow() + 5;
+        state.window = window;
         state.reply = done;
+        if (!DPBridgeActiveControls) DPBridgeActiveControls = [NSMutableSet new];
+        [DPBridgeActiveControls addObject:state];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            if (!state.reply) return;
-            state.cancelled = YES;
-            DPBridgeFinish(state, @"Dia did not complete the action");
+            DPBridgeCanContinue(state);
         });
         if (action <= DPBridgeUnpinTab) DPBridgeControlTab(state, action, scriptWindow, window, params);
         else DPBridgeControlGroup(state, action, scriptWindow, window, params);

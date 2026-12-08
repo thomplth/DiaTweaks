@@ -4,6 +4,8 @@ typedef void (^DPBridgeReply)(NSDictionary *response);
 typedef void (^DPBridgeRequest)(NSDictionary *request, DPBridgeReply reply);
 typedef void (^DPBridgeActionReply)(NSString *error);
 
+extern _Atomic(uint64_t) DPBridgeGeneration;
+
 BOOL DPBridgeListen(NSString *path, DPBridgeRequest request, void (^clientCountChanged)(NSUInteger));
 void DPBridgeStop(void);
 void DPBridgeSendChanged(void);
@@ -22,8 +24,10 @@ NSSet<NSString *> *DPBridgeExpandedGroups(NSWindow *window);
 NSString *DPBridgeGroupViewID(NSView *view);
 NSDictionary<NSString *, NSString *> *DPBridgeProfileIDs(NSDictionary *model);
 NSString *DPBridgeProfileID(id profile, NSDictionary<NSString *, NSString *> *ids);
+NSArray<NSString *> *DPBridgeGroupMembers(NSDictionary *groups, NSArray *children);
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot));
 void DPBridgeMarkChanged(void);
 void DPBridgeInstallControls(void);
+void DPBridgeCancelControls(void);
 void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), DPBridgeActionReply reply);
 BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply done);

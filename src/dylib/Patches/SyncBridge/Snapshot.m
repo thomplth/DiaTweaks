@@ -97,7 +97,7 @@ NSString *DPBridgeProfileID(id profile, NSDictionary<NSString *, NSString *> *id
 @implementation DPBridgeProfileSnapshot
 @end
 
-static NSArray<NSString *> *DPBridgeGroupMembers(NSDictionary *groups, NSArray *children) {
+NSArray<NSString *> *DPBridgeGroupMembers(NSDictionary *groups, NSArray *children) {
     NSMutableOrderedSet *members = [NSMutableOrderedSet orderedSet];
     NSMutableArray<NSString *> *pending = [NSMutableArray arrayWithArray:children.reverseObjectEnumerator.allObjects];
     NSMutableSet *visited = [NSMutableSet new];
@@ -130,10 +130,11 @@ static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger in
     result.groups = [NSMutableDictionary new];
     NSMutableArray *tabs = [NSMutableArray new];
     NSArray *scriptTabs = DPAppleScriptTabs(profile);
+    BOOL profilePartial = !metadata || !space.length || !scriptTabs;
     for (NSUInteger i = 0; i < scriptTabs.count; i++) {
         id tab = scriptTabs[i];
         NSString *tabID = DPBridgeText(tab, @selector(tabId));
-        if (!tabID.length) continue;
+        if (!tabID.length) { profilePartial = YES; continue; }
         NSString *key = tabID.lowercaseString;
         BOOL favorite = [tab respondsToSelector:@selector(isPinned)] && DPMsgBool(tab, @selector(isPinned));
         BOOL isPinned = favorite || [pinned containsObject:key];
@@ -174,7 +175,7 @@ static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger in
         result.groups[key] = raw;
     }
     result.payload = [@{@"profileId": profileID, @"name": DPBridgeText(profile, @selector(name)) ?: @"", @"index": @(index),
-                        @"isActive": @(active), @"tabs": tabs, @"groups": @[]} mutableCopy];
+                        @"isActive": @(active), @"isPartial": @(profilePartial), @"tabs": tabs, @"groups": @[]} mutableCopy];
     return result;
 }
 
@@ -217,7 +218,7 @@ static void DPBridgeMergeGroup(id info, NSArray<DPBridgeProfileSnapshot *> *prof
 
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
     NSDictionary *model = DPBridgeModel(), *profileIDs = DPBridgeProfileIDs(model);
-    BOOL hasTabMetadata = NO;
+    BOOL missingProfiles = NO;
     NSMutableArray *windows = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSArray<DPBridgeProfileSnapshot *> *> *profilesByWindow = [NSMutableDictionary new];
     for (id window in DPAppleScriptWindows()) {
@@ -236,31 +237,36 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
             BOOL active = activeSpace ? [DPBridgeSpace(profile) isEqualToString:activeSpace]
                 : activeIndex ? [activeIndex unsignedIntegerValue] == index : [DPBridgeText(profile, @selector(name)) isEqual:activeName];
             DPBridgeProfileSnapshot *result = DPBridgeCaptureProfile(profile, index, active, windowID, model, profileIDs, expanded);
-            if (model[@"profiles"][result.payload[@"profileId"]]) hasTabMetadata = YES;
+            if (!native) result.payload[@"isPartial"] = @YES;
             [profiles addObject:result];
             [rawProfiles addObject:result.payload];
         }
+        if (!profiles.count) missingProfiles = YES;
         profilesByWindow[windowID] = profiles;
         [windows addObject:@{@"windowId": windowID, @"title": DPBridgeText(window, @selector(name)) ?: native.title ?: @"",
                              @"activeProfileName": activeName, @"isFocused": @(native.isKeyWindow), @"profiles": rawProfiles}];
     }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:@{
         @"protocolVersion": @1,
+        @"capabilities": @[@"guardedDelete", @"explicitCollapse"],
         @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"capturedAt": @(NSDate.date.timeIntervalSince1970),
         @"windows": windows
     }];
-    __block BOOL partial = windows.count && !hasTabMetadata;
-    __block NSUInteger pending = 0;
+    NSMutableArray<NSArray<DPBridgeProfileSnapshot *> *> *pending = [NSMutableArray new];
     __block BOOL finished = NO;
-    void (^finish)(BOOL) = ^(BOOL timedOut) {
+    void (^finish)(void) = ^{
         if (finished) return;
         finished = YES;
-        if (partial || timedOut) snapshot[@"isPartial"] = @YES;
+        for (NSArray *matching in pending) for (DPBridgeProfileSnapshot *profile in matching) profile.payload[@"isPartial"] = @YES;
+        [pending removeAllObjects];
+        BOOL partial = missingProfiles;
         for (NSArray *profiles in profilesByWindow.allValues) for (DPBridgeProfileSnapshot *profile in profiles) {
+            partial |= [profile.payload[@"isPartial"] boolValue];
             NSArray *keys = [profile.groups.allKeys sortedArrayUsingSelector:@selector(compare:)];
             profile.payload[@"groups"] = [profile.groups objectsForKeys:keys notFoundMarker:@{}];
         }
+        snapshot[@"isPartial"] = @(partial);
         reply(snapshot);
     };
     for (id browser in DPTrackedBrowsers()) {
@@ -275,7 +281,7 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
             if (DPBridgeBrowserMatchesProfile(browser, profile.payload[@"profileId"], profile.payload[@"name"])) [matching addObject:profile];
         }
         if (!matching.count) continue;
-        pending++;
+        [pending addObject:matching];
         void (*ask)(id, SEL, id, void (^)(NSArray *)) = (void *)objc_msgSend;
         ask(delegate, @selector(browser:getAllTabGroupsWithCompletion:), browser, ^(NSArray *groups) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -283,12 +289,13 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
                 if ([groups isKindOfClass:NSArray.class]) {
                     for (id group in groups) DPBridgeMergeGroup(group, matching);
                 } else {
-                    partial = YES;
+                    for (DPBridgeProfileSnapshot *profile in matching) profile.payload[@"isPartial"] = @YES;
                 }
-                if (--pending == 0) finish(NO);
+                [pending removeObjectIdenticalTo:matching];
+                if (!pending.count) finish();
             });
         });
     }
-    if (!pending) return finish(NO);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ finish(YES); });
+    if (!pending.count) return finish();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), finish);
 }

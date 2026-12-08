@@ -2,6 +2,8 @@
 
 extern DPPatch DPSyncBridge;
 
+_Atomic(uint64_t) DPBridgeGeneration;
+
 static BOOL DPBridgeLaunched, DPBridgeServing;
 static dispatch_source_t DPBridgeObserver;
 static BOOL DPBridgeCreatingWindow;
@@ -118,8 +120,8 @@ static void DPBridgeMakeTab(NSString *windowID, NSString *profileName, NSURL *ur
 }
 
 static void DPBridgeOpenWhenReady(NSString *name, NSString *identifier, NSURL *url, BOOL focus,
-                                  NSTimeInterval deadline, void (^done)(NSString *)) {
-    if (!DPBridgeServing) return done(@"Sync Bridge is disabled");
+                                  uint64_t generation, NSTimeInterval deadline, void (^done)(NSString *)) {
+    if (!DPBridgeServing || DPBridgeGeneration != generation) return done(@"Sync Bridge is disabled");
     NSDictionary *ids = DPBridgeProfileIDs(DPBridgeModel());
     NSString *windowID = nil, *profileName = nil;
     NSInteger best = 0;
@@ -163,11 +165,11 @@ static void DPBridgeOpenWhenReady(NSString *name, NSString *identifier, NSURL *u
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        DPBridgeOpenWhenReady(name, identifier, url, focus, deadline, done);
+        DPBridgeOpenWhenReady(name, identifier, url, focus, generation, deadline, done);
     });
 }
 
-static void DPBridgeOpen(NSDictionary<NSString *, NSString *> *params, void (^done)(NSString *error)) {
+static void DPBridgeOpen(NSDictionary<NSString *, NSString *> *params, uint64_t generation, void (^done)(NSString *error)) {
     NSString *name = params[@"profileName"], *identifier = params[@"profileId"], *focus = params[@"focus"];
     NSString *address = params[@"url"];
     NSURL *url = address.length ? [NSURL URLWithString:address] : nil;
@@ -175,11 +177,11 @@ static void DPBridgeOpen(NSDictionary<NSString *, NSString *> *params, void (^do
         return done(@"A valid URL is required");
     if (!name.length && !identifier.length) return done(@"A profileId or profileName is required");
     if (focus && ![focus isEqualToString:@"0"] && ![focus isEqualToString:@"1"]) return done(@"focus must be 0 or 1");
-    DPBridgeOpenWhenReady(name, identifier, url, ![focus isEqualToString:@"0"],
+    DPBridgeOpenWhenReady(name, identifier, url, ![focus isEqualToString:@"0"], generation,
                           NSProcessInfo.processInfo.systemUptime + 3, done);
 }
 
-static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply) {
+static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply, uint64_t generation) {
     NSString *requestID = request[@"id"], *method = request[@"method"];
     NSDictionary *params = request[@"params"];
     void (^done)(NSString *) = ^(NSString *error) {
@@ -192,13 +194,14 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply) {
     for (id value in params.allValues) if (![value isKindOfClass:NSString.class]) return done(@"params must contain string values");
     if ([method isEqualToString:@"ping"]) return done(nil);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!DPBridgeServing) return done(@"Sync Bridge is disabled");
+        if (!DPBridgeServing || DPBridgeGeneration != generation) return done(@"Sync Bridge is disabled");
         if ([method isEqualToString:@"snapshot"]) return DPBridgeTakeSnapshot(^(NSDictionary *snapshot) {
             reply(@{@"type": @"response", @"id": requestID, @"ok": @YES, @"snapshot": snapshot});
         });
         if ([method isEqualToString:@"openInProfile"]) {
             return DPBridgeRunCommand(params[@"commandId"], ^(DPBridgeActionReply complete) {
-                DPBridgeOpen(params, ^(NSString *error) {
+                DPBridgeOpen(params, generation, ^(NSString *error) {
+                    if (DPBridgeGeneration != generation) return complete(@"Sync Bridge is disabled");
                     DPBridgeMarkChanged();
                     complete(error);
                 });
@@ -209,12 +212,18 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply) {
     });
 }
 
+static void DPBridgeStopServing(void) {
+    ++DPBridgeGeneration;
+    DPBridgeStop();
+}
+
 static void DPBridgeShutDown(void) {
     DPBridgeServing = NO;
+    DPBridgeCancelControls();
     DPBridgeCreatingWindow = NO;
     DPBridgeObserve(0);
     DPBridgeSnapshotReplies = nil;
-    DPBridgeStop();
+    DPBridgeStopServing();
 }
 
 static void DPApplySyncBridge(DPPatch *patch) {
@@ -222,10 +231,13 @@ static void DPApplySyncBridge(DPPatch *patch) {
     if (!patch->on) return DPBridgeShutDown();
     if (DPBridgeServing) return;
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/DiaPatches/sync.sock"];
+    uint64_t generation = DPBridgeGeneration;
     DPBridgeServing = DPBridgeListen(path, ^(NSDictionary *request, DPBridgeReply reply) {
-        DPBridgeHandle(request, reply);
+        DPBridgeHandle(request, reply, generation);
     }, ^(NSUInteger count) {
-        dispatch_async(dispatch_get_main_queue(), ^{ DPBridgeObserve(count); });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (DPBridgeGeneration == generation) DPBridgeObserve(count);
+        });
     });
     if (!DPBridgeServing) NSLog(@"DiaPatches: could not listen on %@", path);
 }
@@ -241,7 +253,10 @@ static void DPInstallSyncBridge(void) {
         DPBridgeLaunched = YES;
         DPApplySyncBridge(&DPSyncBridge);
     });
-    DPOnQuit(^{ DPBridgeStop(); });
+    DPOnQuit(^{
+        if (NSThread.isMainThread) DPBridgeShutDown();
+        else DPBridgeStopServing();
+    });
 }
 
 DP_PATCH(DPSyncBridge) {
