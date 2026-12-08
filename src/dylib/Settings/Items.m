@@ -78,7 +78,12 @@ NSString *DPWhyHiddenBy(DPPatch *disabler) {
 NSString *DPWhyHidden(DPPatch *patch) { return DPShownOn(patch) ? DPWhyHiddenBy(DPPatchNamed(patch->disabledBy)) : nil; }
 
 NSURL *DPWikiURL(DPPatch *patch) {
-    if (patch->page) return [NSURL URLWithString:patch->page];
+    if (patch->page) {
+        NSURL *url = [NSURL URLWithString:patch->page];
+        if (url.scheme) return url;
+        NSString *root = @"https://github.com/thomplth/DiaTweaks/blob/main/docs/tweaks/";
+        return [NSURL URLWithString:[NSString stringWithFormat:@"%@%@.md", root, patch->page]];
+    }
     if (DPIsLocalPatch(patch)) return nil;
     NSString *page = [patch->title stringByReplacingOccurrencesOfString:@" " withString:@"-"];
     return [NSURL URLWithString:[@"https://github.com/JaceThings/DiaTweaks/wiki/" stringByAppendingString:page]];

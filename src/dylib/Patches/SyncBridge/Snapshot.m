@@ -1,0 +1,241 @@
+#import "SyncBridge.h"
+#import "Patches/CommandBar/Tabs.h"
+#import <objc/message.h>
+
+id DPBridgeGet(id object, SEL selector) { return [object respondsToSelector:selector] ? DPMsg(object, selector) : nil; }
+NSString *DPBridgeText(id object, SEL selector) { return DPText(DPBridgeGet(object, selector)); }
+
+NSArray *DPBridgeProfiles(id window) {
+    id profiles = DPBridgeGet(window, @selector(appleScriptProfiles));
+    return [profiles isKindOfClass:NSArray.class] ? profiles : @[];
+}
+
+NSWindow *DPBridgeWindow(NSString *windowID) {
+    for (NSWindow *window in NSApp.windows) if ([window.identifier isEqualToString:windowID]) return window;
+    return nil;
+}
+
+static NSDictionary<NSString *, NSString *> *DPLocalProfileIDs(void) {
+    static NSDate *loaded;
+    static NSDictionary *ids;
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Dia/User Data/Local State"];
+    NSDate *modified = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileModificationDate;
+    if (!modified) return @{};
+    if ([modified isEqual:loaded]) return ids;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id state = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    id profiles = [state isKindOfClass:NSDictionary.class] ? state[@"profile"] : nil;
+    id cache = [profiles isKindOfClass:NSDictionary.class] ? profiles[@"info_cache"] : nil;
+    if (![cache isKindOfClass:NSDictionary.class]) return @{};
+    NSMutableDictionary *names = [NSMutableDictionary new];
+    NSMutableSet *ambiguous = [NSMutableSet new];
+    for (NSString *identifier in cache) {
+        id entry = cache[identifier];
+        if (![entry isKindOfClass:NSDictionary.class] || [entry[@"is_omitted"] isEqual:@YES]) continue;
+        NSString *name = [entry[@"name"] isKindOfClass:NSString.class] ? entry[@"name"] : nil;
+        if (!name.length) continue;
+        if (names[name]) [ambiguous addObject:name];
+        names[name] = identifier;
+    }
+    [names removeObjectsForKeys:ambiguous.allObjects];
+    loaded = modified;
+    ids = names;
+    return ids;
+}
+
+NSDictionary<NSString *, NSString *> *DPBridgeProfileIDs(NSDictionary *model) { return model[@"spaces"] ?: @{}; }
+
+NSString *DPBridgeProfileID(id profile, NSDictionary<NSString *, NSString *> *ids) {
+    NSString *space = DPBridgeSpace(profile), *name = DPBridgeText(profile, @selector(name)) ?: @"";
+    return ids[space ?: @""] ?: DPLocalProfileIDs()[name] ?: name;
+}
+
+@interface DPBridgeProfileSnapshot : NSObject
+@property(nonatomic, strong) NSMutableDictionary *payload;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *tabsByID;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableDictionary *> *tabsBySession;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *groups;
+@end
+
+@implementation DPBridgeProfileSnapshot
+@end
+
+static NSArray<NSString *> *DPBridgeGroupMembers(NSDictionary *groups, NSArray *children) {
+    NSMutableOrderedSet *members = [NSMutableOrderedSet orderedSet];
+    NSMutableArray<NSString *> *pending = [NSMutableArray arrayWithArray:children.reverseObjectEnumerator.allObjects];
+    NSMutableSet *visited = [NSMutableSet new];
+    while (pending.count) {
+        NSString *identifier = pending.lastObject.lowercaseString;
+        [pending removeLastObject];
+        if ([visited containsObject:identifier]) continue;
+        [visited addObject:identifier];
+        NSDictionary *child = groups[identifier];
+        if (child) [pending addObjectsFromArray:[child[@"children"] reverseObjectEnumerator].allObjects];
+        else [members addObject:identifier];
+    }
+    return members.array;
+}
+
+static NSNumber *DPBridgeGroupPinned(NSArray<NSDictionary *> *tabs, NSNumber *whenEmpty) {
+    if (!tabs.count) return whenEmpty ?: @NO;
+    for (NSDictionary *tab in tabs) if (![tab[@"isPinned"] boolValue]) return @NO;
+    return @YES;
+}
+
+static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger index, BOOL active, NSString *windowID,
+                                                        NSDictionary *model, NSDictionary *ids, NSSet *expanded) {
+    NSString *profileID = DPBridgeProfileID(profile, ids), *space = DPBridgeSpace(profile);
+    NSDictionary *metadata = model[@"profiles"][profileID];
+    NSSet *pinned = [NSSet setWithArray:metadata[@"pinned"] ?: @[]];
+    DPBridgeProfileSnapshot *result = [DPBridgeProfileSnapshot new];
+    result.tabsByID = [NSMutableDictionary new];
+    result.tabsBySession = [NSMutableDictionary new];
+    result.groups = [NSMutableDictionary new];
+    NSMutableArray *tabs = [NSMutableArray new];
+    NSArray *scriptTabs = DPAppleScriptTabs(profile);
+    for (NSUInteger i = 0; i < scriptTabs.count; i++) {
+        id tab = scriptTabs[i];
+        NSString *tabID = DPBridgeText(tab, @selector(tabId));
+        if (!tabID.length) continue;
+        NSString *key = tabID.lowercaseString;
+        BOOL favorite = [tab respondsToSelector:@selector(isPinned)] && DPMsgBool(tab, @selector(isPinned));
+        BOOL isPinned = favorite || [pinned containsObject:key];
+        BOOL focused = [tab respondsToSelector:@selector(isFocused)] && DPMsgBool(tab, @selector(isFocused));
+        NSMutableDictionary *raw = [@{@"tabId": tabID, @"title": DPBridgeText(tab, @selector(title)) ?: @"",
+                                      @"url": DPBridgeText(tab, @selector(URL)) ?: @"", @"isPinned": @(isPinned), @"isFavorite": @(favorite),
+                                      @"isFocused": @(focused),
+                                      @"orderIndex": @(i)} mutableCopy];
+        long long sessionID = DPLongID(tabID);
+        NSArray *sessions = metadata[@"sessions"][key] ?: @[];
+        if (sessionID > 0) result.tabsBySession[@(sessionID)] = raw;
+        for (NSNumber *session in sessions) result.tabsBySession[session] = raw;
+        raw[@"sessionId"] = sessionID > 0 ? @(sessionID) : sessions.firstObject;
+        result.tabsByID[key] = raw;
+        [tabs addObject:raw];
+    }
+    NSDictionary *groups = metadata[@"groups"];
+    for (NSString *key in groups) {
+        NSDictionary *group = groups[key];
+        if (![group[@"space"] isEqual:space] || ([group[@"window"] length] && ![group[@"window"] isEqual:windowID])) continue;
+        NSMutableArray *members = [NSMutableArray new];
+        NSMutableArray *tabIDs = [NSMutableArray new];
+        NSMutableOrderedSet *sessionIDs = [NSMutableOrderedSet orderedSet];
+        for (NSString *tabID in DPBridgeGroupMembers(groups, group[@"children"])) {
+            NSMutableDictionary *tab = result.tabsByID[tabID];
+            if (!tab) continue;
+            [tabIDs addObject:tab[@"tabId"]];
+            [members addObject:tab];
+            [sessionIDs addObjectsFromArray:metadata[@"sessions"][tabID] ?: (tab[@"sessionId"] ? @[tab[@"sessionId"]] : @[])];
+            if ([metadata[@"parents"][tabID] isEqual:key]) tab[@"groupId"] = group[@"groupId"];
+        }
+        BOOL collapsed = ![expanded containsObject:key];
+        result.groups[key] = @{@"groupId": group[@"groupId"], @"title": group[@"title"], @"colorIndex": group[@"colorIndex"],
+                               @"collapsed": @(collapsed), @"isPinned": DPBridgeGroupPinned(members, group[@"isPinned"]),
+                               @"tabIds": tabIDs, @"tabSessionIds": sessionIDs.array};
+    }
+    result.payload = [@{@"profileId": profileID, @"name": DPBridgeText(profile, @selector(name)) ?: @"", @"index": @(index),
+                        @"isActive": @(active), @"tabs": tabs, @"groups": @[]} mutableCopy];
+    return result;
+}
+
+static void DPBridgeMergeGroup(id info, NSArray<DPBridgeProfileSnapshot *> *profiles) {
+    NSString *groupID = DPBridgeText(info, @selector(groupId));
+    if (!groupID.length) return;
+    NSMutableOrderedSet *sessions = [NSMutableOrderedSet orderedSet];
+    id values = DPBridgeGet(info, @selector(tabSessionIds));
+    for (id value in [values isKindOfClass:NSArray.class] ? values : @[]) {
+        long long sid = DPLongID(value);
+        if (sid > 0) [sessions addObject:@(sid)];
+    }
+    NSString *key = groupID.lowercaseString;
+    for (DPBridgeProfileSnapshot *profile in profiles) {
+        NSDictionary *known = profile.groups[key];
+        NSMutableOrderedSet *tabIDs = [NSMutableOrderedSet orderedSetWithArray:known[@"tabIds"] ?: @[]];
+        for (NSNumber *session in sessions) {
+            NSDictionary *tab = profile.tabsBySession[session];
+            if (tab) [tabIDs addObject:tab[@"tabId"]];
+        }
+        if (!known && !tabIDs.count && profiles.count != 1) continue;
+        NSMutableArray *members = [NSMutableArray new];
+        for (NSString *tabID in tabIDs) {
+            NSMutableDictionary *tab = profile.tabsByID[tabID.lowercaseString];
+            if (!tab) continue;
+            NSString *parent = [tab[@"groupId"] lowercaseString];
+            if (!parent || [parent isEqual:key]) tab[@"groupId"] = groupID;
+            [members addObject:tab];
+        }
+        NSInteger color = [info respondsToSelector:@selector(color)] ? ((NSInteger (*)(id, SEL))objc_msgSend)(info, @selector(color)) : 0;
+        BOOL collapsed = [info respondsToSelector:@selector(collapsed)] && DPMsgBool(info, @selector(collapsed));
+        profile.groups[key] = @{@"groupId": groupID, @"title": DPBridgeText(info, @selector(title)) ?: @"", @"colorIndex": @(color),
+                                 @"collapsed": @(collapsed), @"isPinned": DPBridgeGroupPinned(members, known[@"isPinned"]),
+                                 @"tabIds": tabIDs.array, @"tabSessionIds": sessions.array};
+    }
+}
+
+void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
+    NSDictionary *model = DPBridgeModel(), *profileIDs = DPBridgeProfileIDs(model);
+    NSMutableArray *windows = [NSMutableArray new];
+    NSMutableDictionary<NSString *, NSArray<DPBridgeProfileSnapshot *> *> *profilesByWindow = [NSMutableDictionary new];
+    for (id window in DPAppleScriptWindows()) {
+        NSString *windowID = DPBridgeText(window, @selector(windowId));
+        if (!windowID.length) continue;
+        NSWindow *native = DPBridgeWindow(windowID);
+        id activeProfile = DPBridgeGet(window, @selector(activeProfile));
+        NSString *activeSpace = activeProfile ? DPBridgeSpace(activeProfile) : nil;
+        id activeIndex = DPValueForKey(activeProfile, @"orderedIndex");
+        NSString *activeName = DPBridgeText(activeProfile, @selector(name)) ?: @"";
+        NSSet *expanded = native ? DPBridgeExpandedGroups(native) : [NSSet set];
+        NSMutableArray *profiles = [NSMutableArray new], *rawProfiles = [NSMutableArray new];
+        for (id profile in DPBridgeProfiles(window)) {
+            NSUInteger index = profiles.count + 1;
+            BOOL active = activeSpace ? [DPBridgeSpace(profile) isEqualToString:activeSpace]
+                : activeIndex ? [activeIndex unsignedIntegerValue] == index : [DPBridgeText(profile, @selector(name)) isEqual:activeName];
+            DPBridgeProfileSnapshot *result = DPBridgeCaptureProfile(profile, index, active, windowID, model, profileIDs, expanded);
+            [profiles addObject:result];
+            [rawProfiles addObject:result.payload];
+        }
+        profilesByWindow[windowID] = profiles;
+        [windows addObject:@{@"windowId": windowID, @"title": DPBridgeText(window, @selector(name)) ?: native.title ?: @"",
+                             @"activeProfileName": activeName, @"isFocused": @(native.isKeyWindow), @"profiles": rawProfiles}];
+    }
+    NSDictionary *snapshot = @{@"protocolVersion": @1, @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
+                               @"capturedAt": @(NSDate.date.timeIntervalSince1970), @"windows": windows};
+    __block NSUInteger pending = 0;
+    __block BOOL finished = NO;
+    void (^finish)(void) = ^{
+        if (finished) return;
+        finished = YES;
+        for (NSArray *profiles in profilesByWindow.allValues) for (DPBridgeProfileSnapshot *profile in profiles) {
+            NSArray *keys = [profile.groups.allKeys sortedArrayUsingSelector:@selector(compare:)];
+            profile.payload[@"groups"] = [profile.groups objectsForKeys:keys notFoundMarker:@{}];
+        }
+        reply(snapshot);
+    };
+    for (id browser in DPTrackedBrowsers()) {
+        id delegate = DPGroupingDelegate(browser);
+        if (![delegate respondsToSelector:@selector(browser:getAllTabGroupsWithCompletion:)]) continue;
+        NSWindow *native = DPBrowserWindow(browser);
+        NSArray *profiles = profilesByWindow[native.identifier ?: DPBridgeText(browser, @selector(windowIdentifier)) ?: @""];
+        if (!profiles.count) continue;
+        id context = DPBridgeGet(browser, @selector(context));
+        NSString *directory = DPBridgeText(DPBridgeGet(context, @selector(id)), @selector(directoryBasename));
+        NSString *name = DPBridgeText(context, @selector(userVisibleName));
+        NSMutableArray *matching = [NSMutableArray new];
+        for (DPBridgeProfileSnapshot *profile in profiles) {
+            NSString *identifier = profile.payload[@"profileId"], *profileName = profile.payload[@"name"];
+            if ([identifier isEqual:directory] || ([identifier isEqual:profileName] && [profileName isEqual:name])) [matching addObject:profile];
+        }
+        if (!matching.count) continue;
+        pending++;
+        void (*ask)(id, SEL, id, void (^)(NSArray *)) = (void *)objc_msgSend;
+        ask(delegate, @selector(browser:getAllTabGroupsWithCompletion:), browser, ^(NSArray *groups) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (finished) return;
+                for (id group in [groups isKindOfClass:NSArray.class] ? groups : @[]) DPBridgeMergeGroup(group, matching);
+                if (--pending == 0) finish();
+            });
+        });
+    }
+    if (!pending) return finish();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), finish);
+}
