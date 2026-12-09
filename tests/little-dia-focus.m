@@ -250,6 +250,17 @@ int main(void) {
         CHECK(DPLittleDiaPage(wa) == known && DPLittleDiaPage(wb) == loading, "a page without an address, or a request without one, still pairs in order");
         CHECK(!DPExpected.count && !DPPendingPages.count && !DPWindowsAwaitingPage.count, "nothing is left pending after the claiming tests");
 
+        expecting(frameA, @"https://a.example/x");
+        NSWindow *closedWhileWaiting = DPNewPopup();
+        becomeKey(closedWhileWaiting);
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowWillCloseNotification object:closedWhileWaiting];
+        expecting(frameB, @"https://a.example/x");
+        wb = DPNewPopup();
+        becomeKey(wb);
+        FakeRoutePage *afterClose = DPCreatedPage(@"https://a.example/x");
+        CHECK(!DPLittleDiaPage(closedWhileWaiting) && DPLittleDiaPage(wb) == afterClose,
+              "a Little Dia window closed before its page arrives cannot claim a later window's page");
+
         BOOL survived = YES;
         @try {
             DPExpectLittleDiaWindow(NSMakeRect(0, 0, 10, 10), nil, nil, nil);
