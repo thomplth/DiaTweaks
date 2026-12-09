@@ -521,23 +521,37 @@ static void testHalfStagedApply(NSString *dir) {
     expect(apply() == ApplyUnfinished && !exists(gStaged) && !exists(gReady) && !exists(gApp), @"apply discards an old Dia a stopped apply swapped into staged/");
 }
 
-static void testInterruptedRestoreLeavesUpdatesUsable(NSString *dir) {
+static void testLegacyRestoreSuppressesScheduledAndQuitHookApply(NSString *dir) {
     gHome = [dir stringByAppendingPathComponent:@"restore-marker-home"];
     gApp = [gHome stringByAppendingPathComponent:@"Restored.app"];
     gPristine = inHome(@"pristine/Dia.app");
     gStaged = inHome(@"staged/Dia.app");
     gReady = inHome(@"staged/ready");
     gStagedTweaks = inHome(@"staged/DiaTweaks");
+    makeDir([gApp stringByAppendingPathComponent:@"Contents"]);
+    [@{@"DiaPatches": @YES} writeToFile:[gApp stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES];
     makeDir(gStaged);
     makeDir(gStagedTweaks);
     NSString *diaMarker = inHome(@"staged/.ready.restore");
     NSString *tweaksMarker = [gStagedTweaks stringByAppendingPathComponent:@".release.plist.restore"];
     [stagedID() writeToFile:diaMarker atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     [@{@"tag": @"v99.0.0", @"digest": @"sha256:fixture"} writeToFile:tweaksMarker atomically:YES];
+    [NSData.data writeToFile:inHome(@"last-check") atomically:YES];
 
-    expect(stagedReady(), @"a matching Dia marker left by an interrupted restore still marks the update ready");
-    expect(apply() == ApplyInstalled && exists(gApp) && !exists(diaMarker), @"apply installs a ready Dia after an interrupted restore");
-    expect([stagedRelease()[@"tag"] isEqual:@"v99.0.0"], @"the staged tweaks release is visible after an interrupted restore");
+    NSString *helper = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"build/diapatch"];
+    setenv("DIAPATCH_HOME", gHome.fileSystemRepresentation, 1);
+    setenv("DIAPATCH_APP", gApp.fileSystemRepresentation, 1);
+    setenv("DIATWEAKS_DOMAIN", [gHome stringByAppendingPathComponent:@"prefs"].fileSystemRepresentation, 1);
+    NSString *output;
+    int scheduledStatus = run(@[helper, @"scheduled"], &output);
+    expect(scheduledStatus == 0 && ![output containsString:@"installed"] && exists(diaMarker) && exists(tweaksMarker),
+           @"scheduled leaves both updates parked while an older CLI restores Dia");
+    int applyStatus = run(@[helper, @"apply", @"--wait", @"2147483647", @"--dia"], &output);
+    expect(applyStatus == 0 && [output containsString:@"outcome=nothing-staged"] && exists(diaMarker) && exists(tweaksMarker),
+           @"an already queued quit-hook apply leaves both updates parked during an older CLI restore");
+    unsetenv("DIAPATCH_APP");
+    unsetenv("DIATWEAKS_DOMAIN");
+    setenv("DIAPATCH_HOME", dir.fileSystemRepresentation, 1);
 }
 
 static void testMoveDiagnosis(NSString *dir) {
@@ -611,7 +625,7 @@ int main(void) {
         testLogCap(dir);
         testLoginKeychain(dir);
         testHalfStagedApply(dir);
-        testInterruptedRestoreLeavesUpdatesUsable(dir);
+        testLegacyRestoreSuppressesScheduledAndQuitHookApply(dir);
         testMoveDiagnosis(dir);
         testShield();
         testRememberedDia(dir);

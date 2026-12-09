@@ -1,6 +1,8 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
+    io::ErrorKind,
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{bail, Context, Result};
@@ -15,7 +17,11 @@ use crate::{
 };
 
 fn reserve_staged_updates(env: &Env) -> Result<File> {
-    let path = env.support.join(".restore.lock");
+    reserve_file(env, ".restore.lock")
+}
+
+fn reserve_file(env: &Env, name: &str) -> Result<File> {
+    let path = env.support.join(name);
     env.check_yours(&path)?;
     let file = OpenOptions::new()
         .create(true)
@@ -29,6 +35,49 @@ fn reserve_staged_updates(env: &Env) -> Result<File> {
         bail!("Couldn't reserve staged updates. Wait for any update already installing, then try again.");
     }
     Ok(file)
+}
+
+struct ParkedStage {
+    staged: PathBuf,
+    parked: PathBuf,
+}
+
+impl ParkedStage {
+    fn park(support: &Path) -> Result<Option<Self>> {
+        let staged = support.join("staged");
+        let parked = support.join(".restore-staged");
+        if parked.try_exists()? {
+            if staged.try_exists()? {
+                bail!(
+                    "An interrupted restore left updates in {} and {}.",
+                    parked.display(),
+                    staged.display()
+                );
+            }
+        } else if let Err(error) = fs::rename(&staged, &parked) {
+            if error.kind() == ErrorKind::NotFound {
+                return Ok(None);
+            }
+            return Err(error).context("Couldn't park staged updates for the restore");
+        }
+        Ok(Some(Self { staged, parked }))
+    }
+
+    fn finish(self, restored: bool) -> Result<()> {
+        if restored {
+            match fs::remove_dir_all(&self.parked) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                result => result.context("Couldn't remove the parked updates after restoring Dia"),
+            }
+        } else {
+            fs::rename(&self.parked, &self.staged).with_context(|| {
+                format!(
+                    "Couldn't return the parked updates from {}",
+                    self.parked.display()
+                )
+            })
+        }
+    }
 }
 
 pub fn run(env: &Env, ui: &Ui, mut purge: bool) -> Result<()> {
@@ -73,26 +122,41 @@ pub fn run(env: &Env, ui: &Ui, mut purge: bool) -> Result<()> {
     let _lock = lock::acquire(env, ui)?;
 
     let spinner = ui.spinner("Restoring the original Dia");
-    let was_running = dia::is_running(&env.app);
     let _restoring = spinner.check(reserve_staged_updates(env))?;
-    if was_running {
-        spinner.check(dia::quit(&env.app))?;
+    let installer = spinner.check(reserve_file(env, "diapatch.log"))?;
+    let parked = spinner.check(ParkedStage::park(&env.support))?;
+    let was_running = dia::is_running(&env.app);
+    let result = (|| {
+        if was_running {
+            dia::quit(&env.app)?;
+        }
+        drop(installer);
+        let mut args = vec!["uninstall"];
+        if was_running {
+            args.push("--relaunch");
+        }
+        if purge {
+            args.push("--purge");
+        }
+        let done = diapatch.run(
+            &args,
+            OnInterrupt::Finish("Finishing so Dia isn't left half-restored…"),
+            &spinner,
+        )?;
+        if !done.status.success() {
+            return Err(done.failure("Couldn't restore Dia:", 5, &env.support));
+        }
+        Ok(())
+    })();
+    if let Some(parked) = parked {
+        if let Err(error) = parked.finish(result.is_ok()) {
+            return Err(spinner.fail(match result {
+                Ok(()) => error,
+                Err(restore) => restore.context(format!("{error:#}")),
+            }));
+        }
     }
-    let mut args = vec!["uninstall"];
-    if was_running {
-        args.push("--relaunch");
-    }
-    if purge {
-        args.push("--purge");
-    }
-    let done = spinner.check(diapatch.run(
-        &args,
-        OnInterrupt::Finish("Finishing so Dia isn't left half-restored…"),
-        &spinner,
-    ))?;
-    if !done.status.success() {
-        return Err(spinner.fail(done.failure("Couldn't restore Dia:", 5, &env.support)));
-    }
+    spinner.check(result)?;
     let label = match dia::version_of(&env.app) {
         Some(version) => format!("the original Dia {version}"),
         None => "the original Dia".into(),

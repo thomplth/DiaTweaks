@@ -377,6 +377,42 @@ fn restore_answers_to_uninstall() {
     assert!(!out(&output).contains("should-not-run"));
 }
 
+#[test]
+fn restore_hides_both_markers_from_older_helpers_until_uninstall_finishes() {
+    let sandbox = Sandbox::new("restore-mixed-version");
+    sandbox.dia(&sandbox.path().join("Dia.app"), "1.0", "1");
+    fs::create_dir_all(sandbox.path().join("staged/DiaTweaks")).unwrap();
+    fs::write(sandbox.path().join("staged/ready"), "12345").unwrap();
+    fs::write(
+        sandbox.path().join("staged/DiaTweaks/release.plist"),
+        "release",
+    )
+    .unwrap();
+    sandbox.diapatch(
+        r#"test "$1" = uninstall || exit 2
+for marker in staged/ready staged/.ready.restore staged/DiaTweaks/release.plist staged/DiaTweaks/.release.plist.restore; do
+    if test -e "$marker"; then echo "older helper can install $marker"; exit 3; fi
+done
+echo "reached uninstall with updates hidden"
+exit 1"#,
+    );
+    let output = sandbox.run(&["restore", "--yes"]);
+    assert!(!output.status.success());
+    assert!(
+        err(&output).contains("reached uninstall with updates hidden"),
+        "{}",
+        err(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path().join("staged/ready")).unwrap(),
+        "12345"
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path().join("staged/DiaTweaks/release.plist")).unwrap(),
+        "release"
+    );
+}
+
 const RECORDING_DIAPATCH: &str = r#"echo "$DIAPATCH_APP" >> "$DIAPATCH_HOME/seen-app"
 case "$1" in
 status) echo '{"official":"1.0 (1)","installed":"1.0 (1)","patched":true,"staged":"2.0 (2)","feed":"2.0 (2)","channel":"stable"}' ;;

@@ -537,11 +537,15 @@ typedef NS_ENUM(NSUInteger, DPDiaStage) { DiaStageAbsent, DiaStageIncomplete, Di
 
 static NSString *stashedDiaMarker(void) { return inHome(@"staged/.ready.restore"); }
 
+static BOOL restoreHasParkedUpdates(void) {
+    return exists(inHome(@".restore-staged")) || exists(stashedDiaMarker())
+        || exists(inHome(@"staged/DiaTweaks/.release.plist.restore"));
+}
+
 static DPDiaStage diaStage(void) {
     NSString *inode = stagedID();
     if (!inode) return DiaStageAbsent;
-    NSString *path = exists(gReady) ? gReady : stashedDiaMarker();
-    NSString *recorded = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    NSString *recorded = [NSString stringWithContentsOfFile:gReady encoding:NSUTF8StringEncoding error:NULL];
     return [[recorded stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:inode]
         ? DiaStageReady : DiaStageIncomplete;
 }
@@ -710,7 +714,6 @@ typedef struct {
 
 static DPTweaksStage readTweaksStage(void) {
     NSString *marker = [gStagedTweaks stringByAppendingPathComponent:@"release.plist"];
-    if (!exists(marker)) marker = [gStagedTweaks stringByAppendingPathComponent:@".release.plist.restore"];
     NSString *applying = [gStagedTweaks stringByAppendingPathComponent:@".applying"];
     if (exists(marker)) {
         NSDictionary *release = [NSDictionary dictionaryWithContentsOfFile:marker];
@@ -1107,6 +1110,7 @@ static DPApplyOutcome apply(void) {
 }
 
 static DPApplyOutcome applyChosen(BOOL dia, BOOL tweaks) {
+    if (restoreHasParkedUpdates()) return ApplyNothingStaged;
     if (!dia && !tweaks) dia = YES, tweaks = installedRelease()[@"tag"] != nil;
     BOOL newDylib = tweaks && stagedRelease()[@"tag"];
     if (tweaks && !applyTweaks()) return ApplyFailed;
@@ -1260,7 +1264,7 @@ static const NSTimeInterval kCheckEvery = 3600;
 
 // Runs every 15 minutes: checks the feeds at most hourly, and installs what's staged as soon as Dia isn't open.
 static BOOL scheduled(void) {
-    if (!isPatched(gApp)) return YES;
+    if (restoreHasParkedUpdates() || !isPatched(gApp)) return YES;
     AutoLevel dia = autoLevel(@"autoUpdateDia"), tweaks = autoLevel(@"autoUpdateTweaks");
     NSString *stamp = inHome(@"last-check"), *channel, *problem;
     NSDate *checked = [NSFileManager.defaultManager attributesOfItemAtPath:stamp error:NULL].fileModificationDate;
