@@ -386,6 +386,13 @@ static NSEvent *ClickEvent(NSWindow *window, NSPoint point) {
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        id entry = [NSClassFromString(@"DPNativePeekEntry") new];
+        @autoreleasepool {
+            NSView *host = [NSView new];
+            [entry setValue:host forKey:@"host"];
+        }
+        Check(![entry valueForKey:@"host"] && [[entry valueForKey:@"parked"] boolValue],
+              "a native Peek whose weak host disappeared is treated as parked even if no hide hook ran");
         Check(DPTestPeekNamesOnly(YES), "only this Dia's Peek classes are registered");
         snprintf(gDomain, sizeof gDomain, "com.diapatches.peek-tab-indicator-test.%d", getpid());
         setenv("DIATWEAKS_DOMAIN", gDomain, 1);
