@@ -164,12 +164,12 @@ static NSData *helperMessage(NSUInteger length) {
 }
 
 static NSArray *readHelperStream(NSData *stream, NSUInteger reads) {
-    gFromHelper = fmemopen((void *)stream.bytes, stream.length, "r");
-    NSCAssert(gFromHelper != NULL, @"fmemopen failed");
+    gHelper.from = fmemopen((void *)stream.bytes, stream.length, "r");
+    NSCAssert(gHelper.from != NULL, @"fmemopen failed");
     NSMutableArray *replies = [NSMutableArray array];
     for (NSUInteger i = 0; i < reads; i++) [replies addObject:readFromHelper() ?: NSNull.null];
-    fclose(gFromHelper);
-    gFromHelper = NULL;
+    fclose(gHelper.from);
+    gHelper.from = NULL;
     return replies;
 }
 
@@ -312,7 +312,7 @@ static void testCancelBeforeTheHelperRegistersStillKillsAHelperThatIgnoresTerm(v
         for (;;) pause();
     }
     usleep(100000);
-    gCancelled = 1;
+    cancelHelper();
     registerHelper(helper);
     int status = 0;
     pid_t reaped = 0;
@@ -324,8 +324,9 @@ static void testCancelBeforeTheHelperRegistersStillKillsAHelperThatIgnoresTerm(v
         kill(helper, SIGKILL);
         waitpid(helper, NULL, 0);
     }
-    gCancelled = 0;
-    gHelper = 0;
+    pthread_mutex_lock(&gHelperLock);
+    gHelper = (DPPasskeyHelper){0};
+    pthread_mutex_unlock(&gHelperLock);
     NSCAssert(reaped == helper && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
               @"a request cancelled before its helper registers escalates to SIGKILL (reaped=%d)", reaped);
 }

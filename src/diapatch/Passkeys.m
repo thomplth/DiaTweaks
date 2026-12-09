@@ -12,25 +12,33 @@ static const int kSheetWidth = 480, kSheetHeight = 300;
 static const uint32_t kMaxMessageLength = 1024 * 1024;
 static const NSUInteger kMaxHelperMessageLength = 16 * 1024 * 1024;
 
-static FILE *gFromHelper, *gToHelper;
+typedef NS_ENUM(NSUInteger, DPHelperPhase) {
+    HelperWaiting, HelperCancelledBeforeStart, HelperRunning, HelperCancelling, HelperGone,
+};
+
+typedef struct {
+    DPHelperPhase phase;
+    pid_t pid;
+    FILE *from, *to;
+} DPPasskeyHelper;
+
+static DPPasskeyHelper gHelper;
 static pthread_mutex_t gHelperLock = PTHREAD_MUTEX_INITIALIZER;
-static _Atomic pid_t gHelper;
-static _Atomic int gCancelled;
 
 static NSDictionary *asDictionary(id value) { return [value isKindOfClass:NSDictionary.class] ? value : nil; }
 static NSArray *asArray(id value) { return [value isKindOfClass:NSArray.class] ? value : nil; }
 static NSString *asString(id value) { return [value isKindOfClass:NSString.class] ? value : nil; }
 
 static NSDictionary *readFromHelper(void) {
-    if (!gFromHelper) return nil;
+    if (!gHelper.from) return nil;
     NSMutableData *data = [NSMutableData data];
     char chunk[16 * 1024];
     size_t used = 0;
     for (;;) {
-        int c = getc_unlocked(gFromHelper);
+        int c = getc_unlocked(gHelper.from);
         if (c == EOF) {
-            if (!ferror(gFromHelper) || errno != EINTR) return nil;
-            clearerr(gFromHelper);
+            if (!ferror(gHelper.from) || errno != EINTR) return nil;
+            clearerr(gHelper.from);
             continue;
         }
         if (c) chunk[used++] = (char)c;
@@ -44,21 +52,21 @@ static NSDictionary *readFromHelper(void) {
 }
 
 static int writeCDP(NSString *method, NSDictionary *params, NSString *session) {
-    if (!gToHelper || !method) return 0;
+    if (!gHelper.to || !method) return 0;
     static int lastId;
     int id = ++lastId;
     NSMutableDictionary *message = [@{ @"id" : @(id), @"method" : method, @"params" : params ?: @{} } mutableCopy];
     message[@"sessionId"] = session;
     NSData *data = [NSJSONSerialization dataWithJSONObject:message options:0 error:nil];
     if (!data) return 0;
-    fwrite(data.bytes, 1, data.length, gToHelper);
-    fputc(0, gToHelper);
-    fflush(gToHelper);
+    fwrite(data.bytes, 1, data.length, gHelper.to);
+    fputc(0, gHelper.to);
+    fflush(gHelper.to);
     return id;
 }
 
 static NSDictionary *sendWithEvents(NSString *method, NSDictionary *params, NSString *session, void (^onEvent)(NSDictionary *event)) {
-    if (!gToHelper || !gFromHelper || !method) return nil;
+    if (!gHelper.to || !gHelper.from || !method) return nil;
     int id = writeCDP(method, params, session);
     if (!id) return nil;
     for (NSDictionary *reply; (reply = readFromHelper());) {
@@ -128,17 +136,32 @@ static int bail(NSString *message, int status) {
     return status;
 }
 
-// The extension holds our stdin open until it has the answer, so EOF means the page gave up.
-// Call with gHelperLock held. A helper still registered 3 s after SIGTERM gets SIGKILL.
-static void terminateHelper(pid_t helper) {
+static void cancelRegisteredHelper(void) {
+    gHelper.phase = HelperCancelling;
+    pid_t helper = gHelper.pid;
     kill(helper, SIGTERM);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         pthread_mutex_lock(&gHelperLock);
-        if (gHelper == helper) kill(helper, SIGKILL);
+        if (gHelper.phase == HelperCancelling && gHelper.pid == helper) kill(helper, SIGKILL);
         pthread_mutex_unlock(&gHelperLock);
     });
 }
 
+static BOOL helperCancelled(void) {
+    pthread_mutex_lock(&gHelperLock);
+    BOOL cancelled = gHelper.phase == HelperCancelledBeforeStart || gHelper.phase == HelperCancelling;
+    pthread_mutex_unlock(&gHelperLock);
+    return cancelled;
+}
+
+static void cancelHelper(void) {
+    pthread_mutex_lock(&gHelperLock);
+    if (gHelper.phase == HelperWaiting) gHelper.phase = HelperCancelledBeforeStart;
+    else if (gHelper.phase == HelperRunning) cancelRegisteredHelper();
+    pthread_mutex_unlock(&gHelperLock);
+}
+
+// The extension holds our stdin open until it has the answer, so EOF means the page gave up.
 static void *watchForCancel(void *_) {
     char byte;
     for (ssize_t n;;) {
@@ -146,10 +169,7 @@ static void *watchForCancel(void *_) {
         if (n > 0 || (n < 0 && errno == EINTR)) continue;
         break;
     }
-    pthread_mutex_lock(&gHelperLock);
-    gCancelled = 1;
-    if (gHelper > 0) terminateHelper(gHelper);
-    pthread_mutex_unlock(&gHelperLock);
+    cancelHelper();
     return NULL;
 }
 
@@ -349,7 +369,7 @@ static BOOL atOrigin(NSString *session, NSString *origin, void (^onEvent)(NSDict
     for (int tries = 0; tries < 50; tries++, usleep(100000)) {
         NSArray *state = evaluateWithEvents(session, @"[location.origin, document.readyState]", onEvent);
         if (!state) {
-            if (!gFromHelper || feof(gFromHelper)) return NO;
+            if (!gHelper.from || feof(gHelper.from)) return NO;
             continue;
         }
         if (![state isKindOfClass:NSArray.class] || state.count < 2) return NO;
@@ -496,21 +516,23 @@ static void closePair(int fds[2]) {
 }
 
 static void closeHelperStreams(void) {
-    if (gFromHelper) fclose(gFromHelper);
-    if (gToHelper) fclose(gToHelper);
-    gFromHelper = gToHelper = NULL;
+    if (gHelper.from) fclose(gHelper.from);
+    if (gHelper.to) fclose(gHelper.to);
+    gHelper.from = gHelper.to = NULL;
 }
 
 static void registerHelper(pid_t pid) {
     pthread_mutex_lock(&gHelperLock);
-    gHelper = pid;
-    if (gCancelled) terminateHelper(pid);
+    gHelper.pid = pid;
+    if (gHelper.phase == HelperCancelledBeforeStart) cancelRegisteredHelper();
+    else gHelper.phase = HelperRunning;
     pthread_mutex_unlock(&gHelperLock);
 }
 
 static void killHelper(pid_t pid) {
     pthread_mutex_lock(&gHelperLock);
-    gHelper = 0;
+    gHelper.phase = HelperGone;
+    gHelper.pid = 0;
     kill(pid, SIGKILL);
     pthread_mutex_unlock(&gHelperLock);
     while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
@@ -525,10 +547,10 @@ static int openPasskeyLock(NSString *home) {
 static BOOL lockPasskeyHelper(int lock) {
     while (flock(lock, LOCK_EX | LOCK_NB) != 0) {
         if (errno == EINTR) continue;
-        if (errno != EWOULDBLOCK || gCancelled) return NO;
+        if (errno != EWOULDBLOCK || helperCancelled()) return NO;
         usleep(50000);
     }
-    return !gCancelled;
+    return !helperCancelled();
 }
 
 int DPRunPasskeyHost(NSString *home) {
@@ -541,7 +563,7 @@ int DPRunPasskeyHost(NSString *home) {
     if (lock < 0) return bail(@"Couldn't open the passkey lock file.", 1);
     if (!lockPasskeyHelper(lock)) {
         close(lock);
-        if (gCancelled) return bail(@"The passkey request was cancelled.", 0);
+        if (helperCancelled()) return bail(@"The passkey request was cancelled.", 0);
         return bail(@"Couldn't lock the passkey helper.", 1);
     }
 
@@ -559,11 +581,11 @@ int DPRunPasskeyHost(NSString *home) {
     close(fromHelper[1]);
     fromHelper[1] = -1;
 
-    gFromHelper = fdopen(fromHelper[0], "r");
-    if (gFromHelper) fromHelper[0] = -1;
-    gToHelper = fdopen(toHelper[1], "w");
-    if (gToHelper) toHelper[1] = -1;
-    if (!gFromHelper || !gToHelper) {
+    gHelper.from = fdopen(fromHelper[0], "r");
+    if (gHelper.from) fromHelper[0] = -1;
+    gHelper.to = fdopen(toHelper[1], "w");
+    if (gHelper.to) toHelper[1] = -1;
+    if (!gHelper.from || !gHelper.to) {
         closeHelperStreams();
         closePair(toHelper);
         closePair(fromHelper);
@@ -580,7 +602,10 @@ int DPRunPasskeyHost(NSString *home) {
         pthread_mutex_lock(&gHelperLock);
         pid_t w = waitpid(pid, NULL, WNOHANG);
         exited = w == pid || (w < 0 && errno == ECHILD);
-        if (exited) gHelper = 0;
+        if (exited) {
+            gHelper.phase = HelperGone;
+            gHelper.pid = 0;
+        }
         pthread_mutex_unlock(&gHelperLock);
         if (!exited) usleep(100000);
     }
