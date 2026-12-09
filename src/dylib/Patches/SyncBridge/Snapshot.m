@@ -119,12 +119,16 @@ static NSNumber *DPBridgeGroupPinned(NSArray<NSDictionary *> *tabs, NSNumber *wh
     return @YES;
 }
 
-static BOOL DPBridgeTabIsBlank(id tab) {
+static BOOL DPBridgeTabIsBlank(id tab, NSString *title) {
     for (NSString *name in @[@"isBlank", @"isNewTabPage"]) {
         SEL selector = NSSelectorFromString(name);
         if ([tab respondsToSelector:selector] && [DPValueForKey(tab, name) isEqual:@YES]) return YES;
     }
-    return NO;
+    if (![tab respondsToSelector:@selector(URL)]) return NO;
+    id rawURL = DPBridgeGet(tab, @selector(URL));
+    if (![rawURL isKindOfClass:NSString.class]) return NO;
+    NSString *trimmedTitle = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return !trimmedTitle.length || [trimmedTitle caseInsensitiveCompare:@"New Tab"] == NSOrderedSame;
 }
 
 static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger index, BOOL active, NSString *windowID,
@@ -147,13 +151,14 @@ static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger in
         NSString *key = tabID.lowercaseString;
         BOOL favorite = [tab respondsToSelector:@selector(isPinned)] && DPMsgBool(tab, @selector(isPinned));
         BOOL isPinned = favorite || [pinned containsObject:key];
+        NSString *title = DPBridgeText(tab, @selector(title)) ?: @"";
         NSString *url = DPBridgeText(tab, @selector(URL)) ?: @"";
         BOOL urlUnreadable = ![url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length &&
-            !DPBridgeTabIsBlank(tab);
+            !DPBridgeTabIsBlank(tab, title);
         profilePartial |= urlUnreadable || (!isPinned &&
             (![tab respondsToSelector:@selector(isPinned)] || ![unpinned containsObject:key]));
         BOOL focused = [tab respondsToSelector:@selector(isFocused)] && DPMsgBool(tab, @selector(isFocused));
-        NSMutableDictionary *raw = [@{@"tabId": tabID, @"title": DPBridgeText(tab, @selector(title)) ?: @"",
+        NSMutableDictionary *raw = [@{@"tabId": tabID, @"title": title,
                                       @"url": url, @"isPinned": @(isPinned), @"isFavorite": @(favorite),
                                       @"isFocused": @(focused),
                                       @"orderIndex": @(i)} mutableCopy];
