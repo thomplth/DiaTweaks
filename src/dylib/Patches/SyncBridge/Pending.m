@@ -16,14 +16,27 @@ void DPBridgeForgetWindowRequest(void) { DPBridgeWindowRequestedAt = -1; }
 // Dia's loadBrowserContext:type:completion: has no documented timeout, so a load that never calls back is retried.
 static const NSTimeInterval DPBridgeProfileLoadLasts = 30;
 
-static NSMutableDictionary<NSString *, NSNumber *> *DPBridgeProfileLoadsSince;
+@interface DPBridgeProfileLoad : NSObject
+@property (nonatomic, copy) NSString *profileID;
+@property (nonatomic) NSTimeInterval startedAt;
+@end
 
-BOOL DPBridgeBeginProfileLoad(NSString *profileID, NSTimeInterval now) {
-    if (!DPBridgeProfileLoadsSince) DPBridgeProfileLoadsSince = [NSMutableDictionary new];
-    NSNumber *since = DPBridgeProfileLoadsSince[profileID];
-    if (since && now - since.doubleValue < DPBridgeProfileLoadLasts) return NO;
-    DPBridgeProfileLoadsSince[profileID] = @(now);
-    return YES;
+@implementation DPBridgeProfileLoad
+@end
+
+static NSMutableDictionary<NSString *, DPBridgeProfileLoad *> *DPBridgeProfileLoads;
+
+DPBridgeProfileLoad *DPBridgeBeginProfileLoad(NSString *profileID, NSTimeInterval now) {
+    if (!DPBridgeProfileLoads) DPBridgeProfileLoads = [NSMutableDictionary new];
+    DPBridgeProfileLoad *load = DPBridgeProfileLoads[profileID];
+    if (load && now - load.startedAt < DPBridgeProfileLoadLasts) return nil;
+    load = [DPBridgeProfileLoad new];
+    load.profileID = profileID;
+    load.startedAt = now;
+    DPBridgeProfileLoads[profileID] = load;
+    return load;
 }
 
-void DPBridgeEndProfileLoad(NSString *profileID) { [DPBridgeProfileLoadsSince removeObjectForKey:profileID]; }
+void DPBridgeEndProfileLoad(DPBridgeProfileLoad *load) {
+    if (DPBridgeProfileLoads[load.profileID] == load) [DPBridgeProfileLoads removeObjectForKey:load.profileID];
+}

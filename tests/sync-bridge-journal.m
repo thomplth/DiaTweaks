@@ -74,11 +74,15 @@ int main(void) {
         DPBridgeForgetWindowRequest();
         expect(DPBridgeMayRequestWindow(200.1), @"once a window appears, the next openInProfile may ask for another");
 
-        expect(DPBridgeBeginProfileLoad(@"Profile 1", 500) && !DPBridgeBeginProfileLoad(@"Profile 1", 510), @"a profile already loading isn't asked to load again");
-        expect(DPBridgeBeginProfileLoad(@"Profile 2", 510), @"another profile loads alongside it");
-        expect(DPBridgeBeginProfileLoad(@"Profile 1", 531), @"a profile load that never called back is tried again");
-        DPBridgeEndProfileLoad(@"Profile 1");
-        expect(DPBridgeBeginProfileLoad(@"Profile 1", 532), @"a finished profile load lets the next one start");
+        DPBridgeProfileLoad *firstLoad = DPBridgeBeginProfileLoad(@"Profile 1", 500);
+        expect(firstLoad && !DPBridgeBeginProfileLoad(@"Profile 1", 510), @"a profile already loading isn't asked to load again");
+        expect(DPBridgeBeginProfileLoad(@"Profile 2", 510) != nil, @"another profile loads alongside it");
+        DPBridgeProfileLoad *retryLoad = DPBridgeBeginProfileLoad(@"Profile 1", 531);
+        expect(retryLoad != nil, @"a profile load that never called back is tried again");
+        DPBridgeEndProfileLoad(firstLoad);
+        expect(!DPBridgeBeginProfileLoad(@"Profile 1", 531.5), @"a late profile load callback leaves its replacement running");
+        DPBridgeEndProfileLoad(retryLoad);
+        expect(DPBridgeBeginProfileLoad(@"Profile 1", 532) != nil, @"a finished profile load lets the next one start");
 
         [NSFileManager.defaultManager removeItemAtPath:DPTestHome error:nil];
     }
