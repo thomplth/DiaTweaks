@@ -128,8 +128,8 @@ static BOOL DPBridgeTabIsBlank(id tab) {
 }
 
 static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger index, BOOL active, NSString *windowID,
-                                                        NSDictionary *model, NSDictionary *ids, NSSet *expanded) {
-    NSString *profileID = DPBridgeProfileID(profile, ids), *space = DPBridgeSpace(profile);
+                                                        NSDictionary *model, NSString *profileID, NSSet *expanded) {
+    NSString *space = DPBridgeSpace(profile);
     NSDictionary *metadata = model[@"profiles"][profileID];
     NSSet *pinned = [NSSet setWithArray:metadata[@"pinned"] ?: @[]];
     NSSet *unpinned = [NSSet setWithArray:metadata[@"unpinned"] ?: @[]];
@@ -233,8 +233,9 @@ static void DPBridgeMergeGroup(id info, NSArray<DPBridgeProfileSnapshot *> *prof
     }
 }
 
-static NSDictionary *DPBridgeUnreadWindow(void) {
-    return @{@"windowId": @"", @"title": @"", @"activeProfileName": @"", @"isFocused": @NO, @"profiles": @[], @"isPartial": @YES};
+static NSDictionary *DPBridgeUnreadWindow(NSString *windowID) {
+    return @{@"windowId": windowID ?: @"", @"title": @"", @"activeProfileName": @"", @"isFocused": @NO,
+             @"profiles": @[], @"isPartial": @YES, @"hasUnknownProfiles": @YES};
 }
 
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
@@ -243,47 +244,48 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
     BOOL incompleteWindow = scriptWindows == nil;
     NSMutableArray *windows = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSArray<DPBridgeProfileSnapshot *> *> *profilesByWindow = [NSMutableDictionary new];
-    if (incompleteWindow) [windows addObject:DPBridgeUnreadWindow()];
+    if (incompleteWindow) [windows addObject:DPBridgeUnreadWindow(nil)];
     for (id window in scriptWindows) {
         NSString *windowID = DPBridgeText(window, @selector(windowId));
         NSWindow *native = windowID.length ? DPBridgeWindow(windowID) : nil;
-        if (DPBridgeIsPrivateWindow(window, native)) continue;
-        if (!windowID.length) {
+        if (!native || DPBridgeIsPrivateWindow(window, native)) {
             incompleteWindow = YES;
-            [windows addObject:DPBridgeUnreadWindow()];
+            [windows addObject:DPBridgeUnreadWindow(windowID)];
             continue;
         }
         id activeProfile = DPBridgeGet(window, @selector(activeProfile));
         NSString *activeSpace = activeProfile ? DPBridgeSpace(activeProfile) : nil;
         id activeIndex = DPValueForKey(activeProfile, @"orderedIndex");
         NSString *activeName = DPBridgeText(activeProfile, @selector(name)) ?: @"";
-        NSSet *expanded = native ? DPBridgeExpandedGroups(native) : [NSSet set];
+        NSSet *expanded = DPBridgeExpandedGroups(native);
         NSMutableArray *profiles = [NSMutableArray new], *rawProfiles = [NSMutableArray new];
         NSArray *scriptProfiles = DPBridgeProfiles(window);
-        BOOL windowPartial = !native || !activeName.length || !scriptProfiles.count;
+        BOOL hasUnknownProfiles = !scriptProfiles.count;
         BOOL capturedActiveProfile = NO;
         NSUInteger index = 0;
         for (id profile in scriptProfiles) {
             index++;
-            BOOL active = activeSpace ? [DPBridgeSpace(profile) isEqualToString:activeSpace]
-                : activeIndex ? [activeIndex unsignedIntegerValue] == index : [DPBridgeText(profile, @selector(name)) isEqual:activeName];
-            DPBridgeProfileSnapshot *result = DPBridgeCaptureProfile(profile, index, active, windowID, model, profileIDs, expanded);
-            if (![result.payload[@"profileId"] length]) { windowPartial = YES; continue; }
+            NSString *space = DPBridgeSpace(profile), *name = DPBridgeText(profile, @selector(name));
+            NSString *profileID = profileIDs[space ?: @""] ?: DPLocalProfileIDs()[name ?: @""];
+            if (!profileID.length) { hasUnknownProfiles = YES; continue; }
+            BOOL active = activeSpace ? [space isEqualToString:activeSpace]
+                : activeIndex ? [activeIndex unsignedIntegerValue] == index : [name isEqual:activeName];
+            DPBridgeProfileSnapshot *result = DPBridgeCaptureProfile(profile, index, active, windowID, model, profileID, expanded);
             capturedActiveProfile |= active;
             [profiles addObject:result];
             [rawProfiles addObject:result.payload];
         }
-        windowPartial |= !capturedActiveProfile;
+        BOOL windowPartial = hasUnknownProfiles || !activeName.length || !capturedActiveProfile;
         if (windowPartial) for (DPBridgeProfileSnapshot *profile in profiles) profile.payload[@"isPartial"] = @YES;
         incompleteWindow |= windowPartial;
         profilesByWindow[windowID] = profiles;
         [windows addObject:@{@"windowId": windowID, @"title": DPBridgeText(window, @selector(name)) ?: native.title ?: @"",
                              @"activeProfileName": activeName, @"isFocused": @(NSApp.isActive && native.isKeyWindow), @"profiles": rawProfiles,
-                             @"isPartial": @(windowPartial)}];
+                             @"isPartial": @(windowPartial), @"hasUnknownProfiles": @(hasUnknownProfiles)}];
     }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:@{
         @"protocolVersion": @1,
-        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose", @"confirmedPinState"],
+        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose", @"confirmedPinState", @"bookmarkModel"],
         @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"capturedAt": @(NSDate.date.timeIntervalSince1970),
         @"windows": windows

@@ -153,6 +153,7 @@ static void DPBridgeOpen(NSDictionary<NSString *, NSString *> *params, uint64_t 
 }
 
 extern void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply);
+extern void DPBridgeLoadCommandResults(void);
 
 static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply, uint64_t generation) {
     NSString *requestID = request[@"id"], *method = request[@"method"];
@@ -210,6 +211,7 @@ static void DPApplySyncBridge(DPPatch *patch) {
     if (!DPBridgeLaunched) return;
     if (!patch->on) return DPBridgeShutDown();
     if (DPBridgeServing) return;
+    DPBridgeLoadCommandResults();
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/DiaPatches/sync.sock"];
     uint64_t generation = DPBridgeGeneration;
     DPBridgeServing = DPBridgeListen(path, ^(NSDictionary *request, DPBridgeReply reply) {

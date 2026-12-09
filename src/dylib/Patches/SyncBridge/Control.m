@@ -369,8 +369,7 @@ static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, 
     if (!tab) return done(@"Dia tab not found");
     NSDictionary *metadata = DPBridgeModel()[@"profiles"][profileID];
     NSNumber *confirmedPin = DPBridgeConfirmedPinState(tab, metadata, tabID);
-    if (state.guardsPinnedClose && !confirmedPin) return done(DPBridgePinStateUnknown);
-    if (!metadata) return done(@"Dia could not verify the tab's pin state");
+    if (!confirmedPin || !metadata) return done(DPBridgePinStateUnknown);
     NSString *parent = metadata[@"parents"][tabID.lowercaseString];
     if (state.originalFolderID && ![parent isEqual:state.originalFolderID]) state.observedLift = YES;
     BOOL pinned = confirmedPin.boolValue;
@@ -391,7 +390,7 @@ static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, 
             id current = DPBridgeFindTab(windowID, tabID);
             NSDictionary *live = DPBridgeModel()[@"profiles"][profileID];
             NSNumber *confirmed = DPBridgeConfirmedPinState(current, live, tabID);
-            return current && live && (!state.guardsPinnedClose || confirmed) && confirmed.boolValue == pin;
+            return current && live && confirmed != nil && confirmed.boolValue == pin;
         }, @"Dia did not change the tab's pin state", ^(NSString *error) {
             if (error || !pin) return done(error);
             DPBridgeKeepPinnedURL(state, window, windowID, tabID, profileID, url, NO, DPBridgeNow() + 0.8, done);
@@ -789,8 +788,54 @@ static void DPBridgeControlGroup(DPBridgeControlState *state, DPBridgeAction act
     DPBridgeFinish(state, @"Dia could not read groups in this profile");
 }
 
-static NSMutableDictionary<NSString *, id> *DPBridgeCommandResults;
+static NSMutableDictionary<NSString *, NSDictionary *> *DPBridgeCommandResults;
 static NSMutableDictionary<NSString *, NSMutableArray<DPBridgeActionReply> *> *DPBridgePendingCommands;
+
+static NSString *DPBridgeCommandResultsPath(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/DiaPatches/command-outcomes.json"];
+}
+
+static void DPBridgeSaveCommandResults(void) {
+    NSError *error;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:DPBridgeCommandResults options:0 error:&error];
+    if (!data || ![data writeToFile:DPBridgeCommandResultsPath() options:NSDataWritingAtomic error:&error])
+        NSLog(@"DiaPatches: could not save bridge command outcomes: %@", error.localizedDescription);
+}
+
+static BOOL DPBridgePruneCommandResults(void) {
+    NSTimeInterval cutoff = NSDate.date.timeIntervalSince1970 - 15 * 60;
+    NSUInteger count = DPBridgeCommandResults.count;
+    for (NSString *commandID in DPBridgeCommandResults.allKeys) {
+        NSDictionary *result = DPBridgeCommandResults[commandID];
+        if ([result[@"timestamp"] doubleValue] < cutoff) [DPBridgeCommandResults removeObjectForKey:commandID];
+    }
+    if (DPBridgeCommandResults.count > 64) {
+        NSArray *oldestFirst = [DPBridgeCommandResults keysSortedByValueUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [a[@"timestamp"] compare:b[@"timestamp"]];
+        }];
+        [DPBridgeCommandResults removeObjectsForKeys:[oldestFirst subarrayWithRange:NSMakeRange(0, oldestFirst.count - 64)]];
+    }
+    return count != DPBridgeCommandResults.count;
+}
+
+void DPBridgeLoadCommandResults(void) {
+    if (DPBridgeCommandResults) return;
+    DPBridgeCommandResults = [NSMutableDictionary new];
+    DPBridgePendingCommands = [NSMutableDictionary new];
+    NSData *data = [NSData dataWithContentsOfFile:DPBridgeCommandResultsPath()];
+    id stored = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![stored isKindOfClass:NSDictionary.class]) return;
+    for (NSString *commandID in stored) {
+        id entry = stored[commandID];
+        if (!commandID.length || ![entry isKindOfClass:NSDictionary.class] || ![entry[@"timestamp"] isKindOfClass:NSNumber.class]) continue;
+        if ([entry[@"status"] isEqual:@"executed"]) {
+            DPBridgeCommandResults[commandID] = @{@"status": @"executed", @"timestamp": entry[@"timestamp"]};
+        } else if ([entry[@"status"] isEqual:@"failed"] && [entry[@"error"] isKindOfClass:NSString.class]) {
+            DPBridgeCommandResults[commandID] = @{@"status": @"failed", @"error": entry[@"error"], @"timestamp": entry[@"timestamp"]};
+        }
+    }
+    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
+}
 
 static NSDictionary *DPBridgeStatusForResult(NSString *error) {
     if (error) return @{@"state": @"failed", @"error": error};
@@ -798,8 +843,10 @@ static NSDictionary *DPBridgeStatusForResult(NSString *error) {
 }
 
 void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply) {
-    id result = DPBridgeCommandResults[commandID];
-    if (result) return reply(DPBridgeStatusForResult(result == NSNull.null ? nil : result));
+    DPBridgeLoadCommandResults();
+    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
+    NSDictionary *result = DPBridgeCommandResults[commandID];
+    if (result) return reply(DPBridgeStatusForResult(result[@"error"]));
     NSMutableArray *pending = DPBridgePendingCommands[commandID];
     if (!pending) return reply(@{@"state": @"unknown"});
     [pending addObject:[^(NSString *error) { reply(DPBridgeStatusForResult(error)); } copy]];
@@ -807,14 +854,10 @@ void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply) {
 
 void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), DPBridgeActionReply reply) {
     if (!commandID.length) return run(reply);
-    static NSMutableArray<NSString *> *completed;
-    if (!DPBridgeCommandResults) {
-        DPBridgeCommandResults = [NSMutableDictionary new];
-        completed = [NSMutableArray new];
-        DPBridgePendingCommands = [NSMutableDictionary new];
-    }
-    id result = DPBridgeCommandResults[commandID];
-    if (result) return reply(result == NSNull.null ? nil : result);
+    DPBridgeLoadCommandResults();
+    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
+    NSDictionary *result = DPBridgeCommandResults[commandID];
+    if (result) return reply(result[@"error"]);
     NSMutableArray *replies = DPBridgePendingCommands[commandID];
     if (replies) {
         [replies addObject:[reply copy]];
@@ -824,17 +867,69 @@ void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), D
     DPBridgePendingCommands[commandID] = replies;
     run(^(NSString *error) {
         [DPBridgePendingCommands removeObjectForKey:commandID];
-        DPBridgeCommandResults[commandID] = error ?: (id)NSNull.null;
-        [completed addObject:commandID];
-        if (completed.count > 64) {
-            [DPBridgeCommandResults removeObjectForKey:completed.firstObject];
-            [completed removeObjectAtIndex:0];
-        }
+        NSMutableDictionary *result = [@{@"status": error ? @"failed" : @"executed", @"timestamp": @(NSDate.date.timeIntervalSince1970)} mutableCopy];
+        result[@"error"] = error;
+        DPBridgeCommandResults[commandID] = result;
+        DPBridgePruneCommandResults();
+        DPBridgeSaveCommandResults();
         for (DPBridgeActionReply send in replies) send(error);
     });
 }
 
+static id DPBridgeBookmarkContext(NSString *profileID) {
+    for (id browser in DPTrackedBrowsers()) {
+        id context = DPBridgeGet(browser, @selector(context));
+        id contextID = DPBridgeGet(context, @selector(id));
+        if (DPIsKind(context, DPDiaBrowserContext) && [contextID respondsToSelector:@selector(isIncognito)] &&
+            !DPMsgBool(contextID, @selector(isIncognito)) && !DPBridgeIsPrivateBrowser(browser) &&
+            [DPBridgeText(contextID, @selector(directoryBasename)) isEqualToString:profileID]) return context;
+    }
+    return nil;
+}
+
+static void DPBridgeAddBookmark(NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply done) {
+    const NSInteger bookmarkBarNodeType = 3;
+    NSString *profileID = params[@"profileId"], *folderID = params[@"folderId"], *title = params[@"title"];
+    NSURL *url = [NSURL URLWithString:params[@"url"] ?: @""];
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:params[@"bookmarkUuid"] ?: @""];
+    if (!profileID.length || !url.scheme.length || !uuid) return done(@"profileId, an absolute URL, and bookmarkUuid are required");
+    NSString *bookmarkUUID = uuid.UUIDString.lowercaseString;
+    id context = DPBridgeBookmarkContext(profileID);
+    if (!context) return done(@"Open the destination profile in Dia and try again");
+    SEL add = @selector(addBookmark:withUrl:withParent:withIndexInParent:withUuid:);
+    if (![context respondsToSelector:add] || ![context respondsToSelector:@selector(getBookmarksTree)])
+        return done(@"This version of Dia cannot add bookmarks through Sync Bridge. Quit Dia and try again.");
+    id root = DPBridgeGet(context, @selector(getBookmarksTree));
+    if (!root) return done(@"Dia's bookmarks are loading. Try again shortly.");
+    id parent = nil;
+    NSMutableArray *nodes = [NSMutableArray arrayWithObject:root];
+    while (nodes.count) {
+        id node = nodes.lastObject;
+        [nodes removeLastObject];
+        if (!DPIsKind(node, "ArcBookmarkTreeNode") || ![node respondsToSelector:@selector(isFolder)] ||
+            ![node respondsToSelector:@selector(nodeType)]) return done(@"Dia could not read the live bookmark tree");
+        NSString *nodeUUID = DPBridgeText(node, @selector(uuid));
+        if (DPBridgeSameID(nodeUUID, bookmarkUUID)) return done(nil);
+        if (!DPMsgBool(node, @selector(isFolder))) continue;
+        if (folderID.length ? [DPBridgeText(node, @selector(nodeID)) isEqualToString:folderID] || DPBridgeSameID(nodeUUID, folderID)
+            : ((NSInteger (*)(id, SEL))objc_msgSend)(node, @selector(nodeType)) == bookmarkBarNodeType) parent = node;
+        id children = DPBridgeGet(node, @selector(liveChildren));
+        if (![children isKindOfClass:NSArray.class]) return done(@"Dia could not read the live bookmark tree");
+        [nodes addObjectsFromArray:children];
+    }
+    if (!parent) return done(@"The destination bookmark folder no longer exists");
+    NSArray *children = DPBridgeGet(parent, @selector(liveChildren));
+    if (!children) return done(@"The destination bookmark folder no longer exists");
+    BOOL (*addBookmark)(id, SEL, NSString *, NSURL *, id, NSInteger, NSString *) = (void *)objc_msgSend;
+    BOOL added = addBookmark(context, add, title.length ? title : url.absoluteString, url, parent, (NSInteger)children.count, bookmarkUUID);
+    done(added ? nil : @"Dia could not add the bookmark");
+}
+
 BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply reply) {
+    if ([method isEqualToString:@"addBookmark"]) {
+        DPBridgeRunCommand(params[@"commandId"], ^(DPBridgeActionReply done) { DPBridgeAddBookmark(params, done); }, reply);
+        return YES;
+    }
     static NSArray *methods;
     if (!methods) methods = @[@"focusTab", @"closeTab", @"pinTab", @"unpinTab", @"closeTabGroup", @"ungroupTabGroup", @"toggleCollapseTabGroup"];
     NSUInteger action = [methods indexOfObject:method];
