@@ -7,7 +7,7 @@ NSString *DPBridgeText(id object, SEL selector) { return DPText(DPBridgeGet(obje
 
 NSArray *DPBridgeProfiles(id window) {
     id profiles = DPBridgeGet(window, @selector(appleScriptProfiles));
-    return [profiles isKindOfClass:NSArray.class] ? profiles : @[];
+    return [profiles isKindOfClass:NSArray.class] ? profiles : nil;
 }
 
 NSWindow *DPBridgeWindow(NSString *windowID) {
@@ -130,12 +130,13 @@ static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger in
     result.groups = [NSMutableDictionary new];
     NSMutableArray *tabs = [NSMutableArray new];
     NSArray *scriptTabs = DPAppleScriptTabs(profile);
-    BOOL profilePartial = !metadata || !space.length || !scriptTabs;
+    BOOL profilePartial = !metadata[@"pinned"] || !metadata[@"groups"] || !metadata[@"parents"] || !space.length || !scriptTabs;
     for (NSUInteger i = 0; i < scriptTabs.count; i++) {
         id tab = scriptTabs[i];
         NSString *tabID = DPBridgeText(tab, @selector(tabId));
-        if (!tabID.length) { profilePartial = YES; continue; }
+        if (!tabID.length || result.tabsByID[tabID.lowercaseString]) { profilePartial = YES; continue; }
         NSString *key = tabID.lowercaseString;
+        profilePartial |= ![tab respondsToSelector:@selector(isPinned)] || ![tab respondsToSelector:@selector(URL)];
         BOOL favorite = [tab respondsToSelector:@selector(isPinned)] && DPMsgBool(tab, @selector(isPinned));
         BOOL isPinned = favorite || [pinned containsObject:key];
         BOOL focused = [tab respondsToSelector:@selector(isFocused)] && DPMsgBool(tab, @selector(isFocused));
@@ -216,19 +217,24 @@ static void DPBridgeMergeGroup(id info, NSArray<DPBridgeProfileSnapshot *> *prof
     }
 }
 
+static NSDictionary *DPBridgeUnreadWindow(void) {
+    return @{@"windowId": @"", @"title": @"", @"activeProfileName": @"", @"isFocused": @NO, @"profiles": @[], @"isPartial": @YES};
+}
+
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
     NSDictionary *model = DPBridgeModel(), *profileIDs = DPBridgeProfileIDs(model);
-    BOOL incompleteWindow = NO;
+    NSArray *scriptWindows = DPAppleScriptWindows();
+    BOOL incompleteWindow = scriptWindows == nil;
     NSMutableArray *windows = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSArray<DPBridgeProfileSnapshot *> *> *profilesByWindow = [NSMutableDictionary new];
-    for (id window in DPAppleScriptWindows()) {
+    if (incompleteWindow) [windows addObject:DPBridgeUnreadWindow()];
+    for (id window in scriptWindows) {
         NSString *windowID = DPBridgeText(window, @selector(windowId));
         NSWindow *native = windowID.length ? DPBridgeWindow(windowID) : nil;
         if (DPBridgeIsPrivateWindow(window, native)) continue;
         if (!windowID.length) {
             incompleteWindow = YES;
-            [windows addObject:@{@"windowId": @"", @"title": @"", @"activeProfileName": @"",
-                                 @"isFocused": @NO, @"profiles": @[], @"isPartial": @YES}];
+            [windows addObject:DPBridgeUnreadWindow()];
             continue;
         }
         id activeProfile = DPBridgeGet(window, @selector(activeProfile));
@@ -237,10 +243,11 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
         NSString *activeName = DPBridgeText(activeProfile, @selector(name)) ?: @"";
         NSSet *expanded = native ? DPBridgeExpandedGroups(native) : [NSSet set];
         NSMutableArray *profiles = [NSMutableArray new], *rawProfiles = [NSMutableArray new];
-        BOOL windowPartial = !native || !activeName.length;
+        NSArray *scriptProfiles = DPBridgeProfiles(window);
+        BOOL windowPartial = !native || !activeName.length || !scriptProfiles.count;
         BOOL capturedActiveProfile = NO;
         NSUInteger index = 0;
-        for (id profile in DPBridgeProfiles(window)) {
+        for (id profile in scriptProfiles) {
             index++;
             BOOL active = activeSpace ? [DPBridgeSpace(profile) isEqualToString:activeSpace]
                 : activeIndex ? [activeIndex unsignedIntegerValue] == index : [DPBridgeText(profile, @selector(name)) isEqual:activeName];

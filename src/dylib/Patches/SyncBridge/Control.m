@@ -116,8 +116,8 @@ static id DPBridgeFindTab(NSString *windowID, NSString *tabID) {
 }
 
 static BOOL DPBridgeTabIsPinned(id tab, NSDictionary *metadata, NSString *tabID) {
-    return [metadata[@"pinned"] containsObject:tabID.lowercaseString] ||
-        ([tab respondsToSelector:@selector(isPinned)] && DPMsgBool(tab, @selector(isPinned)));
+    BOOL favorite = [tab respondsToSelector:@selector(isPinned)] && DPMsgBool(tab, @selector(isPinned));
+    return favorite || [metadata[@"pinned"] containsObject:tabID.lowercaseString];
 }
 
 static BOOL DPBridgeUsableRow(NSView *view) {
@@ -478,6 +478,9 @@ static void DPBridgeControlTab(DPBridgeControlState *state, DPBridgeAction actio
                                NSDictionary *params) {
     if (!DPBridgeCanContinue(state)) return;
     NSString *windowID = params[@"windowId"], *tabID = params[@"tabId"], *profileID = params[@"profileId"];
+    NSString *expectedPin = params[@"isPinned"];
+    if (action == DPBridgeCloseTab && ![expectedPin isEqual:@"0"] && ![expectedPin isEqual:@"1"])
+        return DPBridgeFinish(state, @"This close request is missing pin-state confirmation — confirm again on iPhone.");
     if (!tabID.length) return DPBridgeFinish(state, @"tabId is required");
     if ((action == DPBridgePinTab || action == DPBridgeUnpinTab) && !profileID.length)
         return DPBridgeFinish(state, @"profileId is required");
@@ -500,11 +503,9 @@ static void DPBridgeControlTab(DPBridgeControlState *state, DPBridgeAction actio
     }
     profileID = profileID ?: @"";
     if (action == DPBridgeCloseTab) {
-        NSString *expectedPin = params[@"isPinned"];
-        if (![expectedPin isEqual:@"0"] && ![expectedPin isEqual:@"1"])
-            return DPBridgeFinish(state, @"isPinned must be 0 or 1 for closeTab");
         NSDictionary *metadata = model[@"profiles"][profileID];
-        if (!metadata) return DPBridgeFinish(state, @"Dia could not verify the tab's pin state");
+        if (!metadata[@"pinned"] || ![tab respondsToSelector:@selector(isPinned)])
+            return DPBridgeFinish(state, @"Dia could not verify the tab's pin state");
         BOOL pinned = DPBridgeTabIsPinned(tab, metadata, tabID);
         if (pinned != [expectedPin isEqual:@"1"]) return DPBridgeFinish(state, DPBridgePinChangedBeforeClose);
         if (pinned) {
