@@ -92,6 +92,16 @@ skipsRemembered() {
     case "$out" in *"cannot download"*) return 1 ;; *"Couldn’t verify this version"*) return 0 ;; *) return 1 ;; esac
 }
 expect "a build remembered as unpatchable isn't downloaded again" skipsRemembered
+skipsScheduled() {
+    mkdir -p "$temporary/none.app/Contents"
+    printf '<plist><dict><key>DiaPatches</key><true/></dict></plist>' > "$temporary/none.app/Contents/Info.plist"
+    defaults write "$temporary/prefs" autoUpdateDia -int 2
+    defaults write "$temporary/prefs" autoUpdateTweaks -int 0
+    DIATWEAKS_DOMAIN="$temporary/prefs" dia scheduled &&
+        test -f "$temporary/dia-home/last-check" &&
+        ! grep -qE 'scheduled\[[0-9]+\] downloading Dia ' "$temporary/dia-home/diapatch.log"
+}
+expect "the scheduled updater checks but does not download a remembered build" skipsScheduled
 offer 201
 expect "a newer build is tried again" silent
 download 200 com.example.other 200
