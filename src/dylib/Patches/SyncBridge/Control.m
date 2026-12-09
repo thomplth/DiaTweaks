@@ -19,10 +19,12 @@ extern BOOL DPBridgeWindowIsRegular(id window, NSWindow *native);
 extern BOOL DPBridgeBrowserIsRegular(id browser);
 extern BOOL DPBridgeHasRegularUserDataProfile(NSString *profileID);
 
+typedef NS_ENUM(NSInteger, DPBridgeControlPhase) { DPBridgeControlRunning, DPBridgeControlRestoring, DPBridgeControlDone };
+
 @interface DPBridgeControlState : NSObject
 @property(nonatomic) NSTimeInterval deadline;
 @property(nonatomic) uint64_t generation;
-@property(nonatomic) BOOL cancelled;
+@property(nonatomic) DPBridgeControlPhase phase;
 @property(nonatomic) BOOL mutated;
 @property(nonatomic, copy) NSString *liftedFrom;
 @property(nonatomic, copy) NSString *originalFolderID;
@@ -44,16 +46,17 @@ static void DPBridgeRestoreAncestors(DPBridgeControlState *state);
 static NSMutableSet<DPBridgeControlState *> *DPBridgeActiveControls;
 
 static void DPBridgeSettle(DPBridgeControlState *state, DPBridgeOutcome outcome, NSString *error) {
-    DPBridgeCommandDone reply = state.reply;
-    if (!reply) return;
-    state.reply = nil;
+    if (state.phase != DPBridgeControlRunning) return;
+    state.phase = DPBridgeControlRestoring;
     [DPBridgeActiveControls removeObject:state];
     if (DPBridgeGeneration == state.generation) {
         if (error && state.describeFailure) error = state.describeFailure(state, error);
         if (DPBridgeWindowIsRegular(state.scriptWindow, state.window)) DPBridgeRestoreAncestors(state);
         if (state.mutated) DPBridgeMarkChanged();
     }
-    state.cancelled = YES;
+    state.phase = DPBridgeControlDone;
+    DPBridgeCommandDone reply = state.reply;
+    state.reply = nil;
     reply(outcome, error);
 }
 
@@ -72,7 +75,7 @@ void DPBridgeCancelControls(void) {
 }
 
 static BOOL DPBridgeCanContinue(DPBridgeControlState *state) {
-    if (state.cancelled || !state.reply) return NO;
+    if (state.phase != DPBridgeControlRunning) return NO;
     if (DPBridgeGeneration != state.generation) {
         DPBridgeAbandon(state, @"Sync Bridge is disabled");
         return NO;
@@ -189,11 +192,11 @@ static NSEvent *DPBridgeFolderEvent(NSView *folder, NSEventType type) {
 }
 
 static void DPBridgeClickFolder(DPBridgeControlState *state, NSView *folder) {
-    if (state.cancelled || DPBridgeGeneration != state.generation) return;
+    if (state.phase == DPBridgeControlDone || DPBridgeGeneration != state.generation) return;
     NSView *target = DPIsKind(folder, DPDiaTabGroupView) ? DPBridgeFolderHeader(folder) : folder;
     [target mouseDown:DPBridgeFolderEvent(folder, NSEventTypeLeftMouseDown)];
     // mouseDown starts AppKit's click, so finish that same gesture even if its handler runs past the deadline.
-    if (!state.cancelled && DPBridgeGeneration == state.generation && target.window)
+    if (state.phase != DPBridgeControlDone && DPBridgeGeneration == state.generation && target.window)
         [target mouseUp:DPBridgeFolderEvent(folder, NSEventTypeLeftMouseUp)];
 }
 
@@ -208,7 +211,7 @@ static void DPBridgeRestoreAncestors(DPBridgeControlState *state) {
     NSArray *revealed = state.revealedGroups.array;
     [state.revealedGroups removeAllObjects];
     for (NSString *groupID in revealed.reverseObjectEnumerator) {
-        if (state.cancelled || DPBridgeGeneration != state.generation) return;
+        if (state.phase == DPBridgeControlDone || DPBridgeGeneration != state.generation) return;
         if (!groups[groupID] || ![DPBridgeExpandedGroups(window) containsObject:groupID]) continue;
         NSView *folder = DPBridgeFolderRow(window, groupID);
         if (folder) DPBridgeClickFolder(state, folder);
