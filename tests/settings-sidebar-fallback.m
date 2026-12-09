@@ -174,6 +174,18 @@ int main(int argc, const char *argv[]) {
         [toolbar insertItemWithItemIdentifier:backItem.itemIdentifier atIndex:0];
         [toolbar insertItemWithItemIdentifier:titleItem.itemIdentifier atIndex:1];
 
+        window.styleMask &= ~NSWindowStyleMaskResizable;
+        NSWindowStyleMask diaMask = window.styleMask;
+        NSSize diaMinSize = window.contentMinSize, diaMaxSize = window.contentMaxSize;
+        BOOL diaZoom = [window standardWindowButton:NSWindowZoomButton].enabled;
+        CGFloat diaHeight = window.frame.size.height;
+        [shown selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
+        expect(window.styleMask & NSWindowStyleMaskResizable, @"opening Patches lets the Settings window resize");
+        [window setFrame:NSInsetRect(window.frame, 0, -40) display:NO];
+        [shown selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        expect(window.styleMask == diaMask && NSEqualSizes(window.contentMinSize, diaMinSize) && NSEqualSizes(window.contentMaxSize, diaMaxSize)
+                   && [window standardWindowButton:NSWindowZoomButton].enabled == diaZoom && window.frame.size.height == diaHeight,
+               @"leaving Patches gives the Settings window back Dia's mask, size limits, zoom button and height");
         [shown selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
         expect([label.stringValue isEqualToString:@"Patches"], @"opening Patches titles the window Patches");
         DPPaneView *patches = [settings valueForKey:@"patches"];

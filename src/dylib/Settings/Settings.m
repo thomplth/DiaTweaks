@@ -59,6 +59,37 @@ static void DPRemoveDiaPaneItems(NSToolbar *toolbar) {
         if ([identifiers containsObject:toolbar.items[i].itemIdentifier]) [toolbar removeItemAtIndex:i];
 }
 
+@interface DPWindowSnapshot : NSObject
+@property (nonatomic) NSWindowStyleMask mask;
+@property (nonatomic) NSWindowCollectionBehavior behavior;
+@property (nonatomic) NSSize minSize, maxSize;
+@property (nonatomic) CGFloat height;
+@property (nonatomic) BOOL zoomEnabled;
+@end
+
+@implementation DPWindowSnapshot
++ (instancetype)of:(NSWindow *)window {
+    DPWindowSnapshot *snapshot = [self new];
+    snapshot.mask = window.styleMask;
+    snapshot.behavior = window.collectionBehavior;
+    snapshot.minSize = window.contentMinSize;
+    snapshot.maxSize = window.contentMaxSize;
+    snapshot.height = window.frame.size.height;
+    snapshot.zoomEnabled = [window standardWindowButton:NSWindowZoomButton].enabled;
+    return snapshot;
+}
+
+- (void)restore:(NSWindow *)window {
+    NSRect frame = window.frame;
+    window.styleMask = self.mask;
+    window.collectionBehavior = self.behavior;
+    window.contentMinSize = self.minSize;
+    window.contentMaxSize = self.maxSize;
+    [window standardWindowButton:NSWindowZoomButton].enabled = self.zoomEnabled;
+    [window setFrame:NSMakeRect(frame.origin.x, NSMaxY(frame) - self.height, frame.size.width, self.height) display:YES];
+}
+@end
+
 @interface DPSettings : NSObject
 @property (nonatomic, weak) NSTableView *table;
 @property (nonatomic, weak) NSClipView *watchedClip;
@@ -66,11 +97,9 @@ static void DPRemoveDiaPaneItems(NSToolbar *toolbar) {
 @property (nonatomic, copy) NSString *originalTitle, *shownTitle;
 @property (nonatomic, strong) DPPaneView *home, *patches;
 @property (nonatomic, weak) DPPaneView *shown;
-@property (nonatomic) NSWindowStyleMask mask;
-@property (nonatomic) NSWindowCollectionBehavior behavior;
-@property (nonatomic) NSSize minSize, maxSize;
-@property (nonatomic) CGFloat fixedHeight, dividerHeight;
-@property (nonatomic) BOOL backWasEnabled, backBorrowed, zoomWasEnabled;
+@property (nonatomic) DPWindowSnapshot *beforeResizing;
+@property (nonatomic) NSNumber *backEnabledBeforeBorrowing;
+@property (nonatomic) CGFloat dividerHeight;
 @end
 
 static CGFloat const DPDividerMinHeight = 17;
@@ -199,11 +228,15 @@ static __weak DPPaneView *DPShownPane;
 }
 
 - (void)borrowBack:(BOOL)borrow {
-    if (borrow == self.backBorrowed) return;
+    if (borrow == (self.backEnabledBeforeBorrowing != nil)) return;
     NSToolbarItem *back = [self backItem];
-    if (borrow) self.backWasEnabled = back.enabled;
-    self.backBorrowed = borrow;
-    back.enabled = borrow || self.backWasEnabled;
+    if (borrow) {
+        self.backEnabledBeforeBorrowing = @(back.enabled);
+        back.enabled = YES;
+        return;
+    }
+    back.enabled = self.backEnabledBeforeBorrowing.boolValue;
+    self.backEnabledBeforeBorrowing = nil;
 }
 
 - (NSToolbarItem *)backItem {
@@ -214,14 +247,9 @@ static __weak DPPaneView *DPShownPane;
 
 - (void)allowResizing:(BOOL)allow {
     NSWindow *window = self.table.window;
-    if (!window || allow == (self.fixedHeight > 0)) return;
+    if (!window || allow == (self.beforeResizing != nil)) return;
     if (allow) {
-        self.mask = window.styleMask;
-        self.behavior = window.collectionBehavior;
-        self.minSize = window.contentMinSize;
-        self.maxSize = window.contentMaxSize;
-        self.fixedHeight = window.frame.size.height;
-        self.zoomWasEnabled = [window standardWindowButton:NSWindowZoomButton].enabled;
+        self.beforeResizing = [DPWindowSnapshot of:window];
         CGFloat width = window.contentLayoutRect.size.width;
         window.styleMask |= NSWindowStyleMaskResizable;
         window.collectionBehavior = (window.collectionBehavior & ~NSWindowCollectionBehaviorFullScreenPrimary) | NSWindowCollectionBehaviorFullScreenNone;
@@ -230,14 +258,8 @@ static __weak DPPaneView *DPShownPane;
         window.contentMaxSize = NSMakeSize(width, CGFLOAT_MAX);
         return;
     }
-    NSRect frame = window.frame;
-    window.styleMask = self.mask;
-    window.collectionBehavior = self.behavior;
-    window.contentMinSize = self.minSize;
-    window.contentMaxSize = self.maxSize;
-    [window standardWindowButton:NSWindowZoomButton].enabled = self.zoomWasEnabled;
-    [window setFrame:NSMakeRect(frame.origin.x, NSMaxY(frame) - self.fixedHeight, frame.size.width, self.fixedHeight) display:YES];
-    self.fixedHeight = 0;
+    [self.beforeResizing restore:window];
+    self.beforeResizing = nil;
 }
 @end
 
