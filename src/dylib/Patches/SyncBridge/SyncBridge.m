@@ -161,8 +161,7 @@ static void DPBridgeOpenWhenReady(NSString *name, NSString *identifier, NSURL *u
         if (DPBridgeGeneration != generation) return done(@"Sync Bridge is disabled");
         DPBridgeCreatingWindow = YES;
         if (focus) [NSApp activateIgnoringOtherApps:YES];
-        if (![NSApp sendAction:@selector(newWindow:) to:nil from:nil] &&
-            ![NSApp sendAction:@selector(newDocument:) to:nil from:nil]) {
+        if (![NSApp sendAction:@selector(newWindow:) to:nil from:nil]) {
             DPBridgeCreatingWindow = NO;
             return done(@"Dia does not support opening a new window");
         }
