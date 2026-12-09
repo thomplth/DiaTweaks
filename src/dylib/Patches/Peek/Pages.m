@@ -440,6 +440,7 @@ static NSURL *DPPeekLiveURL(NSObject *page) {
 @implementation DPPeekCard (Handoff)
 
 - (void)finishExit:(DPPeekExit)exit {
+    if (self.phase >= DPPeekCardHandingOver) return;
     NSObject *page = (NSObject *)self.page;
     if (!page) {
         [self handOverTo:nil attach:nil];
@@ -454,6 +455,7 @@ static NSURL *DPPeekLiveURL(NSObject *page) {
     // A preview still loading has no URL yet, so the tab opens the link that was clicked.
     if (exit == DPPeekTab) url = DPPeekLiveURL(page) ?: self.requestedURL;
     else if (exit != DPPeekClose) url = DPValueForKey(page, @"url");
+    if (exit != DPPeekClose) self.phase = DPPeekCardAwaitingAttachment;
     if (exit != DPPeekClose && DPPeekGive(page, self.sourceDelegate, self.source, url, exit)) {
         // DPPage_attach takes the card down once Dia shows the page.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (self.superview) [self handOverTo:nil attach:nil]; });

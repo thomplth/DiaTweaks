@@ -137,11 +137,36 @@ NSDictionary<NSString *, CAKeyframeAnimation *> *DPPeekGenieAnimations(DPPeekGen
     return DPPeekCopies(built);
 }
 
+@interface DPPeekOpeningWarp : NSObject {
+@public
+    CFTimeInterval rows[3];
+    CFTimeInterval began;
+}
+@end
+
+@implementation DPPeekOpeningWarp
+@end
+
+static char DPOpeningWarpKey;
+
 static void DPPeekTravel(DPPeekCard *peek, BOOL opening) {
-    NSDictionary<NSString *, CAKeyframeAnimation *> *genie = DPPeekGenieAnimations((DPPeekGenieSpec){
+    DPPeekGenieSpec spec = {
         .card = peek.cardFrame, .outer = peek.card.frame, .link = peek.link, .area = peek.bounds, .response = DPPeekResponse(),
         .radius = peek.clip.layer.cornerRadius, .linkRadius = 4, .shadow = 1, .genie = DPPeekGenie(), .opening = opening,
-        .flipped = !peek.card.layer.geometryFlipped});
+        .flipped = !peek.card.layer.geometryFlipped};
+    DPPeekOpeningWarp *warp = DPGet(peek, &DPOpeningWarpKey);
+    CFTimeInterval now = [peek.card.layer convertTime:CACurrentMediaTime() fromLayer:nil];
+    if (opening) {
+        warp = [DPPeekOpeningWarp new];
+        DPPeekGenieRows(spec, warp->rows);
+        warp->began = now;
+        DPSet(peek, &DPOpeningWarpKey, warp);
+    } else if (warp && [peek.card.layer animationForKey:@"peek"]) {
+        spec.hasAwayFrom = YES;
+        for (NSUInteger row = 0; row < 3; row++) spec.awayFrom[row] = DPPeekRemaining(now - warp->began, warp->rows[row]);
+        DPSet(peek, &DPOpeningWarpKey, nil);
+    }
+    NSDictionary<NSString *, CAKeyframeAnimation *> *genie = DPPeekGenieAnimations(spec);
     [CATransaction setDisableActions:YES];
     [peek.card.layer addAnimation:genie[@"meshTransform"] forKey:@"peek"];
     if (!opening) [peek.card.layer addAnimation:genie[@"opacity"] forKey:@"peekFade"];
@@ -269,11 +294,14 @@ static char DPGrowthKey, DPInTimerKey;
         DPSet(peek, &DPInTimerKey, nil);
         if (peek.isHiddenOrHasHiddenAncestor) {
             peek.card.alphaValue = peek.dim.alphaValue = peek.controls.alphaValue = 1;
+            if (peek.phase == DPPeekCardOpening) peek.phase = DPPeekCardShown;
             return;
         }
         [CATransaction begin];
         [CATransaction setCompletionBlock:^{
-            if (!peek.closing) DPPeekRevealControls(peek.controls);
+            if (peek.phase != DPPeekCardOpening) return;
+            peek.phase = DPPeekCardShown;
+            DPPeekRevealControls(peek.controls);
         }];
         DPPeekTravel(peek, YES);
         peek.card.alphaValue = peek.dim.alphaValue = 1;
@@ -287,7 +315,10 @@ static char DPGrowthKey, DPInTimerKey;
     [CATransaction begin];
     [CATransaction setCompletionBlock:completion];
     if (self.card.alphaValue > 0) {
-        [self.dim.layer addAnimation:DPPeekDim(NO, DPPeekResponse()) forKey:@"peek"];
+        CASpringAnimation *dim = DPPeekDim(NO, DPPeekResponse());
+        CALayer *current = self.dim.layer.presentationLayer;
+        if (current) dim.fromValue = @(current.opacity);
+        [self.dim.layer addAnimation:dim forKey:@"peek"];
         DPPeekTravel(self, NO);
     }
     [CATransaction commit];

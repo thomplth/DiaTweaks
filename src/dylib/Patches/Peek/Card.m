@@ -17,6 +17,8 @@ static NSRect DPPeekCardRect(NSRect area) {
 @implementation DPPeekCard
 
 - (BOOL)isFlipped { return YES; }
+- (BOOL)closing { return self.phase >= DPPeekCardClosing; }
+- (BOOL)parked { return self.phase == DPPeekCardParked; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 
 - (void)setSource:(id)source {
@@ -135,9 +137,9 @@ static NSRect DPPeekCardRect(NSRect area) {
 - (void)scrollWheel:(NSEvent *)event {}
 - (void)control:(NSButton *)sender { [self close:sender.tag]; }
 
-- (BOOL)stopWatching {
+- (BOOL)beginExit:(DPPeekCardPhase)phase {
     if (self.closing) return NO;
-    self.closing = YES;
+    self.phase = phase;
     DPPeekChatDetach(self);
     if (self.monitor) [NSEvent removeMonitor:self.monitor];
     DPPeekUnwatchPane(self.paneObserver);
@@ -149,7 +151,8 @@ static NSRect DPPeekCardRect(NSRect area) {
 }
 
 - (void)close:(DPPeekExit)exit {
-    if (![self stopWatching]) return;
+    if (![self beginExit:exit == DPPeekTab ? DPPeekCardExpanding : DPPeekCardClosing]) return;
+    [self stopMotion];
     if (self.isHiddenOrHasHiddenAncestor) [self finish:exit];
     else if (exit == DPPeekClose) [self animateOut:^{ [self finish:exit]; }];
     else if (exit == DPPeekTab) [self animateExpand:^{ [self finish:exit]; }];
@@ -165,9 +168,11 @@ static NSRect DPPeekCardRect(NSRect area) {
 }
 
 - (void)handOverTo:(NSView *)destination attach:(void (^)(void))attach {
+    if (self.phase >= DPPeekCardHandingOver) return;
     NSWindow *window = self.window ?: self.originWindow;
     [self stopMotion];
-    [self stopWatching];
+    [self beginExit:DPPeekCardHandingOver];
+    self.phase = DPPeekCardHandingOver;
     [DPPeekCards removeObject:self];
     BOOL promoting = destination && self.grown >= 1 && !self.isHiddenOrHasHiddenAncestor;
     if (promoting) {
@@ -179,6 +184,7 @@ static NSRect DPPeekCardRect(NSRect area) {
         if (attach) attach();
     }
     [self removeFromSuperview];
+    self.phase = DPPeekCardGone;
     DPPeekUpdateSyncTimer();
     [window resetCursorRects];
     if (promoting) {

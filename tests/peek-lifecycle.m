@@ -263,6 +263,19 @@ int main(void) {
         CHECK(!DPLineIn(loadingPane), "the current progress line goes away when its own fade finishes");
         [loadingPane removeFromSuperview];
 
+        DPPeekCard *warping = [[DPPeekCard alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+        warping.card = [[NSView alloc] initWithFrame:NSMakeRect(20, 20, 360, 260)];
+        warping.clip = [NSView new];
+        warping.shade = [NSView new];
+        warping.dim = [NSView new];
+        warping.card.wantsLayer = warping.clip.wantsLayer = warping.shade.wantsLayer = warping.dim.wantsLayer = YES;
+        warping.clip.layer.cornerRadius = 12;
+        warping.link = NSMakeRect(25, 20, 30, 14);
+        DPPeekTravel(warping, YES);
+        [warping animateOut:nil];
+        CAKeyframeAnimation *reverse = (CAKeyframeAnimation *)[warping.clip.layer animationForKey:@"peek"];
+        CHECK([reverse.values.firstObject doubleValue] > 20, "closing during the opening warp starts near the link instead of the fully open card");
+
         DPFakePeekPage *glowPage = [DPFakePeekPage new];
         DPPeekGlow *glow = (DPPeekGlow *)DPPeekGlowFor(glowPage);
         glow.frame = NSMakeRect(0, 0, 200, 24);
