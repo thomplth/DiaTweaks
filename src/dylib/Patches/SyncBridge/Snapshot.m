@@ -119,31 +119,45 @@ static NSNumber *DPBridgeGroupPinned(NSArray<NSDictionary *> *tabs, NSNumber *wh
     return @YES;
 }
 
+static BOOL DPBridgeTabIsBlank(id tab) {
+    for (NSString *name in @[@"isBlank", @"isNewTabPage"]) {
+        SEL selector = NSSelectorFromString(name);
+        if ([tab respondsToSelector:selector] && [DPValueForKey(tab, name) isEqual:@YES]) return YES;
+    }
+    return NO;
+}
+
 static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger index, BOOL active, NSString *windowID,
                                                         NSDictionary *model, NSDictionary *ids, NSSet *expanded) {
     NSString *profileID = DPBridgeProfileID(profile, ids), *space = DPBridgeSpace(profile);
     NSDictionary *metadata = model[@"profiles"][profileID];
     NSSet *pinned = [NSSet setWithArray:metadata[@"pinned"] ?: @[]];
+    NSSet *unpinned = [NSSet setWithArray:metadata[@"unpinned"] ?: @[]];
     DPBridgeProfileSnapshot *result = [DPBridgeProfileSnapshot new];
     result.tabsByID = [NSMutableDictionary new];
     result.tabsBySession = [NSMutableDictionary new];
     result.groups = [NSMutableDictionary new];
     NSMutableArray *tabs = [NSMutableArray new];
     NSArray *scriptTabs = DPAppleScriptTabs(profile);
-    BOOL profilePartial = !metadata[@"pinned"] || !metadata[@"groups"] || !metadata[@"parents"] || !space.length || !scriptTabs;
+    BOOL profilePartial = !metadata[@"pinned"] || !metadata[@"unpinned"] || !metadata[@"groups"] || !metadata[@"parents"] || !space.length || !scriptTabs;
     for (NSUInteger i = 0; i < scriptTabs.count; i++) {
         id tab = scriptTabs[i];
         NSString *tabID = DPBridgeText(tab, @selector(tabId));
         if (!tabID.length || result.tabsByID[tabID.lowercaseString]) { profilePartial = YES; continue; }
         NSString *key = tabID.lowercaseString;
-        profilePartial |= ![tab respondsToSelector:@selector(isPinned)] || ![tab respondsToSelector:@selector(URL)];
         BOOL favorite = [tab respondsToSelector:@selector(isPinned)] && DPMsgBool(tab, @selector(isPinned));
         BOOL isPinned = favorite || [pinned containsObject:key];
+        NSString *url = DPBridgeText(tab, @selector(URL)) ?: @"";
+        BOOL urlUnreadable = ![url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length &&
+            !DPBridgeTabIsBlank(tab);
+        profilePartial |= urlUnreadable || (!isPinned &&
+            (![tab respondsToSelector:@selector(isPinned)] || ![unpinned containsObject:key]));
         BOOL focused = [tab respondsToSelector:@selector(isFocused)] && DPMsgBool(tab, @selector(isFocused));
         NSMutableDictionary *raw = [@{@"tabId": tabID, @"title": DPBridgeText(tab, @selector(title)) ?: @"",
-                                      @"url": DPBridgeText(tab, @selector(URL)) ?: @"", @"isPinned": @(isPinned), @"isFavorite": @(favorite),
+                                      @"url": url, @"isPinned": @(isPinned), @"isFavorite": @(favorite),
                                       @"isFocused": @(focused),
                                       @"orderIndex": @(i)} mutableCopy];
+        if (urlUnreadable) raw[@"urlUnreadable"] = @YES;
         long long sessionID = DPLongID(tabID);
         NSArray *sessions = metadata[@"sessions"][key] ?: @[];
         if (sessionID > 0) result.tabsBySession[@(sessionID)] = raw;
@@ -258,15 +272,16 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
             [rawProfiles addObject:result.payload];
         }
         windowPartial |= !capturedActiveProfile;
+        if (windowPartial) for (DPBridgeProfileSnapshot *profile in profiles) profile.payload[@"isPartial"] = @YES;
         incompleteWindow |= windowPartial;
         profilesByWindow[windowID] = profiles;
         [windows addObject:@{@"windowId": windowID, @"title": DPBridgeText(window, @selector(name)) ?: native.title ?: @"",
-                             @"activeProfileName": activeName, @"isFocused": @(native.isKeyWindow), @"profiles": rawProfiles,
+                             @"activeProfileName": activeName, @"isFocused": @(NSApp.isActive && native.isKeyWindow), @"profiles": rawProfiles,
                              @"isPartial": @(windowPartial)}];
     }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:@{
         @"protocolVersion": @1,
-        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose"],
+        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose", @"confirmedPinState"],
         @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"capturedAt": @(NSDate.date.timeIntervalSince1970),
         @"windows": windows

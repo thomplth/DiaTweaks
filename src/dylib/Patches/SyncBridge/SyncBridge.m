@@ -152,6 +152,8 @@ static void DPBridgeOpen(NSDictionary<NSString *, NSString *> *params, uint64_t 
                           NSProcessInfo.processInfo.systemUptime + 3, done);
 }
 
+extern void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply);
+
 static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply, uint64_t generation) {
     NSString *requestID = request[@"id"], *method = request[@"method"];
     NSDictionary *params = request[@"params"];
@@ -169,6 +171,13 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply, uint64_t 
         if ([method isEqualToString:@"snapshot"]) return DPBridgeTakeSnapshot(^(NSDictionary *snapshot) {
             reply(@{@"type": @"response", @"id": requestID, @"ok": @YES, @"snapshot": snapshot});
         });
+        if ([method isEqualToString:@"commandStatus"]) {
+            NSString *commandID = params[@"commandId"];
+            if (!commandID.length) return done(@"commandId is required");
+            return DPBridgeReadCommandStatus(commandID, ^(NSDictionary *status) {
+                reply(@{@"type": @"response", @"id": requestID, @"ok": @YES, @"commandStatus": status});
+            });
+        }
         if ([method isEqualToString:@"openInProfile"]) {
             return DPBridgeRunCommand(params[@"commandId"], ^(DPBridgeActionReply complete) {
                 DPBridgeOpen(params, generation, ^(NSString *error) {

@@ -124,10 +124,14 @@ private func tabMetadata(_ model: Any) -> NSDictionary {
         return nil
     }
     var pinned: [String] = []
+    var unpinned: [String] = []
     var sessions: [String: [Int64]] = [:]
     for (key, tab) in pairs(field(model, "tabs")) {
         guard let tabID = identifier(key)?.lowercased() else { continue }
-        if positionOf(tabID)?.isPinned == true { pinned.append(tabID) }
+        if let position = positionOf(tabID) {
+            if position.isPinned { pinned.append(tabID) }
+            else { unpinned.append(tabID) }
+        }
         let ids = tabSessions(tab)
         if !ids.isEmpty { sessions[tabID] = ids }
     }
@@ -141,7 +145,7 @@ private func tabMetadata(_ model: Any) -> NSDictionary {
             "isPinned": position.isPinned, "children": children
         ]
     }
-    return ["pinned": pinned, "sessions": sessions, "groups": groups, "parents": parents]
+    return ["pinned": pinned, "unpinned": unpinned, "sessions": sessions, "groups": groups, "parents": parents]
 }
 
 @_cdecl("DPBridgeModel")
