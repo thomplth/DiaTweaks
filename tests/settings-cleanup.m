@@ -550,8 +550,15 @@ int main(void) {
         [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
         expect(DPButtonTitled(DPAvailableRows(catalogPage)[1], @"Install").enabled, @"and turning it back on enables it");
 
-        [NSFileManager.defaultManager removeItemAtPath:[DPLocalCacheFolder() stringByAppendingPathComponent:@"catalog.json"] error:NULL];
         setenv("DIAPATCH_CATALOG_URL", "http://127.0.0.1:1/", 1);
+        DPPageView *cachedPage = [[DPPageView alloc] initWithPatch:DPPatchNamed(@"localTweaks")];
+        expect(DPWaitFor(5, ^BOOL { return DPButtonTitled(cachedPage, @"Retry") != nil; }),
+               @"a failed catalog refresh offers a retry even when the list is cached");
+        expect(DPRowShowsText(DPAvailableRows(cachedPage).firstObject, @"Couldn’t reach GitHub to load optional tweaks."),
+               @"a failed catalog refresh shows why the list could not be refreshed");
+        expect(DPButtonTitled(cachedPage, @"Install") != nil, @"a failed catalog refresh keeps cached entries available");
+
+        [NSFileManager.defaultManager removeItemAtPath:[DPLocalCacheFolder() stringByAppendingPathComponent:@"catalog.json"] error:NULL];
         DPPageView *offlinePage = [[DPPageView alloc] initWithPatch:DPPatchNamed(@"localTweaks")];
         expect(DPWaitFor(15, ^BOOL { return DPRowShowsText(DPAvailableRows(offlinePage).firstObject, @"Couldn’t load available tweaks"); }), @"an unreachable catalog with nothing cached says so");
         expect(DPRowShowsText(DPAvailableRows(offlinePage).firstObject, @"Couldn’t reach GitHub to load optional tweaks."), @"it says why");

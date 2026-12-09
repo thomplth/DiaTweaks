@@ -302,13 +302,7 @@ static void DPLocalEnd(NSString *buildResult) {
             DPLocalPrimary(@"Checking available tweaks…"),
             DPLocalSecondary(@"Looking up optional tweaks from DiaTweaks."),
         ])) ];
-    } else if (_catalogPhase == DPCatalogFailed) {
-        NSButton *retry = [self button:@"Retry" action:@selector(retry:)];
-        rows = @[ DPRow(DPHeading(@"exclamationmark.triangle.fill", @"systemOrangeColor", @[
-            DPLocalPrimary(@"Couldn’t load available tweaks"),
-            DPLocalSecondary(_catalogError.length ? _catalogError : @"Try again in a moment."),
-        ]), retry) ];
-    } else if (!visible.count) {
+    } else if (!visible.count && _catalogPhase != DPCatalogFailed) {
         rows = @[ DPFullRow(DPHeading(@"square.and.arrow.down", @"systemGrayColor", @[
             DPLocalPrimary(@"No optional tweaks yet"),
             DPLocalSecondary(@"Tweaks moved out of the built-in list appear here to install in one click."),
@@ -318,6 +312,14 @@ static void DPLocalEnd(NSString *buildResult) {
         for (NSUInteger i = 0; i < visible.count; i++)
             [built addObject:[self availableRowForEntry:visible[i] installed:[flags[i][0] boolValue] previouslyOn:[flags[i][2] boolValue]]];
         rows = built;
+    }
+    if (_catalogPhase == DPCatalogFailed) {
+        NSButton *retry = [self button:@"Retry" action:@selector(retry:)];
+        NSView *failure = DPRow(DPHeading(@"exclamationmark.triangle.fill", @"systemOrangeColor", @[
+            DPLocalPrimary(_catalog ? @"Couldn’t refresh available tweaks" : @"Couldn’t load available tweaks"),
+            DPLocalSecondary(_catalogError.length ? _catalogError : @"Try again in a moment."),
+        ]), retry);
+        rows = [@[ failure ] arrayByAddingObjectsFromArray:rows];
     }
     DPSetGroupRows(_available, rows);
 }
@@ -400,8 +402,8 @@ static void DPLocalEnd(NSString *buildResult) {
         NSArray<NSDictionary *> *catalog = DPLocalFetchCatalog(&error);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (catalog) self->_catalog = catalog;
-            self->_catalogPhase = self->_catalog ? DPCatalogReady : DPCatalogFailed;
-            self->_catalogError = self->_catalog ? nil : error;
+            self->_catalogPhase = catalog ? DPCatalogReady : DPCatalogFailed;
+            self->_catalogError = catalog ? nil : error;
             [self sync];
         });
     });
