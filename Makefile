@@ -1,7 +1,10 @@
 CFLAGS := -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -Itweaks
-DYLIB_M := $(shell find src/dylib -name '*.m')
+# Local *.dev.m / *.dev.swift probes only go into the dylib with `make DEV=1`, never into an installed build.
+DEV ?=
+DEV_SOURCES := $(if $(DEV),$(shell find src/dylib -name '*.dev.m' -o -name '*.dev.swift' | sort))
+DYLIB_M := $(filter-out %.dev.m,$(shell find src/dylib -name '*.m')) $(filter %.m,$(DEV_SOURCES))
 DYLIB_OBJS := $(patsubst src/dylib/%.m,build/obj/%.o,$(DYLIB_M))
-DYLIB_SWIFT := $(shell find src/dylib -name '*.swift')
+DYLIB_SWIFT := $(filter-out %.dev.swift,$(shell find src/dylib -name '*.swift')) $(filter %.swift,$(DEV_SOURCES))
 SDK := $(shell xcrun --show-sdk-path)
 SWIFT_LIB := $(SDK)/usr/lib/swift
 # FoundationModels is macOS 26+ only: weak-link it, stop Swift auto-linking it, and skip it when the SDK lacks it.
@@ -34,11 +37,14 @@ build/commit: FORCE | build
 
 FORCE:
 
+build/dev-sources: FORCE | build
+	@echo '$(DEV_SOURCES)' | cmp -s - $@ || echo '$(DEV_SOURCES)' > $@
+
 build/diapatch: $(wildcard src/diapatch/*.[hm]) build/commit $(RELEASE_SIGNERS) | build
 	clang $(CFLAGS) -DDIATWEAKS_COMMIT='"$(COMMIT)"' -framework AppKit -framework CoreGraphics -framework Security -Wl,-sectcreate,__TEXT,__signers,$(RELEASE_SIGNERS) -o $@ $(filter %.m,$^)
 
-build/DiaPatchesSwift.o: $(DYLIB_SWIFT) | build
-	xcrun swiftc $(SWIFTFLAGS) -emit-object -o $@ $^
+build/DiaPatchesSwift.o: $(DYLIB_SWIFT) build/dev-sources | build
+	xcrun swiftc $(SWIFTFLAGS) -emit-object -o $@ $(filter %.swift,$^)
 
 $(HEADERS_BIN): $(DYLIB_HEADERS) scripts/pack-headers | build
 	scripts/pack-headers src/dylib $@
@@ -83,7 +89,7 @@ build/objsan-tweaks/%.o: tweaks/%.m
 
 -include $(DYLIB_OBJS:.o=.d) $(wildcard build/*.d build/objsan/*.d build/objsan/*/*.d build/objsan/*/*/*.d build/obj-tweaks/*/*.d build/objsan-tweaks/*/*.d)
 
-build/DiaPatches.dylib: $(DYLIB_OBJS) build/DiaPatchesSwift.o $(HEADERS_BIN) $(wildcard $(PASSKEYS)/*) build/diapatch | build
+build/DiaPatches.dylib: $(DYLIB_OBJS) build/DiaPatchesSwift.o $(HEADERS_BIN) $(wildcard $(PASSKEYS)/*) build/diapatch build/dev-sources | build
 	clang $(CFLAGS) -Isrc/dylib -dynamiclib $(EXTENSION) -Wl,-sectcreate,__TEXT,__dp_headers,$(HEADERS_BIN) -framework Security -framework Carbon -framework AppKit -framework QuartzCore -framework Metal -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework UniformTypeIdentifiers \
 		-L$(SWIFT_LIB) -Wl,-rpath,/usr/lib/swift $(FOUNDATION_MODELS) -o $@ $(filter %.o,$^)
 
