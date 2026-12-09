@@ -14,7 +14,7 @@ typedef NS_ENUM(NSUInteger, DPBridgeSamplePhase) { DPBridgeSampleCollecting, DPB
 @property (nonatomic) dispatch_source_t timer;
 @property (nonatomic) NSArray *windows;
 @property (nonatomic) BOOL changed, windowUpdated;
-@property (nonatomic) NSTimeInterval nextEvent, lastSample;
+@property (nonatomic) NSTimeInterval nextEvent, lastSample, sampleCost;
 @end
 
 @implementation DPBridgeObservation
@@ -22,6 +22,16 @@ typedef NS_ENUM(NSUInteger, DPBridgeSamplePhase) { DPBridgeSampleCollecting, DPB
 @end
 
 static DPBridgeSample *DPBridgeCurrentSample;
+
+static const double DPBridgeActiveShare = 0.05, DPBridgeIdleShare = 0.025;
+static const NSTimeInterval DPBridgeIdleInterval = 2;
+
+static BOOL DPBridgeSampleDue(DPBridgeObservation *observing, NSTimeInterval now) {
+    if (!observing.windows) return YES;
+    NSTimeInterval since = now - observing.lastSample;
+    if (observing.changed || observing.windowUpdated) return since >= observing.sampleCost / DPBridgeActiveShare;
+    return since >= MAX(DPBridgeIdleInterval, observing.sampleCost / DPBridgeIdleShare);
+}
 static DPBridgeObservation *DPBridgeObservationSession;
 
 void DPBridgeMarkChanged(void) {
@@ -37,7 +47,8 @@ static void DPBridgeCollectSnapshot(NSMutableArray<DPBridgeReply> *replies) {
     sample.replies = replies;
     DPBridgeCurrentSample = sample;
     DPBridgeObservation *observing = DPBridgeObservationSession;
-    observing.lastSample = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+    observing.lastSample = started;
     observing.windowUpdated = NO;
     __weak DPBridgeObservation *samplingFor = observing;
     DPBridgeSnapshot(^(NSDictionary *snapshot) {
@@ -58,6 +69,7 @@ static void DPBridgeCollectSnapshot(NSMutableArray<DPBridgeReply> *replies) {
         }
         for (DPBridgeReply send in replies) send(snapshot);
     });
+    observing.sampleCost = NSProcessInfo.processInfo.systemUptime - started;
 }
 
 void DPBridgeTakeSnapshot(DPBridgeReply reply) {
@@ -82,8 +94,7 @@ void DPBridgeObserve(NSUInteger clients) {
     dispatch_source_set_event_handler(observing.timer, ^{
         DPBridgeObservation *current = weakObservation;
         if (!current || current != DPBridgeObservationSession) return;
-        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        if (!current.windows || current.changed || current.windowUpdated || now - current.lastSample >= 2) DPBridgeTakeSnapshot(nil);
+        if (DPBridgeSampleDue(current, NSProcessInfo.processInfo.systemUptime)) DPBridgeTakeSnapshot(nil);
     });
     dispatch_activate(observing.timer);
 }
