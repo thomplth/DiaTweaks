@@ -1099,14 +1099,21 @@ static NSString *unpatchableReason(Release *release) {
     return release && [saved[@"build"] isEqual:release.build] && [saved[@"diapatch"] isEqual:ownDigest()] && [reason isKindOfClass:NSString.class] ? reason : nil;
 }
 
-static BOOL update(void) {
-    NSString *channel, *problem, *output;
-    Release *release = latest(60, &channel, &problem);
-    if (!release) return fail(@"%@", problem);
-    if (!newer(release.build, buildOf(gPristine))) {
-        if (stagedReady()) return say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", versionOf(gStaged));
-        return say(@"Dia %@ is up to date", release.version);
+typedef NS_ENUM(NSInteger, DiaUpdate) { DiaUpToDate, DiaStaged, DiaAvailable, DiaUnpatchable };
+
+static DiaUpdate diaUpdateFor(Release *release) {
+    if (!newer(release.build, buildOf(gPristine))) return stagedReady() ? DiaStaged : DiaUpToDate;
+    return unpatchableReason(release) ? DiaUnpatchable : DiaAvailable;
+}
+
+static BOOL updateTo(Release *release, NSString *channel) {
+    switch (diaUpdateFor(release)) {
+        case DiaStaged: return say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", versionOf(gStaged));
+        case DiaUpToDate: return say(@"Dia %@ is up to date", release.version);
+        case DiaUnpatchable: return fail(@"Dia %@ can’t be installed by this DiaTweaks, so it isn’t downloaded again: %@", release.version, unpatchableReason(release));
+        case DiaAvailable: break;
     }
+    NSString *output;
     NSString *work = [gCache stringByAppendingPathComponent:@"download"];
     NSString *zip = [work stringByAppendingPathComponent:@"Dia.zip"], *app = [work stringByAppendingPathComponent:@"Dia.app"];
     if (!removeTree(work) || !makeDir(work)) return NO;
@@ -1122,9 +1129,17 @@ static BOOL update(void) {
     BOOL built = official && build(app);
     if (unpacked && !built) rememberUnpatchable(release, official ? @"patch" : @"verify");
     BOOL ok = built && makeDir(gPristine.stringByDeletingLastPathComponent) && moveBundle(app, gPristine) && (DPForgetApp(gPristine), YES);
+    // build() already staged the new Dia; left behind, apply would install a build that pristine/Dia.app can't restore.
+    if (built && !ok) unstage();
     removeTree(work);
     if (ok) removeTree(unpatchableFile());
     return ok && say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", release.version);
+}
+
+static BOOL update(void) {
+    NSString *channel, *problem;
+    Release *release = latest(60, &channel, &problem);
+    return release ? updateTo(release, channel) : fail(@"%@", problem);
 }
 
 #pragma mark - Background updates
@@ -1172,10 +1187,11 @@ static BOOL scheduled(void) {
     AutoLevel dia = autoLevel(@"autoUpdateDia"), tweaks = autoLevel(@"autoUpdateTweaks");
     NSString *stamp = inHome(@"last-check"), *channel, *problem;
     NSDate *checked = [NSFileManager.defaultManager attributesOfItemAtPath:stamp error:NULL].fileModificationDate;
+    Release *release = nil;
     if ((dia >= AutoDownload || tweaks >= AutoDownload) && (!checked || -checked.timeIntervalSinceNow >= kCheckEvery)
-        && latest(60, &channel, &problem)) {
+        && (release = latest(60, &channel, &problem))) {
         [NSData.data writeToFile:stamp atomically:YES];
-        if (dia >= AutoDownload) update();
+        if (dia >= AutoDownload && diaUpdateFor(release) == DiaAvailable) updateTo(release, channel);
         if (tweaks >= AutoDownload) stageTweaks();
     }
     BOOL installDia = dia == AutoInstall && stagedReady(), installTweaks = tweaks == AutoInstall && stagedRelease()[@"tag"];
@@ -1310,6 +1326,7 @@ static BOOL checkUpdates(void) {
     dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
     BOOL ready = stagedReady();
     BOOL diaStaged = ready && [buildOf(gStaged) isEqual:dia.build];
+    DiaUpdate diaUpdate = dia ? diaUpdateFor(dia) : DiaUpToDate;
     NSDictionary *result = @{
         @"dia" : @{
             @"installed" : versionOf(gPristine) ?: NSNull.null,
@@ -1317,8 +1334,8 @@ static BOOL checkUpdates(void) {
             @"size" : @(dia.size),
             @"releaseNotes" : kDiaReleaseNotes,
             @"staged" : (ready ? versionOf(gStaged) : nil) ?: NSNull.null,
-            @"available" : @((BOOL)(dia && newer(dia.build, buildOf(gPristine)) && !diaStaged)),
-            @"unpatchable" : unpatchableReason(dia) ?: NSNull.null,
+            @"available" : @((BOOL)((diaUpdate == DiaAvailable || diaUpdate == DiaUnpatchable) && !diaStaged)),
+            @"unpatchable" : diaUpdate == DiaUnpatchable ? unpatchableReason(dia) : NSNull.null,
             @"error" : dia ? NSNull.null : problem,
         },
         @"tweaks" : @{

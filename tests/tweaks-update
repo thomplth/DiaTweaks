@@ -86,6 +86,12 @@ expect() {
 
 download 200 company.thebrowser.dia 199
 expect "a download of another build is remembered" mentions "Couldn’t verify this version: the download holds build 199, not 200"
+skipsRemembered() {
+    rm -f "$temporary/Dia.zip"
+    out=$(dia update 2>&1 || true)
+    case "$out" in *"cannot download"*) return 1 ;; *"Couldn’t verify this version"*) return 0 ;; *) return 1 ;; esac
+}
+expect "a build remembered as unpatchable isn't downloaded again" skipsRemembered
 offer 201
 expect "a newer build is tried again" silent
 download 200 com.example.other 200
