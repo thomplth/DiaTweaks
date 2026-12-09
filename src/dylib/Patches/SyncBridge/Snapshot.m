@@ -305,7 +305,7 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
         incompleteWindow |= windowPartial;
         profilesByWindow[windowID] = profiles;
         [windows addObject:@{@"windowId": windowID, @"title": DPBridgeText(window, @selector(name)) ?: native.title ?: @"",
-                             @"activeProfileName": activeName, @"isFocused": @(NSApp.isActive && native.isKeyWindow), @"profiles": rawProfiles,
+                             @"activeProfileName": activeName, @"isFocused": @((BOOL)(NSApp.isActive && native.isKeyWindow)), @"profiles": rawProfiles,
                              @"isPartial": @(windowPartial), @"hasUnknownProfiles": @(hasUnknownProfiles)}];
     }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:@{

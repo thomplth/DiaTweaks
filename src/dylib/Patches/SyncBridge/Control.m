@@ -851,7 +851,7 @@ void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply) {
     NSDictionary *result = DPBridgeCommandResults[commandID];
     NSMutableDictionary *status = [@{@"state": result[@"status"] ?: @"unknown"} mutableCopy];
     status[@"error"] = result[@"error"];
-    if ([result[@"status"] isEqual:@"in_progress"]) status[@"isRunning"] = @(DPBridgePendingCommands[commandID] != nil);
+    if ([result[@"status"] isEqual:@"in_progress"]) status[@"isRunning"] = @((BOOL)(DPBridgePendingCommands[commandID] != nil));
     reply(status);
 }
 
