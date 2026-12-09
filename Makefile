@@ -734,6 +734,10 @@ check: build/diapatch build/diapatch-tests build/group-tabs build/mouse-back-for
 test: build/DiaPatches.dylib
 	./test.sh
 
+.PHONY: test-sync-bridge-session
+test-sync-bridge-session:
+	tests/sync-bridge-session-e2e
+
 patch:
 	@scripts/new-patch "$(NAME)"
 

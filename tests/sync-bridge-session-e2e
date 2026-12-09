@@ -1,0 +1,76 @@
+#!/bin/bash
+# End-to-end test of Sync Bridge's sign-in and history methods against a running, patched Dia.
+#
+# Usage: tests/sync-bridge-session-e2e [profile-directory]
+#
+# The bridge only serves cookies to a client signed as DiaSearch Sync, so this signs the test client with
+# an "Apple Development" identity from team G3BV7DB653 (override with DIATWEAKS_BRIDGE_SIGNER). It writes
+# and removes only example.com cookies named dp_e2e_* and one example.com/dp-e2e-* visit.
+#
+# Environment:
+#   DIATWEAKS_CI_HOST  run against the isolated Dia copy on this host (e.g. mbp-ci) instead of this Mac
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+signer="${DIATWEAKS_BRIDGE_SIGNER:-Apple Development}"
+mkdir -p build/sync-bridge-session
+client=build/sync-bridge-session/client
+unsigned=build/sync-bridge-session/client-unsigned
+xcrun swiftc -O -framework AppKit -o "$unsigned" tests/sync-bridge-session.swift
+cp "$unsigned" "$client"
+if ! codesign -f -s "$signer" -i com.thomplth.dia-search.agent "$client" 2>/dev/null; then
+    echo "SKIP: no \"$signer\" signing identity, so the bridge would refuse the client" >&2
+    exit 77
+fi
+codesign -f -s - -i com.thomplth.dia-search.agent "$unsigned"
+
+profile_from_local_state='import json, os, sys
+state = json.load(open(os.path.expanduser("~/Library/Application Support/Dia/User Data/Local State")))
+profile = state.get("profile", {})
+order = profile.get("profiles_order") or sorted(profile.get("info_cache", {}))
+print(order[0] if order else "Default")'
+
+if [[ -z "${DIATWEAKS_CI_HOST:-}" ]]; then
+    pgrep -x Dia >/dev/null || { echo "FAIL: Dia isn't running" >&2; exit 1; }
+    socket="$HOME/Library/Application Support/DiaPatches/sync.sock"
+    profile="${1:-$(python3 -I -c "$profile_from_local_state")}"
+    "$client" "$socket" "$profile"
+    "$unsigned" "$socket" "$profile" --expect-untrusted
+    exit
+fi
+
+host="$DIATWEAKS_CI_HOST"
+remote="ci-work/diatweaks/sync-bridge-session"
+ssh -o BatchMode=yes "$host" "rm -rf ~/$remote/src && mkdir -p ~/$remote/src"
+git ls-files -z --cached --others --exclude-standard | rsync -az --from0 --files-from=- ./ "$host:~/$remote/src/"
+rsync -az "$client" "$unsigned" "$host:~/$remote/"
+ssh -o BatchMode=yes "$host" "ci-lock run build --label 'diatweaks sync bridge e2e build' -- bash -lc 'cd ~/$remote/src && make -j\$(sysctl -n hw.ncpu) build/diapatch build/DiaPatches.dylib >/dev/null'"
+printf '%s\n' "$profile_from_local_state" | ssh -o BatchMode=yes "$host" "cat > ~/$remote/pick-profile.py"
+ssh -o BatchMode=yes "$host" "ci-lock run desktop --label 'diatweaks sync bridge e2e' -- bash -s" <<REMOTE
+set -euo pipefail
+dir="\$HOME/$remote" profile="${1:-}"
+support="\$HOME/ci-work/diatweaks/support"
+app="\$HOME/Applications/Dia.app"
+dia="\$app/Contents/MacOS/Dia"
+socket="\$HOME/Library/Application Support/DiaPatches/sync.sock"
+[[ -x "\$dia" ]] || { echo "FAIL: run scripts/remote-test.sh once to set up \$app" >&2; exit 1; }
+cleanup() { pkill -u "\$(id -u)" -f "\$dia" 2>/dev/null || true; }
+trap cleanup EXIT
+cleanup
+sleep 1
+export DIAPATCH_APP="\$app" DIAPATCH_HOME="\$support" DIAPATCH_CACHE="\$HOME/ci-work/diatweaks/cache"
+export DIAPATCH_IDENTITY=- DIAPATCH_NO_AGENT=1 DIAPATCH_NO_RELAUNCH=1
+cp -f "\$dir/src/build/diapatch" "\$support/bin/diapatch"
+cp "\$dir/src/build/DiaPatches.dylib" "\$support/.DiaPatches.dylib.\$\$"
+mv -f "\$support/.DiaPatches.dylib.\$\$" "\$support/DiaPatches.dylib"
+plutil -replace launching -bool NO "\$support/safe-mode.plist" 2>/dev/null || true
+"\$support/bin/diapatch" build >/dev/null
+"\$support/bin/diapatch" apply >/dev/null
+rm -f "\$socket"
+nohup "\$dia" --use-mock-keychain >/dev/null 2>&1 &
+for _ in \$(seq 120); do [[ -S "\$socket" ]] && break; sleep 0.5; done
+[[ -S "\$socket" ]] || { echo "FAIL: Dia opened no bridge socket" >&2; exit 1; }
+[[ -n "\$profile" ]] || profile="\$(python3 -I "\$dir/pick-profile.py")"
+"\$dir/client" "\$socket" "\$profile"
+"\$dir/client-unsigned" "\$socket" "\$profile" --expect-untrusted
+REMOTE
