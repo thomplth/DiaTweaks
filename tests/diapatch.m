@@ -619,6 +619,15 @@ static void testLegacyRestoreSuppressesScheduledAndQuitHookApply(NSString *dir) 
     setenv("DIAPATCH_HOME", dir.fileSystemRepresentation, 1);
 }
 
+static void testPurgeRemovesItsParkedStage(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"purge-home"];
+    gCache = [dir stringByAppendingPathComponent:@"purge-cache"];
+    makeDir(inHome(@".restore-staged/Dia.app"));
+    setenv("DIATWEAKS_LINK_DIR", gHome.fileSystemRepresentation, 1);
+    expect(purge() && !exists(gHome), @"purge removes parked updates and deletes the now-empty support directory");
+    unsetenv("DIATWEAKS_LINK_DIR");
+}
+
 static void testApplyLeavesTweaksUntouchedWhileDiaIsRunning(NSString *dir) {
     gHome = [dir stringByAppendingPathComponent:@"running-home"];
     gApp = [gHome stringByAppendingPathComponent:@"Running.app"];
@@ -727,6 +736,7 @@ int main(void) {
         testLoginKeychain(dir);
         testHalfStagedApply(dir);
         testLegacyRestoreSuppressesScheduledAndQuitHookApply(dir);
+        testPurgeRemovesItsParkedStage(dir);
         testApplyLeavesTweaksUntouchedWhileDiaIsRunning(dir);
         testMoveDiagnosis(dir);
         testShield();

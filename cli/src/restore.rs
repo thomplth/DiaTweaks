@@ -157,6 +157,17 @@ pub fn run(env: &Env, ui: &Ui, mut purge: bool) -> Result<()> {
         }
     }
     spinner.check(result)?;
+    if purge {
+        match fs::remove_dir(&env.support) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
+                ) => {}
+            result => spinner
+                .check(result.context("Couldn't remove the empty DiaTweaks support directory"))?,
+        }
+    }
     let label = match dia::version_of(&env.app) {
         Some(version) => format!("the original Dia {version}"),
         None => "the original Dia".into(),

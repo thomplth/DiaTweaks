@@ -413,6 +413,30 @@ exit 1"#,
     );
 }
 
+#[test]
+fn purging_with_an_older_helper_removes_the_parked_stage_and_empty_support() {
+    let sandbox = Sandbox::new("restore-purge");
+    let support = sandbox.path().join("support");
+    fs::create_dir_all(support.join("staged")).unwrap();
+    fs::write(support.join("staged/ready"), "12345").unwrap();
+    sandbox.diapatch(
+        r#"test "$*" = 'uninstall --purge' || exit 2
+cd "$DIAPATCH_HOME" || exit 2
+/bin/rm -f .diatweaks.lock .restore.lock diapatch.log bin/diapatch
+/bin/rmdir bin
+exit 0"#,
+    );
+    fs::rename(sandbox.path().join("bin"), support.join("bin")).unwrap();
+
+    let output = sandbox
+        .command(&["restore", "--yes", "--purge"])
+        .env("DIAPATCH_HOME", &support)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(!support.exists(), "purge removes the empty support directory");
+}
+
 const RECORDING_DIAPATCH: &str = r#"echo "$DIAPATCH_APP" >> "$DIAPATCH_HOME/seen-app"
 case "$1" in
 status) echo '{"official":"1.0 (1)","installed":"1.0 (1)","patched":true,"staged":"2.0 (2)","feed":"2.0 (2)","channel":"stable"}' ;;

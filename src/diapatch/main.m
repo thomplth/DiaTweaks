@@ -1433,6 +1433,7 @@ static BOOL purge(void) {
     for (NSString *name in @[ @"download", @"release", @"previews" ])
         if (!removeTree([gCache stringByAppendingPathComponent:name])) return NO;
     rmdir(gCache.fileSystemRepresentation);
+    if (!discard(inHome(@".restore-staged"))) return NO;
     BOOL keptLocal = exists(inHome(@"local"));
     if (rmdir(gHome.fileSystemRepresentation) == 0) return say(@"deleted %@", gHome);
     if (keptLocal) say(@"kept your local tweaks in %@", inHome(@"local"));
