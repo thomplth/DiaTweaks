@@ -262,6 +262,52 @@ int main(void) {
         pumpUntil(^BOOL { return manualChecked; }, 5);
         expect(countInvocations(logFile, @"check --json") == 2, @"Check Now is never throttled");
 
+        NSString *missFile = [temp stringByAppendingPathComponent:@"miss.flag"];
+        [NSFileManager.defaultManager removeItemAtPath:flagFile error:nil];
+        writeStubCLI(cli, [NSString stringWithFormat:
+            @"#!/bin/sh\n"
+            @"echo \"$*\" >> \"%@\"\n"
+            @"if [ \"$1\" = \"update\" ]; then touch \"%@\"; echo staged; exit 0; fi\n"
+            @"sleep 0.4\n"
+            @"if [ -f \"%@\" ] && [ ! -f \"%@\" ]; then\n"
+            @"  printf '{\"dia\":{\"installed\":\"1.58.0 (100)\",\"latest\":\"1.59.0 (200)\",\"size\":100,\"staged\":\"1.59.0 (200)\",\"available\":false,\"unpatchable\":null,\"error\":null},\"tweaks\":null}'\n"
+            @"else\n"
+            @"  printf '{\"dia\":{\"installed\":\"1.58.0 (100)\",\"latest\":\"1.59.0 (200)\",\"size\":100,\"staged\":null,\"available\":true,\"unpatchable\":null,\"error\":null},\"tweaks\":null}'\n"
+            @"fi\n", logFile, flagFile, flagFile, missFile]);
+        checked = NO;
+        [updates check:^{ checked = YES; }];
+        pumpUntil(^BOOL { return checked; }, 5);
+        [@"" writeToFile:logFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        __block BOOL verified = NO;
+        [updates download:DPDia then:^{ verified = YES; }];
+        pumpUntil(^BOOL { return countInvocations(logFile, @"check --json") > 0; }, 5);
+        DPSoftwareUpdateView *verifyingView = [[DPSoftwareUpdateView alloc] initWithFrame:NSMakeRect(0, 0, 560, 400)];
+        NSView *downloadButton = DPFindView(verifyingView, ^BOOL(NSView *v) {
+            return [v isKindOfClass:NSButton.class] && ([((NSButton *)v).title isEqual:@"Download"] || [((NSButton *)v).title isEqual:@"Update Now"]);
+        });
+        expect(!verified && [updates downloading:DPDia] && !downloadButton,
+               @"a downloaded update stays downloading, with no Download button, until the check after it sees it staged");
+        pumpUntil(^BOOL { return verified; }, 5);
+        expect([updates staged:DPDia] && ![updates downloading:DPDia] && ![updates failed:DPDia], @"the check after a download ends with the part staged");
+
+        [NSFileManager.defaultManager removeItemAtPath:flagFile error:nil];
+        [NSData.data writeToFile:missFile atomically:YES];
+        checked = NO;
+        [updates check:^{ checked = YES; }];
+        pumpUntil(^BOOL { return checked; }, 5);
+        verified = NO;
+        [updates download:DPDia then:^{ verified = YES; }];
+        pumpUntil(^BOOL { return verified; }, 5);
+        expect(![updates staged:DPDia] && [updates failed:DPDia] && [updates failure:DPDia].length,
+               @"a download the next check doesn't find staged is reported as failed");
+        [NSFileManager.defaultManager removeItemAtPath:missFile error:nil];
+
+        [updates pretend:DPTweaks];
+        __block BOOL pretendHeard = NO;
+        [updates download:DPTweaks then:^{ pretendHeard = YES; }];
+        [updates stopPretending];
+        expect(pretendHeard, @"stopPretending tells a pretend download's waiters it ended");
+
         for (NSString *garbage in @[ @"[1,2,3]", @"not json at all", @"", @"7", @"null", @"{\"dia\":\"text\",\"tweaks\":[1]}", @"{\"dia\":{\"latest\":[1],\"available\":\"yes\",\"staged\":7,\"size\":\"big\",\"error\":3}}" ]) {
             writeStubCLI(cli, [NSString stringWithFormat:@"#!/bin/sh\nprintf '%%s' '%@'\n", garbage]);
             checked = NO;
