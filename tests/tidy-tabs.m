@@ -81,6 +81,29 @@ void DPOnLaunch(void (^block)(void)) { if (block) block(); }
 @implementation DPFakeDelegate
 @end
 
+static void (^tidyReply)(NSArray *, NSString *);
+static NSUInteger tidyGroupsApplied;
+NSString *DPDomainKey(NSString *url) { return [NSURL URLWithString:url].host; }
+NSDictionary *DPTabPlaces(NSDictionary *urls) { return @{}; }
+void DPOfferUndo(id delegate, id browser, NSArray *ids, NSDictionary *places) {}
+void DPRunOps(id delegate, id browser, NSArray *ops, NSUInteger index, void (^done)(void)) { tidyGroupsApplied++; done(); }
+void DPTidyAskModel(NSArray *tabs, void (^done)(NSArray *, NSString *)) { tidyReply = done; }
+void DPTidyBusyChanged(void) {}
+#define DPTidyIsBusy DPActionIsBusy
+#import "Patches/TidyTabs/Action.m"
+#undef DPTidyIsBusy
+
+static void testCompletedRunIgnoresRepeatedModelReply(void) {
+    NSDictionary *first = @{@"session": @1, @"title": @"One", @"address": @"one.test", @"url": @"https://one.test"};
+    NSDictionary *second = @{@"session": @2, @"title": @"Two", @"address": @"two.test", @"url": @"https://two.test"};
+    DPTidySetBusy(YES);
+    DPTidyGroup(nil, nil, @[first, second], DPActiveTidy);
+    tidyReply(@[@[@1, @2]], nil);
+    tidyReply(@[@[@1, @2]], nil);
+    NSCAssert(!DPActionIsBusy() && tidyGroupsApplied == 1, @"a model reply repeated after tidying completes cannot regroup the tabs again");
+    tidyReply = nil;
+}
+
 static int failures;
 
 static void expectEqual(id got, id want, NSString *what) {
@@ -861,6 +884,7 @@ static void checkNewTabNextToCurrentWithCommandBar(void) {
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        testCompletedRunIgnoresRepeatedModelReply();
         DPFakeDelegate *delegate = [DPFakeDelegate new];
         NSApp.delegate = delegate;
 
