@@ -19,7 +19,17 @@ static BOOL DPBridgeCreatingWindow;
 static NSMutableArray<void (^)(NSDictionary *)> *DPBridgeSnapshotReplies;
 static NSArray *DPBridgePreviousWindows;
 static BOOL DPBridgeChanged, DPBridgeWindowUpdated, DPBridgeSnapshotStale;
-static NSTimeInterval DPBridgeNextEvent, DPBridgeLastSample;
+static NSTimeInterval DPBridgeNextEvent, DPBridgeLastSample, DPBridgeSampleCost;
+
+static const double DPBridgeActiveShare = 0.05, DPBridgeIdleShare = 0.025;
+static const NSTimeInterval DPBridgeIdleInterval = 2;
+
+static BOOL DPBridgeSampleDue(NSTimeInterval now) {
+    if (!DPBridgePreviousWindows) return YES;
+    NSTimeInterval since = now - DPBridgeLastSample;
+    if (DPBridgeChanged || DPBridgeWindowUpdated) return since >= DPBridgeSampleCost / DPBridgeActiveShare;
+    return since >= MAX(DPBridgeIdleInterval, DPBridgeSampleCost / DPBridgeIdleShare);
+}
 
 __attribute__((constructor)) static void DPBridgeLockBookmarkStartup(void) {
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.dia"] || DPIsChildProcess()) return;
@@ -56,7 +66,8 @@ void DPBridgeMarkChanged(void) {
 
 static void DPBridgeCollectSnapshot(void) {
     NSMutableArray *replies = DPBridgeSnapshotReplies;
-    DPBridgeLastSample = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+    DPBridgeLastSample = started;
     DPBridgeWindowUpdated = NO;
     DPBridgeSnapshotStale = NO;
     DPBridgeSnapshot(^(NSDictionary *snapshot) {
@@ -74,6 +85,7 @@ static void DPBridgeCollectSnapshot(void) {
         }
         for (void (^send)(NSDictionary *) in replies) send(snapshot);
     });
+    DPBridgeSampleCost = NSProcessInfo.processInfo.systemUptime - started;
 }
 
 static void DPBridgeTakeSnapshot(void (^reply)(NSDictionary *)) {
@@ -94,8 +106,7 @@ static void DPBridgeObserve(NSUInteger clients) {
     DPBridgeObserver = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(DPBridgeObserver, DISPATCH_TIME_NOW, NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
     dispatch_source_set_event_handler(DPBridgeObserver, ^{
-        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        if (!DPBridgePreviousWindows || DPBridgeChanged || DPBridgeWindowUpdated || now - DPBridgeLastSample >= 2) DPBridgeTakeSnapshot(nil);
+        if (DPBridgeSampleDue(NSProcessInfo.processInfo.systemUptime)) DPBridgeTakeSnapshot(nil);
     });
     dispatch_activate(DPBridgeObserver);
 }
