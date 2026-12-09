@@ -134,11 +134,12 @@ static NSView *DPVisibleWebView(NSView *root) {
 BOOL DPParkSpare(DPCommandBarOverlay *overlay) {
     NSWindow *window = overlay.host;
     NSString *tabID = DPTabID(overlay.openedTab);
-    if (!window || !DPSparesOn() || !overlay.returnTab || DPGet(window, &DPSpareKey) || !DPHiddenTab(tabID) || DPHasStrip(window)) return NO;
+    if (!window || overlay.phase != DPOverlayLive || !DPSparesOn() || !overlay.returnTab || DPGet(window, &DPSpareKey) || !DPHiddenTab(tabID) || DPHasStrip(window)) return NO;
     id scriptWindow = DPScriptWindow(window);
     if (!DPScriptTabIn(scriptWindow, tabID) || !DPScriptTabIn(scriptWindow, DPTabID(overlay.returnTab))) return NO;
     DPStopWatching(overlay);
     DPRemoveShade(overlay);
+    overlay.phase = DPOverlayParked;
     overlay.hidden = YES;
     // Clear now so Dia shrinks suggestions out of sight rather than on reopen.
     NSTextView *text = DPBarText(overlay);
@@ -191,6 +192,7 @@ BOOL DPShowSpare(NSWindow *window) {
     NSTextView *text = DPBarText(overlay);
     if (DPCommandBarKeepText.on) [text selectAll:nil];
     else [text insertText:@"" replacementRange:NSMakeRange(0, text.string.length)];
+    overlay.phase = DPOverlayLive;
     overlay.hidden = NO;
     DPShowShade(overlay);
     overlay.needsLayout = YES;

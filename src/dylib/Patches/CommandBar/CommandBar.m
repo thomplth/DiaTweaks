@@ -499,13 +499,15 @@ NSView *DPBlankPage(NSWindow *window) {
 }
 
 id DPDismiss(DPCommandBarOverlay *overlay, BOOL closing) {
+    NSWindow *window = overlay.host;
+    if (!window || (overlay.phase != DPOverlayLive && overlay.phase != DPOverlayParked)) return nil;
+    overlay.phase = DPOverlayDismissed;
     DPNoteSpare(DPTabID(overlay.openedTab), NO);
     DPStopWatching(overlay);
     DPShowTabRow(DPTabID(overlay.openedTab), closing);
     DPRemoveShade(overlay);
-    if (!overlay.host) return nil;
-    if (overlay.openedTab) DPStandInForTab(overlay.host, DPTabID(overlay.openedTab));
-    if (DPGet(overlay.host, &DPOverlayKey) == overlay) DPSet(overlay.host, &DPOverlayKey, nil);
+    if (overlay.openedTab) DPStandInForTab(window, DPTabID(overlay.openedTab));
+    if (DPGet(window, &DPOverlayKey) == overlay) DPSet(window, &DPOverlayKey, nil);
     overlay.host = nil;
     NSView *page = overlay.page, *panel = overlay.panel, *home = DPGet(panel, &DPHomeKey);
     DPSet(page, &DPOverlayKey, nil);
@@ -531,6 +533,7 @@ static BOOL DPNowhereToGo(DPCommandBarOverlay *overlay) {
 static id DPDismissCommandBar(DPCommandBarOverlay *overlay) { return DPDismiss(overlay, NO); }
 
 void DPCancelCommandBar(DPCommandBarOverlay *overlay) {
+    if (!overlay.host || overlay.phase == DPOverlayDismissed || overlay.phase == DPOverlayHandingOver) return;
     if (DPParkSpare(overlay)) return;
     NSView *page = overlay.page;
     BOOL overBlank = overlay.overBlank;

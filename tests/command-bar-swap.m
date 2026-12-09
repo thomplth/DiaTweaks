@@ -210,7 +210,7 @@ int main(void) {
         DPSet(window, &DPOverlayKey, DPOverlay(window, @"tab-1"));
         DPDiaCaughtUp(window);
         CHECK(gPosted.count == 1 && gPosted.firstObject.keyCode == 37, "key window replays the queued swap press");
-        CHECK(DPGet(window, &DPCatchingUpKey) == nil && DPGet(window, &DPWantKey) == nil, "catching-up state and want key are cleared");
+        CHECK(DPGet(window, &DPCatchUpKey) == nil, "catching-up state and want key are cleared");
 
         [gPosted removeAllObjects];
         DPHandToDia(window, cmdT, YES);
@@ -218,7 +218,7 @@ int main(void) {
         window.fakeKey = NO;
         DPDiaCaughtUp(window);
         CHECK(gPosted.count == 0, "non-key window does not post a replayed key event");
-        CHECK(DPGet(window, &DPCatchingUpKey) == nil && DPGet(window, &DPWantKey) == nil, "non-key catch-up still clears state");
+        CHECK(DPGet(window, &DPCatchUpKey) == nil, "non-key catch-up still clears state");
         CHECK(!DPWaitForDia(window, cmdT, YES), "window is not stuck catching up after losing key focus");
 
         [gCancelled removeAllObjects];
@@ -228,7 +228,7 @@ int main(void) {
         CHECK(DPWaitForDia(window, cmdT, YES), "toggle press while catching up is swallowed");
         DPDiaCaughtUp(window);
         CHECK(gCancelled.count == 1 && gCancelled.firstObject == third && gPosted.count == 0, "wanted close cancels directly without posting");
-        CHECK(DPGet(window, &DPWantKey) == nil, "close path clears want key");
+        CHECK(DPGet(window, &DPCatchUpKey) == nil, "close path clears want key");
 
         [gPosted removeAllObjects];
         [gCancelled removeAllObjects];
@@ -238,13 +238,17 @@ int main(void) {
         DPCommandBar.on = NO;
         DPDiaCaughtUp(window);
         CHECK(gPosted.count == 0 && gCancelled.count == 0, "turning CommandBar off prevents queued swap replay");
-        CHECK(DPGet(window, &DPCatchingUpKey) == nil && DPGet(window, &DPWantKey) == nil, "off catch-up clears all state");
+        CHECK(DPGet(window, &DPCatchUpKey) == nil, "off catch-up clears all state");
 
         DPCommandBar.on = YES;
         DPCommandBarOverlay *handed = DPOverlay(window, @"tab-1");
         DPSet(window, &DPOverlayKey, handed);
         DPHandOver(handed);
         CHECK(DPTakeHandOver(window) == handed && DPTakeHandOver(window) == nil, "DPTakeHandOver returns and clears handed-over bar");
+        handed.phase = DPOverlayDismissed;
+        DPHandOver(handed);
+        CHECK(DPTakeHandOver(window) == nil, "a dismissed bar cannot start a hand-over");
+
 
         Class bgCls = objc_allocateClassPair(TabUI_TabBackgroundView.class, DPDiaTabBackground, 0);
         objc_registerClassPair(bgCls);
