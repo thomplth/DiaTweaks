@@ -23,13 +23,35 @@ pub struct LocalState {
     items: Vec<LocalItem>,
 }
 
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalStatus {
+    Loaded,
+    Ready,
+    Incompatible,
+    #[default]
+    #[serde(other)]
+    Failed,
+}
+
+impl LocalStatus {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Loaded => "loaded",
+            Self::Ready => "ready — relaunch Dia",
+            Self::Incompatible => "incompatible",
+            Self::Failed => "build failed",
+        }
+    }
+}
+
 #[derive(Deserialize, Clone)]
 pub struct LocalItem {
     pub id: String,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
-    pub status: String,
+    pub status: LocalStatus,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -57,15 +79,6 @@ impl LocalState {
     }
 }
 
-fn status_text(status: &str) -> &'static str {
-    match status {
-        "loaded" => "loaded",
-        "ready" => "ready — relaunch Dia",
-        "incompatible" => "incompatible",
-        _ => "build failed",
-    }
-}
-
 pub fn list(env: &Env) -> Result<()> {
     let state = LocalState::load(&env.local_state())?;
     if state.items().is_empty() {
@@ -82,7 +95,7 @@ pub fn list(env: &Env) -> Result<()> {
             "{:<12} {:<8} {}",
             item.id,
             item.kind,
-            status_text(&item.status)
+            item.status.text()
         );
         if !keys.is_empty() {
             line.push_str(&format!("  ({})", keys.join(", ")));
