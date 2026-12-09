@@ -1,3 +1,4 @@
+#import "Patches/ICloudPasswords/HostWriteFailure.h"
 #import "StdPatch/StdPatch.h"
 #import "Updates/Updates.h"
 #import <CommonCrypto/CommonDigest.h>
@@ -60,18 +61,14 @@ static NSData *DPExtensionFile(NSString *name) {
     return bytes ? [NSData dataWithBytes:bytes length:size] : nil;
 }
 
-static NSError *gWriteError;
-
-static NSError *gWriteError;
-static NSString *gWritePath;
+static DPHostWriteFailure gWriteFailure;
 
 static BOOL DPWrite(NSData *data, NSString *path) {
     NSError *error;
     if ([NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error]
         && [data writeToFile:path options:NSDataWritingAtomic error:&error])
         return YES;
-    gWriteError = error;
-    gWritePath = path;
+    gWriteFailure = (DPHostWriteFailure){error, path};
     return NO;
 }
 
@@ -98,8 +95,7 @@ static NSString *DPLaunchVersion(void) {
 }
 
 static BOOL DPSetUpPasskeys(void) {
-    gWriteError = nil;
-    gWritePath = nil;
+    gWriteFailure = (DPHostWriteFailure){0};
     NSString *folder = DPExtensionFolder();
     NSData *key = DPExtensionKey();
     if (!DPCLITrusted() || !key) return NO;
@@ -115,8 +111,7 @@ static BOOL DPSetUpPasskeys(void) {
     NSError *error = nil;
     NSString *hostFolder = DPHostFolder(YES, &error);
     if (!hostFolder) {
-        gWriteError = error;
-        gWritePath = [DPHostFolders().lastObject stringByAppendingPathComponent:kHostFile];
+        gWriteFailure = (DPHostWriteFailure){error, [DPHostFolders().lastObject stringByAppendingPathComponent:kHostFile]};
         return NO;
     }
     NSDictionary *manifest = @{
@@ -136,7 +131,7 @@ static BOOL DPSetUpPasskeys(void) {
 static NSString *DPPasskeysProblem(DPPatch *patch) {
     if (!DPCLITrusted()) return [NSString stringWithFormat:@"%@ isn’t the diapatch this build shipped with.", DPAppSupport(@"DiaPatches/bin/diapatch")];
     NSString *folder = DPExtensionFolder();
-    if (gWriteError) return DPWriteProblem(gWritePath ?: folder, gWriteError);
+    if (gWriteFailure.error) return DPWriteProblem(gWriteFailure.path ?: folder, gWriteFailure.error);
     NSFileManager *fm = NSFileManager.defaultManager;
     for (int i = 0; i < kFileCount; i++) {
         NSString *file = [folder stringByAppendingPathComponent:kFiles[i]];

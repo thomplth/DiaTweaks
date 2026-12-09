@@ -1,4 +1,5 @@
 #import "StdPatch/StdPatch.h"
+#import "HostWriteFailure.h"
 #import "Updates/Updates.h"
 #include <libproc.h>
 
@@ -29,70 +30,90 @@ static NSArray<NSString *> *DPAppleHostManifests(void) {
 
 static NSString *DPAppleHelperPath(void) { return DPAppleHelperIn(DPAppleHostManifests()); }
 
-static NSError *gWriteError;
-static NSString *gWritePath;
+static DPHostWriteFailure gWriteFailure;
 
-static void DPRemoveHost(NSString *name, NSString *relay) {
+typedef NS_ENUM(NSUInteger, DPHostPhase) { DPHostAbsent, DPHostOriginal, DPHostRelayed, DPHostForeign };
+
+static DPHostPhase DPReadHost(NSString *path, NSString *relay, NSString *apple) {
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return DPHostAbsent;
+    id rawPath = DPHostAt(path)[@"path"];
+    NSString *current = [rawPath isKindOfClass:NSString.class] ? rawPath : nil;
+    if ([current isEqual:relay]) return DPHostRelayed;
+    if ((apple && [current isEqual:apple]) || [current.lastPathComponent isEqual:@"OpenPasswordsHelper"]) return DPHostOriginal;
+    return DPHostForeign;
+}
+
+static DPHostWriteFailure DPRemoveRelayHost(NSString *path, NSString *kept) {
     NSFileManager *files = NSFileManager.defaultManager;
-    NSString *file = [name stringByAppendingString:@".json"];
-    NSString *kept = DPAppSupport([NSString stringWithFormat:@"DiaPatches/%@", file]);
+    NSError *error;
+    BOOL restored = [files fileExistsAtPath:kept] ?
+        [files replaceItemAtURL:[NSURL fileURLWithPath:path] withItemAtURL:[NSURL fileURLWithPath:kept] backupItemName:nil
+                        options:NSFileManagerItemReplacementUsingNewMetadataOnly resultingItemURL:NULL error:&error] :
+        [files removeItemAtPath:path error:&error];
+    return restored ? (DPHostWriteFailure){0} : (DPHostWriteFailure){error, path};
+}
+
+static DPHostWriteFailure DPRemoveHost(NSString *file, NSString *relay, NSString *kept) {
+    NSFileManager *files = NSFileManager.defaultManager;
     for (NSString *dir in DPHostFolders()) {
         NSString *path = [dir stringByAppendingPathComponent:file];
-        if (![DPHostAt(path)[@"path"] isEqual:relay]) continue;
-        [files removeItemAtPath:path error:nil];
-        if ([files fileExistsAtPath:kept]) [files moveItemAtPath:kept toPath:path error:nil];
+        if (DPReadHost(path, relay, nil) != DPHostRelayed) continue;
+        DPHostWriteFailure failure = DPRemoveRelayHost(path, kept);
+        if (failure.error) return failure;
     }
     if ([files fileExistsAtPath:kept]) {
         NSString *active = [DPHostFolder(NO, nil) stringByAppendingPathComponent:file];
-        if (![files fileExistsAtPath:active]) [files moveItemAtPath:kept toPath:active error:nil];
+        NSError *error;
+        if (active && ![files fileExistsAtPath:active] && ![files moveItemAtPath:kept toPath:active error:&error])
+            return (DPHostWriteFailure){error, active};
     }
+    return (DPHostWriteFailure){0};
 }
 
-static NSError *DPRegisterHost(NSString *name, NSString *description, NSArray<NSString *> *origins, BOOL on, NSString *hostFolder, NSString **failedPath) {
+static DPHostWriteFailure DPRegisterHost(NSString *name, NSString *description, NSArray<NSString *> *origins, BOOL on, NSString *hostFolder) {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *file = [name stringByAppendingString:@".json"], *relay = DPAppSupport(@"DiaPatches/bin/diapatch");
-    if (!on) {
-        DPRemoveHost(name, relay);
-        return nil;
-    }
-    NSString *path = [hostFolder stringByAppendingPathComponent:file];
     NSString *kept = DPAppSupport([NSString stringWithFormat:@"DiaPatches/%@", file]);
-    NSDictionary *host = DPHostAt(path);
-    NSError *error;
-    NSString *current = [host[@"path"] isKindOfClass:NSString.class] ? host[@"path"] : nil;
-    if ([files fileExistsAtPath:path] && ![current isEqual:relay]) {
-        NSString *apple = DPAppleHelperPath();
-        BOOL replaceable = (apple && [current isEqual:apple]) || [current.lastPathComponent isEqual:@"OpenPasswordsHelper"];
-        if (!replaceable) return nil;
-        [files removeItemAtPath:kept error:nil];
-        if (![files moveItemAtPath:path toPath:kept error:&error]) {
-            if (failedPath) *failedPath = path;
-            return error;
-        }
-    }
-    NSDictionary *manifest = @{ @"name" : name, @"description" : description, @"path" : relay, @"type" : @"stdio", @"allowed_origins" : origins };
-    BOOL written = [[NSJSONSerialization dataWithJSONObject:manifest options:NSJSONWritingPrettyPrinted error:nil] writeToFile:path options:NSDataWritingAtomic error:&error];
-    if (!written) {
-        if (failedPath) *failedPath = path;
-        return error;
-    }
+    if (!on) return DPRemoveHost(file, relay, kept);
+    NSString *path = [hostFolder stringByAppendingPathComponent:file];
+    DPHostPhase phase = DPReadHost(path, relay, DPAppleHelperPath());
+    if (phase == DPHostForeign) return (DPHostWriteFailure){0};
+    NSMutableArray<NSString *> *staleRelays = [NSMutableArray new];
     for (NSString *dir in DPHostFolders()) {
         if ([dir isEqualToString:hostFolder]) continue;
         NSString *stale = [dir stringByAppendingPathComponent:file];
-        if ([DPHostAt(stale)[@"path"] isEqual:relay]) [files removeItemAtPath:stale error:nil];
+        if (DPReadHost(stale, relay, nil) == DPHostRelayed) [staleRelays addObject:stale];
     }
-    return nil;
+    NSError *error;
+    if (phase == DPHostOriginal) {
+        for (NSString *stale in staleRelays) {
+            DPHostWriteFailure failure = DPRemoveRelayHost(stale, kept);
+            if (failure.error) return failure;
+        }
+        [staleRelays removeAllObjects];
+        [files removeItemAtPath:kept error:nil];
+        if (![files moveItemAtPath:path toPath:kept error:&error]) return (DPHostWriteFailure){error, path};
+    }
+    NSDictionary *manifest = @{ @"name" : name, @"description" : description, @"path" : relay, @"type" : @"stdio", @"allowed_origins" : origins };
+    NSData *contents = [NSJSONSerialization dataWithJSONObject:manifest options:NSJSONWritingPrettyPrinted error:&error];
+    if (!contents || ![contents writeToFile:path options:NSDataWritingAtomic error:&error]) {
+        if (phase == DPHostOriginal) [files moveItemAtPath:kept toPath:path error:nil];
+        return (DPHostWriteFailure){error, path};
+    }
+    for (NSString *stale in staleRelays) {
+        DPHostWriteFailure failure = DPRemoveRelayHost(stale, kept);
+        if (failure.error) return failure;
+    }
+    return (DPHostWriteFailure){0};
 }
 
 static void DPRegisterHosts(BOOL on) {
     on = on && DPCLITrusted();
-    gWriteError = nil;
-    gWritePath = nil;
+    gWriteFailure = (DPHostWriteFailure){0};
     NSError *folderError = nil;
     NSString *hostFolder = on ? DPHostFolder(YES, &folderError) : nil;
     if (on && !hostFolder) {
-        gWriteError = folderError;
-        gWritePath = [DPHostFolders().lastObject stringByAppendingPathComponent:@"com.apple.passwordmanager.json"];
+        gWriteFailure = (DPHostWriteFailure){folderError, [DPHostFolders().lastObject stringByAppendingPathComponent:@"com.apple.passwordmanager.json"]};
         return;
     }
     NSArray<NSArray *> *hosts = @[
@@ -104,9 +125,8 @@ static void DPRegisterHosts(BOOL on) {
            @[ @"chrome-extension://iaojbcjndjmmblmoemilknlnjijokkfg/", @"chrome-extension://abpahgnajbkclfhpodhjhlmgfjhpibaa/" ] ],
     ];
     for (NSArray *host in hosts) {
-        NSString *failedPath = nil;
-        NSError *error = DPRegisterHost(host[0], host[1], host[2], on, hostFolder, &failedPath);
-        if (error && !gWriteError) gWriteError = error, gWritePath = failedPath;
+        DPHostWriteFailure failure = DPRegisterHost(host[0], host[1], host[2], on, hostFolder);
+        if (failure.error && !gWriteFailure.error) gWriteFailure = failure;
     }
 }
 
@@ -114,7 +134,7 @@ static NSString *DPICloudPasswordsProblem(DPPatch *patch) {
     if (!DPAppleHelperPath())
         return @"This Mac doesn’t have Apple’s iCloud Passwords helper, which comes with macOS 14 and later.";
     NSString *manifest = [DPHostFolder(NO, nil) stringByAppendingPathComponent:@"com.apple.passwordmanager.json"];
-    if (gWriteError) return DPWriteProblem(gWritePath ?: manifest, gWriteError);
+    if (gWriteFailure.error) return DPWriteProblem(gWriteFailure.path ?: manifest, gWriteFailure.error);
     return DPRelayProblem() ?: DPHostProblem(manifest, @"com.apple.passwordmanager");
 }
 
