@@ -196,7 +196,7 @@ static int fetch(NSString *url, int seconds, NSString *file, NSString **output) 
 // codesign --strict rejects the extended attributes Finder copies carry.
 static BOOL clone(NSString *from, NSString *to) {
     BOOL copied = clonefile(from.fileSystemRepresentation, to.fileSystemRepresentation, 0) == 0
-        || ((errno == EXDEV || errno == ENOTSUP) ? check(@[ @"/usr/bin/ditto", from, to ]) : fail(@"cannot clone %@: %s", from, strerror(errno)));
+        || ((errno == EXDEV || errno == ENOTSUP) ? check(@[ @"/usr/bin/ditto", from, to ]) : fail(@"cannot clone %@ to %@: %s", from, to, strerror(errno)));
     return copied && check(@[ @"/usr/bin/xattr", @"-cr", to ]);
 }
 
@@ -567,22 +567,36 @@ static BOOL noteIcon(NSString *outcome) {
     return YES;
 }
 
-static BOOL build(NSString *source) {
+static NSString *buildingDia(void) { return [gStaged stringByAppendingString:@".building"]; }
+
+static BOOL writeStagedReady(void) {
+    return removeTree(stashedDiaMarker())
+        && ([stagedID() writeToFile:gReady atomically:YES encoding:NSUTF8StringEncoding error:NULL] || fail(@"cannot write %@", gReady));
+}
+
+static BOOL buildCandidate(NSString *source, NSString *work) {
     NSString *executable = infoOf(source)[@"CFBundleExecutable"], *dylib = inHome(@DYLIB);
     if (!executable) return fail(@"no official Dia at %@; reinstall Dia from https://www.diabrowser.com", source);
     if (!exists(dylib)) return fail(@"%@ is missing; %@ to put it back", dylib, repairHint());
     NSData *dylibHash = cdhashOf(dylib);
     if (!dylibHash) return fail(@"%@ isn't validly signed; %@ to put it back", dylib, repairHint());
     note(@"building patched Dia %@", versionOf(source));
-    NSString *work = [gStaged stringByAppendingString:@".building"], *contents = [work stringByAppendingPathComponent:@"Contents"];
-    BOOL ok = removeTree(work) && makeDir(gStaged.stringByDeletingLastPathComponent) && clone(source, work)
+    NSString *contents = [work stringByAppendingPathComponent:@"Contents"];
+    return removeTree(work) && makeDir(gStaged.stringByDeletingLastPathComponent) && clone(source, work)
         && addLoadCommand([contents stringByAppendingPathComponent:[@"MacOS" stringByAppendingPathComponent:executable]], dylib)
         && configureInfo(work) && removeTree([contents stringByAppendingPathComponent:@"embedded.provisionprofile"])
-        && noteIcon(DPPrepareIcons(work, gApp, gHome)) && noteIcon(DPPrepareBriefLanguage(work, gHome)) && sign(work, source, dylibHash) && moveBundle(work, gStaged) && (DPForgetApp(gStaged), YES)
-        && removeTree(stashedDiaMarker())
-        && ([stagedID() writeToFile:gReady atomically:YES encoding:NSUTF8StringEncoding error:NULL] || fail(@"cannot write %@", gReady));
-    if (!ok) removeTree(work);
-    return ok;
+        && noteIcon(DPPrepareIcons(work, gApp, gHome)) && noteIcon(DPPrepareBriefLanguage(work, gHome)) && sign(work, source, dylibHash);
+}
+
+static BOOL build(NSString *source) {
+    NSString *work = buildingDia();
+    BOOL ok = buildCandidate(source, work) && moveBundle(work, gStaged);
+    if (!ok) {
+        removeTree(work);
+        return NO;
+    }
+    DPForgetApp(gStaged);
+    return writeStagedReady();
 }
 
 @interface Release : NSObject
@@ -1191,6 +1205,39 @@ static DiaUpdate diaUpdateFor(Release *release) {
     return unpatchableReason(release) ? DiaUnpatchable : DiaAvailable;
 }
 
+typedef NS_ENUM(NSUInteger, DPBundlePlacement) { BundleUnchanged, BundlePlaced, BundleExchanged };
+
+static DPBundlePlacement placeUpdateBundle(NSString *candidate, NSString *path) {
+    if (renamex_np(candidate.fileSystemRepresentation, path.fileSystemRepresentation, RENAME_SWAP) == 0) return BundleExchanged;
+    if (errno == ENOENT && renamex_np(candidate.fileSystemRepresentation, path.fileSystemRepresentation, RENAME_EXCL) == 0) return BundlePlaced;
+    fail(@"%@", moveProblem(candidate, path, errno));
+    return BundleUnchanged;
+}
+
+static BOOL reverseUpdatePlacement(DPBundlePlacement placement, NSString *candidate, NSString *path) {
+    if (placement == BundleUnchanged) return YES;
+    unsigned int flags = placement == BundleExchanged ? RENAME_SWAP : RENAME_EXCL;
+    return renamex_np(path.fileSystemRepresentation, candidate.fileSystemRepresentation, flags) == 0
+        || fail(@"cannot restore the previous %@: %s (other bundle kept at %@)", path, strerror(errno), candidate);
+}
+
+static BOOL publishDiaUpdate(NSString *official, NSString *patched) {
+    NSString *pristine = [gPristine stringByAppendingString:@".incoming"];
+    BOOL prepared = makeDir(gPristine.stringByDeletingLastPathComponent) && removeTree(pristine) && clone(official, pristine);
+    sigset_t previous = shield();
+    DPBundlePlacement officialPlacement = prepared ? placeUpdateBundle(pristine, gPristine) : BundleUnchanged;
+    DPBundlePlacement patchedPlacement = officialPlacement ? placeUpdateBundle(patched, gStaged) : BundleUnchanged;
+    BOOL ok = patchedPlacement && writeStagedReady();
+    if (ok || reverseUpdatePlacement(patchedPlacement, patched, gStaged)) removeTree(patched);
+    if (ok || reverseUpdatePlacement(officialPlacement, pristine, gPristine)) removeTree(pristine);
+    if (ok) {
+        DPForgetApp(gPristine);
+        DPForgetApp(gStaged);
+    }
+    sigprocmask(SIG_SETMASK, &previous, NULL);
+    return ok;
+}
+
 static BOOL updateTo(Release *release, NSString *channel) {
     switch (diaUpdateFor(release)) {
         case DiaStaged: return say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", versionOf(gStaged));
@@ -1211,11 +1258,11 @@ static BOOL updateTo(Release *release, NSString *channel) {
     BOOL unpacked = check(@[ @"/usr/bin/ditto", @"-x", @"-k", zip, work ]) && check(@[ @"/usr/bin/xattr", @"-cr", work ]);
     BOOL official = unpacked && ([buildOf(app) isEqual:release.build] || fail(@"the download holds build %@, not %@", buildOf(app), release.build))
         && verifyOfficial(app);
-    BOOL built = official && build(app);
+    NSString *candidate = buildingDia();
+    BOOL built = official && buildCandidate(app, candidate);
     if (unpacked && !built) rememberUnpatchable(release, official ? @"patch" : @"verify");
-    BOOL ok = built && makeDir(gPristine.stringByDeletingLastPathComponent) && moveBundle(app, gPristine) && (DPForgetApp(gPristine), YES);
-    // build() already staged the new Dia; left behind, apply would install a build that pristine/Dia.app can't restore.
-    if (built && !ok) unstage();
+    BOOL ok = built && publishDiaUpdate(app, candidate);
+    if (official && !built) removeTree(candidate);
     removeTree(work);
     if (ok) removeTree(unpatchableFile());
     return ok && say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", release.version);

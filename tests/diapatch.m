@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
+#import <objc/runtime.h>
 #import <sys/stat.h>
 #import "IconCatalog.h"
 
@@ -492,6 +493,59 @@ static void testLogCap(NSString *dir) {
     expect(before.st_size == after.st_size, @"a small log is left alone");
 }
 
+static BOOL (*launchFixtureTask)(NSTask *, SEL, NSError **);
+
+static BOOL trustFixtureDia(NSTask *task, SEL selector, NSError **error) {
+    NSString *tool = task.executableURL.lastPathComponent;
+    NSString *app = task.arguments.lastObject;
+    BOOL verify = ([tool isEqual:@"codesign"] && [task.arguments.firstObject isEqual:@"--verify"])
+        || ([tool isEqual:@"spctl"] && [task.arguments.firstObject isEqual:@"--assess"]);
+    if (verify && [app isEqual:[gCache stringByAppendingPathComponent:@"download/Dia.app"]]) {
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/true"];
+        task.arguments = @[];
+    }
+    return launchFixtureTask(task, selector, error);
+}
+
+static void testFailedPristineReplacementKeepsThePreviousDiaInstallable(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"replace-home"];
+    gCache = [dir stringByAppendingPathComponent:@"replace-cache"];
+    gApp = inHome(@"Installed.app");
+    gPristine = inHome(@"pristine/Dia.app");
+    gStaged = inHome(@"staged/Dia.app");
+    gReady = inHome(@"staged/ready");
+    gStagedTweaks = inHome(@"staged/DiaTweaks");
+    NSString *zip = inHome(@"dia.zip"), *download = inHome(@"download-fixture/Dia.app");
+    NSString *executable = [dir stringByAppendingPathComponent:@"fake-dia"];
+    BOOL prepared = makeFakeDia(gPristine, executable) && makeFakeDia(download, executable)
+        && [NSFileManager.defaultManager copyItemAtPath:@"/bin/echo" toPath:inHome(@DYLIB) error:NULL];
+    NSMutableDictionary *info = [infoOf(download) mutableCopy];
+    info[@"CFBundleVersion"] = @"2";
+    prepared = prepared && [info writeToFile:[download stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES]
+        && check(@[@"/usr/bin/ditto", @"-c", @"-k", @"--keepParent", download, zip]);
+    expect(prepared, @"both Dia build fixtures are available");
+    if (!prepared) return;
+
+    Method launch = class_getInstanceMethod([NSTask.new class], @selector(launchAndReturnError:));
+    launchFixtureTask = (void *)method_setImplementation(launch, (IMP)trustFixtureDia);
+    setenv("DIAPATCH_IDENTITY", "-", 1);
+    Release *release = [Release new];
+    release.build = @"2";
+    release.version = @"2.0";
+    release.url = [NSURL fileURLWithPath:zip].absoluteString;
+    expect(build(gPristine) && stagedReady(), @"build 1 is staged and ready before its replacement is downloaded");
+    NSString *pristineFolder = gPristine.stringByDeletingLastPathComponent;
+    chmod(pristineFolder.fileSystemRepresentation, 0555);
+    expect(!updateTo(release, @"stable") && [gFailure containsString:@"pristine"], @"the downloaded build cannot replace an unwritable pristine copy");
+    chmod(pristineFolder.fileSystemRepresentation, 0755);
+    expect(stagedReady() && [buildOf(gPristine) isEqual:@"1"] && apply() == ApplyInstalled && [buildOf(gApp) isEqual:@"1"],
+           @"an unwritable pristine folder leaves the previous staged Dia installable");
+    expect(updateTo(release, @"stable") && stagedReady() && [buildOf(gStaged) isEqual:@"2"] && [buildOf(gPristine) isEqual:@"2"],
+           @"a successful replacement makes the new staged and pristine Dia available together");
+    unsetenv("DIAPATCH_IDENTITY");
+    method_setImplementation(launch, (IMP)launchFixtureTask);
+}
+
 static void testLoginKeychain(NSString *dir) {
     NSString *folder = [dir stringByAppendingPathComponent:@"Keychains"];
     NSString *legacy = [folder stringByAppendingPathComponent:@"login.keychain"], *current = [folder stringByAppendingPathComponent:@"login.keychain-db"];
@@ -667,6 +721,7 @@ int main(void) {
         testShield();
         testRememberedDia(dir);
         testRegistersAfterSwap(dir);
+        testFailedPristineReplacementKeepsThePreviousDiaInstallable(dir);
         removeTree(dir);
     }
     if (!gFailures) puts("all diapatch checks passed");
