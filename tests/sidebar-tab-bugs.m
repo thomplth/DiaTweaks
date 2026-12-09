@@ -378,7 +378,7 @@ static NSUInteger gFoldBatches;
 @interface _TtCC7TabList11TabListView14CollectionView : NSCollectionView
 @end
 @implementation _TtCC7TabList11TabListView14CollectionView
-- (void)performBatchUpdates:(void (^)(void))updates completionHandler:(void (^)(BOOL))completion {
+- (void)performBatchUpdates:(NS_NOESCAPE void (^)(void))updates completionHandler:(void (^)(BOOL))completion {
     if (!gDropFoldCompletion) return [super performBatchUpdates:updates completionHandler:completion];
     gFoldBatches++;
     if (updates) updates();
