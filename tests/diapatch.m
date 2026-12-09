@@ -444,7 +444,7 @@ static void testRegistersAfterSwap(NSString *dir) {
     expect(build(gPristine) && exists(gStaged), @"a staged update is built");
     expect([lsregisterCalls(log) isEqual:@[ [@"-u " stringByAppendingString:gStaged] ]], @"building forgets the staged copy");
     removeTree(log);
-    expect(apply() && !exists(gStaged), @"apply installs the staged update");
+    expect(apply() == ApplyInstalled && !exists(gStaged), @"apply installs the staged update");
     expect([lsregisterCalls(log) isEqual:@[ [@"-f " stringByAppendingString:gApp] ]], @"apply registers the installed Dia after the swap");
 
     removeTree(log);
@@ -511,13 +511,14 @@ static void testHalfStagedApply(NSString *dir) {
     gReady = inHome(@"staged/ready");
     makeDir([gStaged stringByAppendingPathComponent:@"Contents"]);
     gFailure = nil;
-    expect(apply(), @"apply succeeds when a stopped build left an unfinished staged Dia");
+    expect(apply() == ApplyUnfinished, @"apply reports an unfinished outcome when a stopped build left an unfinished staged Dia");
     expect(!exists(gStaged) && !exists(gReady) && !exists(gApp), @"apply cleans up the unfinished staged Dia and never installs it");
     expect(!gFailure, @"cleaning up an unfinished staged Dia isn't an error");
+    expect(apply() == ApplyNothingStaged, @"apply reports when no Dia update was staged");
 
     makeDir(gStaged);
     [@"1" writeToFile:gReady atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    expect(apply() && !exists(gStaged) && !exists(gReady) && !exists(gApp), @"apply discards an old Dia a stopped apply swapped into staged/");
+    expect(apply() == ApplyUnfinished && !exists(gStaged) && !exists(gReady) && !exists(gApp), @"apply discards an old Dia a stopped apply swapped into staged/");
 }
 
 static void testMoveDiagnosis(NSString *dir) {

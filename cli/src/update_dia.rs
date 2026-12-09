@@ -10,7 +10,42 @@ use crate::{
 };
 
 const FINISHING: &str = "Finishing so Dia isn't left half-installed…";
-const UNFINISHED: &str = "cleaned up an unfinished staged Dia update";
+
+#[derive(Debug, PartialEq, Eq)]
+enum ApplyOutcome {
+    Installed,
+    NothingStaged,
+    Unfinished,
+    KeptOfficial,
+}
+
+impl ApplyOutcome {
+    fn read(output: &str) -> Result<Self> {
+        if let Some(value) = output
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("outcome="))
+        {
+            return match value {
+                "installed" => Ok(Self::Installed),
+                "nothing-staged" => Ok(Self::NothingStaged),
+                "unfinished" => Ok(Self::Unfinished),
+                "kept-official" => Ok(Self::KeptOfficial),
+                _ => bail!("Dia's installer reported an unknown outcome ({value}). Run `diatweaks update` to bring both tools up to date."),
+            };
+        }
+        let legacy = output.lines().find_map(|line| {
+            if line.starts_with("cleaned up an unfinished staged Dia update") {
+                Some(Self::Unfinished)
+            } else if line.starts_with("kept the official Dia ") {
+                Some(Self::KeptOfficial)
+            } else {
+                None
+            }
+        });
+        Ok(legacy.unwrap_or(Self::NothingStaged))
+    }
+}
 
 pub fn run(env: &Env, ui: &Ui) -> Result<()> {
     let diapatch = Diapatch::find(env)?;
@@ -136,12 +171,15 @@ fn install(env: &Env, ui: &Ui, diapatch: &Diapatch, ready: &str) -> Result<()> {
     Ok(())
 }
 
-// diapatch apply exits 0 when it drops the staged build: it was unfinished, or Dia was replaced by hand.
 fn installed(env: &Env, ready: &str, done: &Finished) -> Result<()> {
-    if done.output.contains(UNFINISHED) {
-        bail!(
+    match ApplyOutcome::read(&done.output)? {
+        ApplyOutcome::Unfinished => bail!(
             "Dia {ready} wasn't installed: its download hadn't finished, so DiaTweaks cleared it away and left your Dia as it was. Run `diatweaks update-dia` to download it again."
-        );
+        ),
+        ApplyOutcome::KeptOfficial => bail!(
+            "Dia {ready} wasn't installed. DiaTweaks kept the official Dia in place. Run `diatweaks update` to patch it."
+        ),
+        ApplyOutcome::Installed | ApplyOutcome::NothingStaged => {}
     }
     let Some(now) = dia::version_of(&env.app) else {
         bail!(
@@ -173,8 +211,28 @@ mod tests {
     }
 
     #[test]
+    fn apply_outcomes_override_human_output_and_accept_older_installers() {
+        for (output, expected) in [
+            (
+                "cleaned up an unfinished staged Dia update\noutcome=installed",
+                ApplyOutcome::Installed,
+            ),
+            ("outcome=nothing-staged", ApplyOutcome::NothingStaged),
+            ("outcome=unfinished", ApplyOutcome::Unfinished),
+            ("outcome=kept-official", ApplyOutcome::KeptOfficial),
+            (
+                "cleaned up an unfinished staged Dia update; run `diatweaks update`",
+                ApplyOutcome::Unfinished,
+            ),
+            ("kept the official Dia 2.0 (1)", ApplyOutcome::KeptOfficial),
+        ] {
+            assert_eq!(ApplyOutcome::read(output).unwrap(), expected);
+        }
+        assert!(ApplyOutcome::read("outcome=unknown").is_err());
+    }
+
+    #[test]
     fn unfinished_downloads_are_not_reported_as_installed() {
-        assert!(include_str!("../../src/diapatch/main.m").contains(UNFINISHED));
         let dir = tempfile::tempdir().unwrap();
         let env = Env::at(dir.path());
         let plist = |version: &str| {
@@ -187,14 +245,10 @@ mod tests {
         };
 
         plist("2.0");
-        assert!(installed(&env, "2.0 (1)", &applied("installed patched Dia 2.0 (1)")).is_ok());
-        let err = installed(
-            &env,
-            "2.0 (1)",
-            &applied("cleaned up an unfinished staged Dia update; run `diatweaks update` to stage it again"),
-        )
-        .unwrap_err()
-        .to_string();
+        assert!(installed(&env, "2.0 (1)", &applied("outcome=installed")).is_ok());
+        let err = installed(&env, "2.0 (1)", &applied("outcome=unfinished"))
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("wasn't installed") && err.contains("`diatweaks update-dia`"),
             "{err}"

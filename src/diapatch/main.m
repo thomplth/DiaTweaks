@@ -1023,28 +1023,52 @@ static void allowKeychainForApp(NSString *app) {
     else say(@"warning: couldn't allow Dia Safe Storage for %@ (%d)", entry, status);
 }
 
-static BOOL apply(void) {
-    if (!exists(gStaged)) return YES;
-    if (!stagedReady()) return unstage() && say(@"cleaned up an unfinished staged Dia update; run `diatweaks update` to stage it again");
-    if (appRunning()) return fail(@"Dia is running; quit Dia, then run `diatweaks update-dia`");
-    if (claimsOfficial(gApp) && ![buildOf(gApp) isEqual:buildOf(gPristine)])
-        return unstage() && say(@"kept the official Dia %@ at %@; run `diapatch install` to patch it", versionOf(gApp), gApp);
+typedef NS_ENUM(NSUInteger, DPApplyOutcome) {
+    ApplyFailed, ApplyInstalled, ApplyNothingStaged, ApplyUnfinished, ApplyKeptOfficial,
+};
+
+static DPApplyOutcome apply(void) {
+    if (!exists(gStaged)) return ApplyNothingStaged;
+    if (!stagedReady()) {
+        if (!unstage()) return ApplyFailed;
+        say(@"cleaned up an unfinished staged Dia update; run `diatweaks update` to stage it again");
+        return ApplyUnfinished;
+    }
+    if (appRunning()) {
+        fail(@"Dia is running; quit Dia, then run `diatweaks update-dia`");
+        return ApplyFailed;
+    }
+    if (claimsOfficial(gApp) && ![buildOf(gApp) isEqual:buildOf(gPristine)]) {
+        if (!unstage()) return ApplyFailed;
+        say(@"kept the official Dia %@ at %@; run `diapatch install` to patch it", versionOf(gApp), gApp);
+        return ApplyKeptOfficial;
+    }
     NSString *signature = signatureOf(gApp);
-    if (!(moveBundle(gStaged, gApp) && removeTree(gReady))) return NO;
+    if (!(moveBundle(gStaged, gApp) && removeTree(gReady))) return ApplyFailed;
     DPRegisterApp(gApp);
     if (!env("DIAPATCH_HOME")) DPMigratePrefs();
     forgetScreenRecordingIfResigned(signature);
     allowKeychainForApp(gApp);
-    return say(@"installed patched Dia %@ at %@", versionOf(gApp), gApp);
+    say(@"installed patched Dia %@ at %@", versionOf(gApp), gApp);
+    return ApplyInstalled;
 }
 
-// The patched Dia only loads the dylib it was signed with, so a new dylib means signing Dia again.
-static BOOL applyChosen(BOOL dia, BOOL tweaks) {
+static DPApplyOutcome applyChosen(BOOL dia, BOOL tweaks) {
     if (!dia && !tweaks) dia = YES, tweaks = installedRelease()[@"tag"] != nil;
     BOOL newDylib = tweaks && stagedRelease()[@"tag"];
-    if (tweaks && !applyTweaks()) return NO;
-    if (newDylib) return build(gPristine) && apply();
-    return !dia || apply();
+    if (tweaks && !applyTweaks()) return ApplyFailed;
+    if (newDylib && !build(gPristine)) return ApplyFailed;
+    return (newDylib || dia) ? apply() : ApplyNothingStaged;
+}
+
+static BOOL reportApply(DPApplyOutcome outcome) {
+    switch (outcome) {
+        case ApplyFailed: return NO;
+        case ApplyInstalled: return say(@"outcome=installed");
+        case ApplyNothingStaged: return say(@"outcome=nothing-staged");
+        case ApplyUnfinished: return say(@"outcome=unfinished");
+        case ApplyKeptOfficial: return say(@"outcome=kept-official");
+    }
 }
 
 static BOOL appMovable(void) {
@@ -1076,7 +1100,7 @@ static BOOL install(BOOL relaunch) {
         run(@[ @"/usr/bin/osascript", @"-e", @"tell application id \"company.thebrowser.dia\" to quit" ], NULL);
         waitForQuit(0);
     }
-    if (!appRunning()) return apply() && rebuildLocalTweaks();
+    if (!appRunning()) return apply() != ApplyFailed && rebuildLocalTweaks();
     if (isPatched(gApp)) return say(@"patched Dia %@ is staged and replaces Dia when it quits", versionOf(gStaged));
     return say(@"patched Dia %@ is staged: quit Dia, then run \"%@\" apply (or install --relaunch to do both)", versionOf(gStaged),
                inHome(@"bin/diapatch"));
@@ -1196,7 +1220,7 @@ static BOOL scheduled(void) {
     }
     BOOL installDia = dia == AutoInstall && stagedReady(), installTweaks = tweaks == AutoInstall && stagedRelease()[@"tag"];
     if (appRunning() || !(installDia || installTweaks)) return YES;
-    return applyChosen(installDia, installTweaks);
+    return applyChosen(installDia, installTweaks) != ApplyFailed;
 }
 
 static void restoreHost(NSString *kept, NSString *path) {
@@ -1408,7 +1432,7 @@ static BOOL runCommand(NSString *command, NSSet<NSString *> *flags) {
     if ([command isEqualToString:@"update"]) return update();
     if ([command isEqualToString:@"self-update"]) return stageTweaks();
     if ([command isEqualToString:@"scheduled"]) return scheduled();
-    if ([command isEqualToString:@"apply"]) return applyChosen([flags containsObject:@"--dia"], [flags containsObject:@"--tweaks"]);
+    if ([command isEqualToString:@"apply"]) return reportApply(applyChosen([flags containsObject:@"--dia"], [flags containsObject:@"--tweaks"]));
     return uninstall([flags containsObject:@"--purge"]);
 }
 
