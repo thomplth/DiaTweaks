@@ -1111,6 +1111,10 @@ static DPApplyOutcome apply(void) {
 
 static DPApplyOutcome applyChosen(BOOL dia, BOOL tweaks) {
     if (restoreHasParkedUpdates()) return ApplyNothingStaged;
+    if (appRunning()) {
+        fail(@"Dia is running; quit Dia, then run `diatweaks update-dia`");
+        return ApplyFailed;
+    }
     if (!dia && !tweaks) dia = YES, tweaks = installedRelease()[@"tag"] != nil;
     BOOL newDylib = tweaks && stagedRelease()[@"tag"];
     if (tweaks && !applyTweaks()) return ApplyFailed;
@@ -1584,7 +1588,7 @@ int main(int argc, const char *argv[]) {
         BOOL ok = runCommand(command, flags);
         if (restoreGuard >= 0) close(restoreGuard);
         // open sometimes fails with -600 right after Dia quits itself.
-        if ([flags containsObject:@"--relaunch"] && exists(gApp)) {
+        if ((ok || ![command isEqualToString:@"apply"]) && [flags containsObject:@"--relaunch"] && exists(gApp)) {
             NSString *relaunchOut = nil;
             int relaunchStatus = -1;
             for (int i = 0; i < 20; i++) {

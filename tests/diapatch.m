@@ -554,6 +554,42 @@ static void testLegacyRestoreSuppressesScheduledAndQuitHookApply(NSString *dir) 
     setenv("DIAPATCH_HOME", dir.fileSystemRepresentation, 1);
 }
 
+static void testApplyLeavesTweaksUntouchedWhileDiaIsRunning(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"running-home"];
+    gApp = [gHome stringByAppendingPathComponent:@"Running.app"];
+    gStagedTweaks = inHome(@"staged/DiaTweaks");
+    NSString *macOS = [gApp stringByAppendingPathComponent:@"Contents/MacOS"];
+    NSString *executable = [macOS stringByAppendingPathComponent:@"Dia"];
+    NSString *installed = inHome(@"bin/diatweaks");
+    NSString *staged = [gStagedTweaks stringByAppendingPathComponent:@"diatweaks"];
+    BOOL prepared = makeDir(macOS) && makeDir(gStagedTweaks) && makeDir(installed.stringByDeletingLastPathComponent)
+        && [NSFileManager.defaultManager copyItemAtPath:@"/bin/sleep" toPath:executable error:NULL]
+        && [@"old" writeToFile:installed atomically:YES encoding:NSUTF8StringEncoding error:NULL]
+        && [@"new" writeToFile:staged atomically:YES encoding:NSUTF8StringEncoding error:NULL]
+        && [@{@"tag": @"v99.0.0"} writeToFile:[gStagedTweaks stringByAppendingPathComponent:@"release.plist"] atomically:YES]
+        && [@{@"diatweaks": inodeOf(staged)} writeToFile:[gStagedTweaks stringByAppendingPathComponent:@".applying"] atomically:YES];
+    expect(prepared, @"the running Dia fixture has a staged tools update");
+    if (!prepared) return;
+    NSTask *dia = [NSTask new];
+    dia.executableURL = [NSURL fileURLWithPath:executable];
+    dia.arguments = @[@"30"];
+    BOOL launched = [dia launchAndReturnError:NULL];
+    expect(launched && appRunning(), @"the helper can see the isolated Dia executable running");
+    if (!launched) return;
+    NSString *helper = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"build/diapatch"];
+    setenv("DIAPATCH_HOME", gHome.fileSystemRepresentation, 1);
+    setenv("DIAPATCH_APP", gApp.fileSystemRepresentation, 1);
+    NSString *output;
+    int status = run(@[helper, @"apply", @"--tweaks"], &output);
+    [dia terminate];
+    [dia waitUntilExit];
+    expect(status == 1 && [output containsString:@"Dia is running"] && exists(staged)
+           && [[NSString stringWithContentsOfFile:installed encoding:NSUTF8StringEncoding error:NULL] isEqual:@"old"],
+           @"apply leaves the installed tool and staged release intact if Dia has not quit");
+    unsetenv("DIAPATCH_APP");
+    setenv("DIAPATCH_HOME", dir.fileSystemRepresentation, 1);
+}
+
 static void testMoveDiagnosis(NSString *dir) {
     NSString *locked = [dir stringByAppendingPathComponent:@"locked"], *bundle = [dir stringByAppendingPathComponent:@"Incoming.app"];
     makeDir(locked);
@@ -626,6 +662,7 @@ int main(void) {
         testLoginKeychain(dir);
         testHalfStagedApply(dir);
         testLegacyRestoreSuppressesScheduledAndQuitHookApply(dir);
+        testApplyLeavesTweaksUntouchedWhileDiaIsRunning(dir);
         testMoveDiagnosis(dir);
         testShield();
         testRememberedDia(dir);
