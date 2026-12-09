@@ -246,6 +246,10 @@ pub fn safe_mode(support: &Path) -> SafeMode {
     let Some(state) = dictionary(support.join("safe-mode.plist")) else {
         return SafeMode::Off;
     };
+    safe_mode_of(&state)
+}
+
+fn safe_mode_of(state: &plist::Dictionary) -> SafeMode {
     let level = state
         .get("level")
         .and_then(plist::Value::as_signed_integer)
@@ -262,18 +266,29 @@ pub fn safe_mode(support: &Path) -> SafeMode {
 
 // Drops the record's pid so a Dia still running parked can't write level 2 back when it quits.
 pub fn retry_parked_safe_mode(support: &Path) -> Result<bool> {
-    if safe_mode(support) != SafeMode::Parked {
+    let path = support.join("safe-mode.plist");
+    let Some(mut state) = dictionary(path.clone()) else {
+        return Ok(false);
+    };
+    if safe_mode_of(&state) != SafeMode::Parked {
         return Ok(false);
     }
-    let path = support.join("safe-mode.plist");
-    let mut state = dictionary(path.clone()).unwrap_or_default();
     state.insert("level".into(), 1.into());
     state.insert("crashes".into(), 0.into());
     state.insert("launching".into(), false.into());
     state.remove("pid");
+    let mut replacement = tempfile::NamedTempFile::new_in(support)
+        .with_context(|| format!("Couldn't prepare a replacement for {}", path.display()))?;
     plist::Value::Dictionary(state)
-        .to_file_xml(&path)
+        .to_writer_xml(replacement.as_file_mut())
         .with_context(|| format!("Couldn't write {}", path.display()))?;
+    replacement
+        .as_file()
+        .sync_all()
+        .with_context(|| format!("Couldn't sync {}", path.display()))?;
+    replacement
+        .persist(&path)
+        .with_context(|| format!("Couldn't replace {}", path.display()))?;
     Ok(true)
 }
 
@@ -528,6 +543,25 @@ mod tests {
             fs::write(&binary, bytes).unwrap();
             assert_eq!(is_arm64(&app), Some(arm64));
         }
+    }
+
+    #[test]
+    fn resuming_parked_safe_mode_replaces_the_record_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("safe-mode.plist");
+        let original = b"<plist version=\"1.0\"><dict><key>level</key><integer>2</integer><key>steppedDown</key><true/><key>pid</key><integer>42</integer></dict></plist>";
+        fs::write(&path, original).unwrap();
+        let mut before_resume = File::open(&path).unwrap();
+
+        assert!(retry_parked_safe_mode(dir.path()).unwrap());
+        let mut original_record = Vec::new();
+        before_resume.read_to_end(&mut original_record).unwrap();
+        assert!(
+            original_record == original,
+            "an open reader must still see the parked record"
+        );
+        assert_eq!(safe_mode(dir.path()), SafeMode::TweaksOff);
+        assert!(!dictionary(path).unwrap().contains_key("pid"));
     }
 
     #[test]
