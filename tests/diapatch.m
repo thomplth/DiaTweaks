@@ -16,6 +16,10 @@ static void expect(BOOL ok, NSString *what) {
     fprintf(stderr, "FAIL %s\n", what.UTF8String);
 }
 
+static void expectEqualArrays(NSArray *actual, NSArray *expected, NSString *what) {
+    expect([actual isEqualToArray:expected], [NSString stringWithFormat:@"%@ (got %@)", what, actual]);
+}
+
 static NSData *makeArm64MachO(uint32_t textOffset, uint32_t paddingSize) {
     struct mach_header_64 hdr = {
         .magic = MH_MAGIC_64,
@@ -504,6 +508,22 @@ static void testLoginKeychain(NSString *dir) {
     expect([firstKeychain([NSString stringWithFormat:@"    \"%@\"\n", legacy], folder) isEqual:legacy], @"the default keychain security reports wins");
 }
 
+static void testSafeStoragePartitions(void) {
+    NSMutableArray *grown = [@[ @"apple-tool:", @"apple:", @"teamid:ABCDE12345" ] mutableCopy];
+    for (int i = 0; i < 111; i++) [grown addObject:[NSString stringWithFormat:@"cdhash:%040d", i]];
+    NSArray *allowed = partitionsAllowing(grown, @"cdhash:new");
+    expectEqualArrays([allowed subarrayWithRange:NSMakeRange(0, 3)], @[ @"apple-tool:", @"apple:", @"teamid:ABCDE12345" ],
+                      @"pruning keeps every partition that isn't a cdhash, in order");
+    expect(allowed.count == 3 + kKeptBuildPartitions && [allowed.lastObject isEqual:@"cdhash:new"],
+           @"a new build's cdhash is added and only the newest builds' cdhashes are kept");
+    expect([allowed[3] isEqual:[NSString stringWithFormat:@"cdhash:%040d", 111 - (int)kKeptBuildPartitions + 1]],
+           @"the oldest builds' cdhashes are the ones dropped");
+    NSArray *small = @[ @"apple:", @"cdhash:a", @"cdhash:b" ];
+    expectEqualArrays(partitionsAllowing(small, @"cdhash:b"), small, @"an already allowed newest build leaves the list unchanged");
+    expectEqualArrays(partitionsAllowing(small, @"cdhash:a"), (@[ @"apple:", @"cdhash:b", @"cdhash:a" ]),
+                      @"returning to an older build moves its cdhash to the newest end so pruning keeps it");
+}
+
 static void testHalfStagedApply(NSString *dir) {
     gHome = [dir stringByAppendingPathComponent:@"apply-home"];
     gApp = [dir stringByAppendingPathComponent:@"Applied.app"];
@@ -590,6 +610,7 @@ int main(void) {
         testRootGuard();
         testLogCap(dir);
         testLoginKeychain(dir);
+        testSafeStoragePartitions();
         testHalfStagedApply(dir);
         testMoveDiagnosis(dir);
         testShield();

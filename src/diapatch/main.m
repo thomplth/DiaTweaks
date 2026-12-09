@@ -989,6 +989,19 @@ static NSArray<NSString *> *diaSafeStoragePartitions(void) {
 }
 #pragma clang diagnostic pop
 
+static const NSUInteger kKeptBuildPartitions = 10;
+
+static NSArray<NSString *> *partitionsAllowing(NSArray<NSString *> *partitions, NSString *build) {
+    NSMutableArray<NSString *> *others = [NSMutableArray new], *builds = [NSMutableArray new];
+    for (NSString *partition in partitions) {
+        if ([partition isEqualToString:build]) continue;
+        [[partition hasPrefix:@"cdhash:"] ? builds : others addObject:partition];
+    }
+    [builds addObject:build];
+    NSUInteger dropped = builds.count > kKeptBuildPartitions ? builds.count - kKeptBuildPartitions : 0;
+    return [others arrayByAddingObjectsFromArray:[builds subarrayWithRange:NSMakeRange(dropped, builds.count - dropped)]];
+}
+
 // Every build changes the dylib's cdhash and Dia's signature, so macOS would otherwise ask about "Dia Safe Storage"
 // on the next launch. When a chmod-600 password file is configured, add the new cdhash to the item's partition list
 // before Dia reopens.
@@ -1011,11 +1024,12 @@ static void allowKeychainForApp(NSString *app) {
     NSString *entry = [@"cdhash:" stringByAppendingString:hexEncode(hash)];
     NSArray<NSString *> *partitions = diaSafeStoragePartitions();
     if (!partitions.count) return;
-    if ([partitions containsObject:entry]) {
+    NSArray<NSString *> *allowed = partitionsAllowing(partitions, entry);
+    if ([allowed isEqualToArray:partitions]) {
         note(@"Dia Safe Storage already allows %@", entry);
         return;
     }
-    NSString *updated = [[partitions arrayByAddingObject:entry] componentsJoinedByString:@","];
+    NSString *updated = [allowed componentsJoinedByString:@","];
     NSString *keychain = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Keychains/login.keychain-db"];
     int status = run(@[ @"/usr/bin/security", @"set-generic-password-partition-list", @"-s", @"Dia Safe Storage",
                         @"-a", @"Dia", @"-S", updated, @"-k", password, keychain ], NULL);
