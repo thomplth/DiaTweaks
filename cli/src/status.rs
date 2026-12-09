@@ -47,7 +47,7 @@ fn report(env: &Env, spinner: &Spinner) -> Result<Vec<String>> {
     let safe_mode = match dia::safe_mode(&env.support) {
         SafeMode::Off => "off",
         SafeMode::TweaksOff => "on: tweaks are off because Dia quit unexpectedly right after opening",
-        SafeMode::Parked => "on: DiaTweaks is off because Dia kept quitting right after opening, even after it was tried again; it stays off until the next DiaTweaks update",
+        SafeMode::Parked => "on: DiaTweaks is off because Dia kept quitting right after opening, even after it was tried again; it stays off until the next DiaTweaks update or `diatweaks resume`",
         SafeMode::Disabled => "on: DiaTweaks is off because Dia kept quitting right after opening; it comes back with tweaks off after one launch where Dia stays open for three minutes or quits normally",
     };
     let paused = dia::is_paused(&env.support);

@@ -260,6 +260,23 @@ pub fn safe_mode(support: &Path) -> SafeMode {
     }
 }
 
+// Drops the record's pid so a Dia still running parked can't write level 2 back when it quits.
+pub fn retry_parked_safe_mode(support: &Path) -> Result<bool> {
+    if safe_mode(support) != SafeMode::Parked {
+        return Ok(false);
+    }
+    let path = support.join("safe-mode.plist");
+    let mut state = dictionary(path.clone()).unwrap_or_default();
+    state.insert("level".into(), 1.into());
+    state.insert("crashes".into(), 0.into());
+    state.insert("launching".into(), false.into());
+    state.remove("pid");
+    plist::Value::Dictionary(state)
+        .to_file_xml(&path)
+        .with_context(|| format!("Couldn't write {}", path.display()))?;
+    Ok(true)
+}
+
 pub fn is_paused(support: &Path) -> bool {
     support.join("paused").is_file()
 }
