@@ -566,6 +566,14 @@ static void TestRelaunchOffer(void) {
     DPRelayChatAgent(listener, public, directory, agent, nil);
     CHECK(DPAgentRelayRunning() && DPAgentServerRunning(), "a relayed agent is both running and relayed");
     CHECK(!DPChatModelNeedsRelaunch(&DPDiaChatModel), "a relayed agent needs nothing: models switch live");
+    NSString *otherHome = MakeTemporaryFolder();
+    NSString *otherDirectory = MakeTemporaryFolder();
+    pid_t unrelayed = SpawnFakeAgent(otherHome, [otherDirectory stringByAppendingPathComponent:@"agent.sock"]);
+    CHECK(WaitUntil(^BOOL { return DPChatModelNeedsRelaunch(&DPDiaChatModel); }, 5),
+          "a relayed agent does not hide a separate agent that needs relaunching");
+    StopProcess(unrelayed);
+    [NSFileManager.defaultManager removeItemAtPath:otherHome error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:otherDirectory error:nil];
     DPDiaChatModel.on = NO;
     DPApplyDiaChatModel(&DPDiaChatModel);
     CHECK(DPAgentRelayRunning(), "turning off leaves the relay passing frames through");
