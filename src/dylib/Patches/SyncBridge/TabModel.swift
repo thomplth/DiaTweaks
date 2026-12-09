@@ -96,8 +96,10 @@ private func model(_ controller: Any) -> Any? {
     return field(storage, "_value")
 }
 
-private func tabSessions(_ tab: Any) -> [Int64] {
-    elements(field(tab, "contents")).compactMap { field($0, "tabSessionID.value") as? Int }.filter { $0 > 0 }.map(Int64.init)
+private func isNewTabPage(_ pane: Any) -> Bool {
+    guard let variant = field(pane, "variant") else { return false }
+    let mirror = Mirror(reflecting: variant)
+    return mirror.displayStyle == .enum && mirror.children.isEmpty && String(describing: variant) == "newTabPage"
 }
 
 private func groupColor(_ group: Any) -> Int {
@@ -125,6 +127,7 @@ private func tabMetadata(_ model: Any) -> NSDictionary {
     }
     var pinned: [String] = []
     var unpinned: [String] = []
+    var newTabPages: [String] = []
     var sessions: [String: [Int64]] = [:]
     for (key, tab) in pairs(field(model, "tabs")) {
         guard let tabID = identifier(key)?.lowercased() else { continue }
@@ -132,7 +135,9 @@ private func tabMetadata(_ model: Any) -> NSDictionary {
             if position.isPinned { pinned.append(tabID) }
             else { unpinned.append(tabID) }
         }
-        let ids = tabSessions(tab)
+        let panes = elements(field(tab, "contents"))
+        if panes.count == 1, isNewTabPage(panes[0]) { newTabPages.append(tabID) }
+        let ids = panes.compactMap { field($0, "tabSessionID.value") as? Int }.filter { $0 > 0 }.map(Int64.init)
         if !ids.isEmpty { sessions[tabID] = ids }
     }
     var groups: [String: NSDictionary] = [:]
@@ -145,7 +150,8 @@ private func tabMetadata(_ model: Any) -> NSDictionary {
             "isPinned": position.isPinned, "children": children
         ]
     }
-    return ["pinned": pinned, "unpinned": unpinned, "sessions": sessions, "groups": groups, "parents": parents]
+    return ["pinned": pinned, "unpinned": unpinned, "newTabPages": newTabPages,
+            "sessions": sessions, "groups": groups, "parents": parents]
 }
 
 @_cdecl("DPBridgeModel")

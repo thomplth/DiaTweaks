@@ -119,16 +119,12 @@ static NSNumber *DPBridgeGroupPinned(NSArray<NSDictionary *> *tabs, NSNumber *wh
     return @YES;
 }
 
-static BOOL DPBridgeTabIsBlank(id tab, NSString *title) {
+static BOOL DPBridgeTabIsBlank(id tab) {
     for (NSString *name in @[@"isBlank", @"isNewTabPage"]) {
         SEL selector = NSSelectorFromString(name);
         if ([tab respondsToSelector:selector] && [DPValueForKey(tab, name) isEqual:@YES]) return YES;
     }
-    if (![tab respondsToSelector:@selector(URL)]) return NO;
-    id rawURL = DPBridgeGet(tab, @selector(URL));
-    if (![rawURL isKindOfClass:NSString.class]) return NO;
-    NSString *trimmedTitle = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    return !trimmedTitle.length || [trimmedTitle caseInsensitiveCompare:@"New Tab"] == NSOrderedSame;
+    return NO;
 }
 
 static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger index, BOOL active, NSString *windowID,
@@ -137,6 +133,7 @@ static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger in
     NSDictionary *metadata = model[@"profiles"][profileID];
     NSSet *pinned = [NSSet setWithArray:metadata[@"pinned"] ?: @[]];
     NSSet *unpinned = [NSSet setWithArray:metadata[@"unpinned"] ?: @[]];
+    NSSet *newTabPages = [NSSet setWithArray:metadata[@"newTabPages"] ?: @[]];
     DPBridgeProfileSnapshot *result = [DPBridgeProfileSnapshot new];
     result.tabsByID = [NSMutableDictionary new];
     result.tabsBySession = [NSMutableDictionary new];
@@ -154,7 +151,7 @@ static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger in
         NSString *title = DPBridgeText(tab, @selector(title)) ?: @"";
         NSString *url = DPBridgeText(tab, @selector(URL)) ?: @"";
         BOOL urlUnreadable = ![url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length &&
-            !DPBridgeTabIsBlank(tab, title);
+            ![newTabPages containsObject:key] && !DPBridgeTabIsBlank(tab);
         profilePartial |= urlUnreadable || (!isPinned &&
             (![tab respondsToSelector:@selector(isPinned)] || ![unpinned containsObject:key]));
         BOOL focused = [tab respondsToSelector:@selector(isFocused)] && DPMsgBool(tab, @selector(isFocused));
