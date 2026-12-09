@@ -430,7 +430,7 @@ check-zoom-on-double-click: build/zoom-on-double-click
 check: check-zoom-on-double-click
 .PHONY: check-zoom-on-double-click
 
-build/pinned-tab-close-button: tests/pinned-tab-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabCloseButton.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
+build/pinned-tab-close-button: tests/pinned-tab-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabCloseButton.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
 
 build/pinned-folder-close-button: tests/pinned-folder-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedFolderCloseButton.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/MenuCapture.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
@@ -454,7 +454,7 @@ SIDEBAR_TAB_BUGS := $(call OBJSAN,src/dylib/Patches/HideSleepingTabs/HideSleepin
 	src/dylib/Patches/SavePageAs/SavePageAs.m src/dylib/Patches/ProfileEmoji/ProfileEmoji.m \
 	src/dylib/Patches/PullRequestRepo/PullRequestRepo.m src/dylib/Patches/PullRequestRepo/Subtitle.m src/dylib/Patches/PullRequestRepo/Rows.m \
 	src/dylib/Patches/UnloadTab/UnloadTab.m src/dylib/Patches/UnloadTab/Pages.m src/dylib/Patches/UnloadTab/Recent.m \
-	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/CompactSidebarHeader/CompactSidebarHeader.m \
+	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/CompactSidebarHeader/CompactSidebarHeader.m \
 	src/dylib/Patches/TidyTabs/TidyTabs.m src/dylib/Patches/TidyTabs/Layout.m src/dylib/Patches/TidyTabs/Hover.m \
 	src/dylib/Patches/TidyTabs/Row.m src/dylib/Patches/TidyTabs/Separator.m src/dylib/Patches/TidyTabs/Brush.m src/dylib/Patches/TidyTabs/Wave.m \
 	src/dylib/Patches/CommandBar/HideTab.m src/dylib/Patches/CommandBar/HideTabRows.m \
@@ -465,7 +465,7 @@ build/sidebar-tab-bugs: tests/sidebar-tab-bugs.m $(SIDEBAR_TAB_BUGS) $(wildcard 
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/sidebar-tab-bugs.m $(SIDEBAR_TAB_BUGS)
 
 UNLOAD_TAB := $(call OBJSAN,src/dylib/Patches/UnloadTab/UnloadTab.m src/dylib/Patches/UnloadTab/Pages.m src/dylib/Patches/UnloadTab/Recent.m \
-	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m) $(S_BARTABS) $(S_MESSAGES) $(S_HOOK) $(S_VIEWS)
+	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m) $(S_BARTABS) $(S_MESSAGES) $(S_HOOK) $(S_VIEWS)
 
 build/unload-tab: tests/unload-tab.m tests/peek-classes.h tests/watchdog.h $(UNLOAD_TAB) $(wildcard src/dylib/Patches/UnloadTab/*.h src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/Patches/PinnedTabCloseButton/PinnedTabMinusButton.m src/dylib/Patches/CommandBar/Tabs.h src/dylib/Commands/GroupTabs/GroupTabs.h src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/unload-tab.m $(UNLOAD_TAB)
@@ -528,7 +528,7 @@ HISTORICAL_REGRESSIONS := $(call OBJSAN,src/dylib/Patches/CompactTabRows/Compact
 	src/dylib/Patches/PullRequestRepo/PullRequestRepo.m src/dylib/Patches/PullRequestRepo/Subtitle.m src/dylib/Patches/PullRequestRepo/Rows.m) \
 	$(S_HOOK) $(S_VIEWS)
 
-build/historical-regressions: tests/historical-regressions.m tests/watchdog.h tests/runloop.h src/dylib/Patches/PinTabShortcut/PinTabShortcut.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/Peek/Toolbar.m src/dylib/Patches/Peek/ToolbarRules.m src/dylib/Patches/LittleDia/Over.m src/dylib/Patches/LittleDia/Stack.m $(HISTORICAL_REGRESSIONS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/LittleDia/LittleDia.h src/dylib/Patches/HideToolbar/HideToolbar.h src/dylib/Patches/CompactTabRows/CompactTabRows.h src/dylib/Patches/PullRequestRepo/PullRequestRepo.h) | build
+build/historical-regressions: tests/historical-regressions.m tests/watchdog.h tests/runloop.h src/dylib/Patches/PinTabShortcut/PinTabShortcut.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/Peek/Toolbar.m src/dylib/Patches/Peek/ToolbarRules.m src/dylib/Patches/LittleDia/Over.m src/dylib/Patches/LittleDia/Stack.m $(HISTORICAL_REGRESSIONS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/LittleDia/LittleDia.h src/dylib/Patches/HideToolbar/HideToolbar.h src/dylib/Patches/CompactTabRows/CompactTabRows.h src/dylib/Patches/PullRequestRepo/PullRequestRepo.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/historical-regressions.m $(HISTORICAL_REGRESSIONS)
 
 # DiaPatches' constructor skips helper processes, so the suite runs as one and loads the patch table itself.
@@ -596,7 +596,7 @@ COMBINATORIAL := $(S_HOOK) $(S_VIEWS) $(S_APP) $(S_MESSAGES) $(S_BARTABS) \
 	src/dylib/Patches/WindowMaterial/WindowMaterial.m src/dylib/Patches/TranslucentSidebar/TranslucentSidebar.m \
 	src/dylib/Patches/HidePinnedTabBorder/HidePinnedTabBorder.m src/dylib/Patches/HideTabGroupBackground/HideTabGroupBackground.m \
 	src/dylib/Patches/UnloadTab/UnloadTab.m src/dylib/Patches/UnloadTab/Pages.m src/dylib/Patches/UnloadTab/Recent.m \
-	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m \
+	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m \
 	src/dylib/Patches/CollapsePinned/CollapsePinned.m src/dylib/Patches/CompactTabRows/CompactTabRows.m \
 	src/dylib/Patches/CommandBar/CommandBar.m src/dylib/Patches/CommandBar/AutoPip.m \
 	src/dylib/Patches/CommandBar/HideTabLayout.m \
