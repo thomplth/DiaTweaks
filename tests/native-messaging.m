@@ -12,6 +12,8 @@ void DPLoadExtension(NSString *folder) { [gLoadedExtensions addObject:folder]; }
 void DPDropExtension(NSString *folder) { [gDroppedExtensions addObject:folder]; }
 BOOL DPSavedOn(DPPatch *patch) { return NO; }
 void DPHandOffAndQuit(NSArray<NSString *> *args) {}
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args) {}
+DPHandoff DPHandoffPhase(void) { return DPHandoffIdle; }
 BOOL DPCLITrusted(void) { return YES; }
 
 extern DPPatch DPPasskeys;

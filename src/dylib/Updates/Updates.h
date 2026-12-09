@@ -4,6 +4,9 @@ void DPInstallUpdates(void);
 void DPRunCLI(NSArray<NSString *> *args, void (^completion)(NSString *output));
 void DPRunCLIReporting(NSArray<NSString *> *args, void (^completion)(NSString *output, NSString *reason));
 void DPHandOffAndQuit(NSArray<NSString *> *args);
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args);
+typedef NS_ENUM(NSInteger, DPHandoff) { DPHandoffIdle, DPHandoffPreparing, DPHandoffRequested };
+DPHandoff DPHandoffPhase(void);
 BOOL DPCLITrusted(void);
 
 extern NSString *const DPDia, *const DPTweaks;

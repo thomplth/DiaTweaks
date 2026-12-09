@@ -45,6 +45,8 @@ NSNotificationName const DPUpdatesDidChangeNotification = @"DPUpdatesDidChange";
 
 static NSArray<NSString *> *lastHandOff, *lastCLI;
 void DPHandOffAndQuit(NSArray<NSString *> *args) { lastHandOff = args; }
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args) { lastHandOff = args; }
+DPHandoff DPHandoffPhase(void) { return DPHandoffIdle; }
 void DPRunCLI(NSArray<NSString *> *args, void (^completion)(NSString *output)) {
     lastCLI = args;
     if (completion) completion(@"");

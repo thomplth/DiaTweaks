@@ -54,6 +54,8 @@ NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
 
 static NSArray<NSString *> *lastHandOff;
 void DPHandOffAndQuit(NSArray<NSString *> *args) { lastHandOff = args; }
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args) { lastHandOff = args; }
+DPHandoff DPHandoffPhase(void) { return DPHandoffIdle; }
 NSString *DPHintOf(NSView *view) { return nil; }
 BOOL DPSavedOn(DPPatch *patch) { return patch->on; }
 NSString *DPAppSupport(NSString *path) { return [@"/Users/test/Library/Application Support" stringByAppendingPathComponent:path]; }

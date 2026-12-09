@@ -138,6 +138,7 @@ int main(void) {
             @"  printf '{\"dia\":{\"installed\":\"1.58.0 (100)\",\"latest\":\"1.60.0 (201)\",\"size\":100,\"staged\":null,\"available\":true,\"unpatchable\":null,\"error\":null},\"tweaks\":{\"installed\":\"v1.1.9\",\"latest\":\"v1.1.9\",\"size\":0,\"staged\":null,\"available\":false,\"error\":null}}'\n"
             @"  exit 0\n"
             @"fi\n"
+            @"case \"$*\" in *--wait*) sleep 0.5;; esac\n"
             @"exit 0\n", logFile, flagFile, gateFile, gateFile, unpatchFile, flagFile]);
 
         __block BOOL gotNoisy = NO;
@@ -186,7 +187,6 @@ int main(void) {
         NSString *stagedReady = DPSupport(@"staged/ready");
         [NSFileManager.defaultManager createDirectoryAtPath:stagedDia withIntermediateDirectories:YES attributes:nil error:nil];
         [@"" writeToFile:logFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        DPHandedOff = NO;
         DPInstallOnQuit();
         usleep(100000);
         NSString *logAfterUnready = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
@@ -202,14 +202,19 @@ int main(void) {
 
         [@"" writeToFile:logFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
         DPHandOffAndQuit(@[@"uninstall"]);
-        expect(DPTerminateCount == 1 && DPHandedOff, @"DPHandOffAndQuit marks handoff and terminates");
+        expect(DPTerminateCount == 1 && DPHandoffPhase() == DPHandoffRequested, @"DPHandOffAndQuit marks handoff and terminates");
         DPHandOffAndQuit(@[@"apply"]);
         expect(DPTerminateCount == 1, @"second DPHandOffAndQuit is deduplicated and does not double-terminate");
         DPInstallOnQuit();
         usleep(150000);
+        pumpUntil(^BOOL { return NO; }, 0.05);
         NSString *logAfterHandoff = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
         expect([logAfterHandoff containsString:@"uninstall --wait"] && ![logAfterHandoff containsString:@"apply --wait"],
                @"DPInstallOnQuit and duplicate handoff do not spawn racing apply after DPHandOffAndQuit uninstall");
+        pumpUntil(^BOOL { return DPHandoffPhase() == DPHandoffIdle; }, 3);
+        DPHandOffAndQuit(@[@"apply"]);
+        expect(DPTerminateCount == 2, @"a handoff whose quit was cancelled doesn't swallow the next DPHandOffAndQuit once its diapatch gives up");
+        pumpUntil(^BOOL { return DPHandoffPhase() == DPHandoffIdle; }, 3);
 
         writeStubCLI(cli, @"#!/bin/sh\nprintf '{\"dia\":null,\"tweaks\":{\"installed\":\"v1.1.9\",\"latest\":\"v1.2.0\",\"size\":10,\"staged\":null,\"available\":true,\"releaseNotes\":\"\",\"error\":null}}'\n");
         checked = NO;

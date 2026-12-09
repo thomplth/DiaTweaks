@@ -101,8 +101,6 @@ NSArray<NSString *> *DPRelaunchingOnPause(void) {
     return waiting;
 }
 
-static BOOL DPResumingHandoff;
-
 static BOOL DPNeedsRelaunchToResume(void) { return !DPPaused && DPPausedAtLaunch(); }
 
 void DPSyncPauseRow(NSTextField *label, NSButton *button) {
@@ -119,22 +117,15 @@ void DPSyncPauseRow(NSTextField *label, NSButton *button) {
 }
 
 static void DPRelaunchToResume(void) {
-    if (DPResumingHandoff) return;
-    DPResumingHandoff = YES;
     DPPatch *icon = DPPatchNamed(@"appIcon");
     BOOL catalog = [NSBundle.mainBundle.infoDictionary[@"CFBundleIconName"] isEqual:@"DiaChosenIcon"];
-    if (icon && DPSavedOn(icon))
-        return DPRunCLI(@[catalog ? @"set-icon" : @"build"], ^(NSString *output) {
-            DPResumingHandoff = NO;
-            DPHandOffAndQuit(@[@"apply"]);
-        });
-    DPResumingHandoff = NO;
+    if (icon && DPSavedOn(icon)) return DPHandOffAfter(@[catalog ? @"set-icon" : @"build"], @[@"apply"]);
     DPHandOffAndQuit(@[@"apply"]);
 }
 
 void DPSetTweaksPaused(BOOL paused, NSWindow *window) {
     if (DPNeedsRelaunchToResume()) return DPRelaunchToResume();
-    if (DPPaused == paused || DPResumingHandoff) return;
+    if (DPPaused == paused || DPHandoffPhase() != DPHandoffIdle) return;
     NSArray<NSString *> *waiting = paused ? DPRelaunchingOnPause() : @[];
     DPSetPaused(paused);
     if (!paused && DPPausedAtLaunch()) return DPRelaunchToResume();

@@ -50,11 +50,13 @@ BOOL DPCLITrusted(void) {
 #endif
 }
 
-static BOOL DPLaunchCLI(NSArray<NSString *> *args) {
+static NSTask *DPLaunchCLITask(NSArray<NSString *> *args) {
     NSTask *task = DPCLITask(args);
     task.standardOutput = task.standardError = NSFileHandle.fileHandleWithNullDevice;
-    return DPCLITrusted() && [task launchAndReturnError:nil];
+    return DPCLITrusted() && [task launchAndReturnError:nil] ? task : nil;
 }
+
+static BOOL DPLaunchCLI(NSArray<NSString *> *args) { return DPLaunchCLITask(args) != nil; }
 
 static NSDictionary *DPUpdateEntry(NSDictionary *found, NSString *part) {
     id entry = found[part];
@@ -84,7 +86,10 @@ static NSString *DPReasonIn(NSData *data) {
     return line.length ? line : nil;
 }
 
-static BOOL DPHandedOff;
+static DPHandoff DPHandoffNow;
+static NSTask *DPHandoffTask;
+
+DPHandoff DPHandoffPhase(void) { return DPHandoffNow; }
 
 void DPRunCLIReporting(NSArray<NSString *> *args, void (^completion)(NSString *output, NSString *reason)) {
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
@@ -116,11 +121,34 @@ void DPRunCLI(NSArray<NSString *> *args, void (^completion)(NSString *output)) {
     DPRunCLIReporting(args, ^(NSString *output, NSString *reason) { if (completion) completion(output); });
 }
 
-void DPHandOffAndQuit(NSArray<NSString *> *args) {
-    if (DPHandedOff) return;
-    if (!DPLaunchCLI([args arrayByAddingObjectsFromArray:@[@"--wait", @(getpid()).stringValue, @"--relaunch"]])) return;
-    DPHandedOff = YES;
+static void DPRequestHandOff(NSArray<NSString *> *args) {
+    NSTask *task = DPLaunchCLITask([args arrayByAddingObjectsFromArray:@[@"--wait", @(getpid()).stringValue, @"--relaunch"]]);
+    if (!task) {
+        DPHandoffNow = DPHandoffIdle;
+        return;
+    }
+    DPHandoffNow = DPHandoffRequested;
+    DPHandoffTask = task;
+    // diapatch gives up waiting after a minute, so Dia still running then means the quit was cancelled.
+    task.terminationHandler = ^(NSTask *ended) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (DPHandoffTask != ended) return;
+            DPHandoffTask = nil;
+            DPHandoffNow = DPHandoffIdle;
+        });
+    };
     [NSApp terminate:nil];
+}
+
+void DPHandOffAndQuit(NSArray<NSString *> *args) {
+    if (DPHandoffNow != DPHandoffIdle) return;
+    DPRequestHandOff(args);
+}
+
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args) {
+    if (DPHandoffNow != DPHandoffIdle) return;
+    DPHandoffNow = DPHandoffPreparing;
+    DPRunCLI(preparation, ^(NSString *output) { DPRequestHandOff(args); });
 }
 
 @implementation DPUpdates {
@@ -384,7 +412,7 @@ static void DPShowUpdateAlert(void) {
 }
 
 static void DPInstallOnQuit(void) {
-    if (DPHandedOff) return;
+    if (DPHandoffNow == DPHandoffRequested) return;
     NSFileManager *files = NSFileManager.defaultManager;
     BOOL dia = DPAutoLevelOf(DPDia) == DPAutoInstall && [files fileExistsAtPath:DPSupport(@"staged/Dia.app")] && [files fileExistsAtPath:DPSupport(@"staged/ready")];
     BOOL tweaks = DPAutoLevelOf(DPTweaks) == DPAutoInstall && !DPIsLocalBuild(DPTweaks) && [files fileExistsAtPath:DPSupport(@"staged/DiaTweaks/release.plist")];
