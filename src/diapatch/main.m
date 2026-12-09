@@ -533,11 +533,24 @@ static NSString *stagedID(void) {
     return lstat(gStaged.fileSystemRepresentation, &info) == 0 ? @(info.st_ino).stringValue : nil;
 }
 
-static BOOL stagedReady(void) {
-    return [[NSString stringWithContentsOfFile:gReady encoding:NSUTF8StringEncoding error:NULL] isEqualToString:stagedID()];
+typedef NS_ENUM(NSUInteger, DPDiaStage) { DiaStageAbsent, DiaStageIncomplete, DiaStageReady };
+
+static NSString *stashedDiaMarker(void) { return inHome(@"staged/.ready.restore"); }
+
+static DPDiaStage diaStage(void) {
+    NSString *inode = stagedID();
+    if (!inode) return DiaStageAbsent;
+    NSString *path = exists(gReady) ? gReady : stashedDiaMarker();
+    NSString *recorded = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    return [[recorded stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:inode]
+        ? DiaStageReady : DiaStageIncomplete;
 }
 
-static BOOL unstage(void) { return discard(gStaged) && removeTree(gReady); }
+static BOOL stagedReady(void) { return diaStage() == DiaStageReady; }
+
+static BOOL clearDiaMarkers(void) { return removeTree(gReady) && removeTree(stashedDiaMarker()); }
+
+static BOOL unstage(void) { return discard(gStaged) && clearDiaMarkers(); }
 
 static BOOL switchIcon(void) {
     NSString *problem = DPSwitchIcon(gApp, gHome);
@@ -562,6 +575,7 @@ static BOOL build(NSString *source) {
         && addLoadCommand([contents stringByAppendingPathComponent:[@"MacOS" stringByAppendingPathComponent:executable]], dylib)
         && configureInfo(work) && removeTree([contents stringByAppendingPathComponent:@"embedded.provisionprofile"])
         && noteIcon(DPPrepareIcons(work, gApp, gHome)) && noteIcon(DPPrepareBriefLanguage(work, gHome)) && sign(work, source, dylibHash) && moveBundle(work, gStaged) && (DPForgetApp(gStaged), YES)
+        && removeTree(stashedDiaMarker())
         && ([stagedID() writeToFile:gReady atomically:YES encoding:NSUTF8StringEncoding error:NULL] || fail(@"cannot write %@", gReady));
     if (!ok) removeTree(work);
     return ok;
@@ -683,9 +697,36 @@ static Release *latest(int seconds, NSString **channel, NSString **problem) {
 static NSString *gStagedTweaks;
 
 static NSDictionary *installedRelease(void) { return [NSDictionary dictionaryWithContentsOfFile:inHome(@"release.plist")]; }
-static NSDictionary *stagedRelease(void) {
-    return [NSDictionary dictionaryWithContentsOfFile:[gStagedTweaks stringByAppendingPathComponent:@"release.plist"]];
+typedef NS_ENUM(NSUInteger, DPTweaksStagePhase) {
+    TweaksStageAbsent, TweaksStageBuilding, TweaksStageReady, TweaksStageApplying, TweaksStageFinished, TweaksStageIncomplete,
+};
+
+typedef struct {
+    DPTweaksStagePhase phase;
+    NSString *releasePath;
+    NSDictionary *release;
+    NSDictionary<NSString *, NSNumber *> *inodes;
+} DPTweaksStage;
+
+static DPTweaksStage readTweaksStage(void) {
+    NSString *marker = [gStagedTweaks stringByAppendingPathComponent:@"release.plist"];
+    if (!exists(marker)) marker = [gStagedTweaks stringByAppendingPathComponent:@".release.plist.restore"];
+    NSString *applying = [gStagedTweaks stringByAppendingPathComponent:@".applying"];
+    if (exists(marker)) {
+        NSDictionary *release = [NSDictionary dictionaryWithContentsOfFile:marker];
+        NSString *tag = release[@"tag"];
+        if (exists(applying))
+            return (DPTweaksStage){ TweaksStageApplying, marker, release, [NSDictionary dictionaryWithContentsOfFile:applying] };
+        if ([tag isKindOfClass:NSString.class] && tag.length)
+            return (DPTweaksStage){ .phase = TweaksStageReady, .releasePath = marker, .release = release };
+        return (DPTweaksStage){ .phase = TweaksStageIncomplete };
+    }
+    if (exists(applying)) return (DPTweaksStage){ .phase = TweaksStageFinished };
+    if (exists([gStagedTweaks stringByAppendingString:@".building"])) return (DPTweaksStage){ .phase = TweaksStageBuilding };
+    return (DPTweaksStage){ .phase = exists(gStagedTweaks) ? TweaksStageIncomplete : TweaksStageAbsent };
 }
+
+static NSDictionary *stagedRelease(void) { return readTweaksStage().release; }
 
 static NSDictionary<NSString *, NSString *> *tweaksTargets(void) {
     return @{ @"diapatch" : inHome(@"bin/diapatch"), @"diatweaks" : inHome(@"bin/diatweaks"), @DYLIB : inHome(@DYLIB),
@@ -795,10 +836,15 @@ static BOOL unquarantine(NSString *path) { return check(@[ @"/usr/bin/xattr", @"
 static NSString *versionNumber(NSString *tag) { return [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag; }
 
 static BOOL stageTweaks(void) {
+    DPTweaksStage stage = readTweaksStage();
+    if (stage.phase == TweaksStageApplying) {
+        NSString *tag = stage.release[@"tag"];
+        return tag ? say(@"DiaTweaks %@ is ready to finish installing", tag) : fail(@"cannot read the staged DiaTweaks release");
+    }
     NSString *problem, *output;
     NSDictionary *latest = latestTweaks(30, &problem);
     if (!latest) return fail(@"%@", problem);
-    if ([stagedRelease()[@"digest"] isEqual:latest[@"digest"]]) return say(@"DiaTweaks %@ is ready to install", latest[@"tag"]);
+    if ([stage.release[@"digest"] isEqual:latest[@"digest"]]) return say(@"DiaTweaks %@ is ready to install", latest[@"tag"]);
     if (!tweaksDiffer(latest)) return say(@"DiaTweaks %@ is up to date", latest[@"tag"]);
     NSString *source = sourceNotOlder(latest);
     if (source) return say(@"DiaTweaks %@ is older than the source build %@ installed, so it isn't offered", latest[@"tag"], source);
@@ -873,19 +919,25 @@ static BOOL rebuildLocalTweaks(void) {
 }
 
 static BOOL applyTweaks(void) {
-    NSString *problem;
-    NSDictionary *latest = stagedRelease() ? latestTweaks(15, &problem) : nil;
-    if (latest && tweaksInstalled(latest)) removeTree(gStagedTweaks);
-    else if (tweaksAvailable(latest)) stageTweaks();
-    NSString *tag = stagedRelease()[@"tag"];
+    DPTweaksStage stage = readTweaksStage();
+    if (stage.phase == TweaksStageReady) {
+        NSString *problem;
+        NSDictionary *latest = latestTweaks(15, &problem);
+        if (latest && tweaksInstalled(latest)) return removeTree(gStagedTweaks);
+        if (tweaksAvailable(latest)) {
+            stageTweaks();
+            stage = readTweaksStage();
+        }
+    }
+    BOOL resumed = stage.phase == TweaksStageApplying;
+    NSString *tag = stage.release[@"tag"];
+    if (resumed && (![tag isKindOfClass:NSString.class] || !tag.length || !stage.inodes))
+        return fail(@"cannot read the staged DiaTweaks install record");
     if (!tag) return removeTree(gStagedTweaks);
     NSDictionary<NSString *, NSString *> *targets = tweaksTargets();
     removeRelay();
     BOOL ok = makeDir(inHome(@"bin")) && unquarantine(gStagedTweaks);
-    // Records each staged item's inode so a resumed apply never swaps an old swapped-out item back.
     NSString *started = [gStagedTweaks stringByAppendingPathComponent:@".applying"];
-    BOOL resumed = exists(started);
-    NSDictionary *manifest = resumed ? [NSDictionary dictionaryWithContentsOfFile:started] : nil;
     NSMutableDictionary<NSString *, NSNumber *> *inodes = [NSMutableDictionary dictionary];
     for (NSString *name in targets) {
         NSNumber *inode = inodeOf([gStagedTweaks stringByAppendingPathComponent:name]);
@@ -898,11 +950,11 @@ static BOOL applyTweaks(void) {
         NSString *from = [gStagedTweaks stringByAppendingPathComponent:name];
         NSNumber *actual = inodeOf(from);
         if (!actual) continue;
-        NSNumber *expected = [manifest isKindOfClass:NSDictionary.class] ? manifest[name] : nil;
-        if (expected && ![actual isEqual:expected]) ok = ok && discard(from);
+        NSNumber *expected = stage.inodes[name];
+        if (resumed && ![actual isEqual:expected]) ok = ok && discard(from);
         else ok = ok && moveBundle(from, targets[name]);
     }
-    ok = ok && moveBundle([gStagedTweaks stringByAppendingPathComponent:@"release.plist"], inHome(@"release.plist"));
+    ok = ok && moveBundle(stage.releasePath, inHome(@"release.plist"));
     sigprocmask(SIG_SETMASK, &previous, NULL);
     if (ok) rebuildLocalTweaks();
     return ok && removeTree(gStagedTweaks) && say(@"installed DiaTweaks %@", tag);
@@ -1028,8 +1080,9 @@ typedef NS_ENUM(NSUInteger, DPApplyOutcome) {
 };
 
 static DPApplyOutcome apply(void) {
-    if (!exists(gStaged)) return ApplyNothingStaged;
-    if (!stagedReady()) {
+    DPDiaStage stage = diaStage();
+    if (stage == DiaStageAbsent) return ApplyNothingStaged;
+    if (stage == DiaStageIncomplete) {
         if (!unstage()) return ApplyFailed;
         say(@"cleaned up an unfinished staged Dia update; run `diatweaks update` to stage it again");
         return ApplyUnfinished;
@@ -1044,7 +1097,7 @@ static DPApplyOutcome apply(void) {
         return ApplyKeptOfficial;
     }
     NSString *signature = signatureOf(gApp);
-    if (!(moveBundle(gStaged, gApp) && removeTree(gReady))) return ApplyFailed;
+    if (!(moveBundle(gStaged, gApp) && clearDiaMarkers())) return ApplyFailed;
     DPRegisterApp(gApp);
     if (!env("DIAPATCH_HOME")) DPMigratePrefs();
     forgetScreenRecordingIfResigned(signature);
@@ -1263,7 +1316,7 @@ static BOOL purge(void) {
         say(@"deleted %@", link);
     }
     for (NSString *name in @[ @"bin", @DYLIB, @"patches.json", @"release.plist", @"pristine", @"staged", @"identity", @"diapatch.log", @"diapatch.old.log", @"safe-mode.plist", @"paused",
-                              @".diatweaks.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch",
+                              @".diatweaks.lock", @".restore.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch",
                               @"passkey-helper", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"last-check", @"unpatchable.plist",
                               @"methods.txt", @"views.txt", @"layout-loops.txt", @"source-dir", @"dia-app", @"keychain-password" ])
         if (!discard(inHome(name))) return NO;
@@ -1298,7 +1351,7 @@ static BOOL uninstall(BOOL purgeFiles) {
     }
     forgetScreenRecordingIfResigned(signature);
     say(@"%@ is the official Dia %@", gApp, versionOf(gApp));
-    return unstage() && (!purgeFiles || purge());
+    return unstage() && removeTree(gStagedTweaks) && (!purgeFiles || purge());
 }
 
 static BOOL localCommand(int argc, const char *argv[]) {
@@ -1425,6 +1478,16 @@ static void capLog(void) {
     ftruncate(fileno(gLog), 0);
 }
 
+static int lockOutRestore(BOOL *restoring) {
+    NSString *path = inHome(@".restore.lock");
+    int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    if (!flock(fd, LOCK_SH | LOCK_NB)) return fd;
+    *restoring = errno == EWOULDBLOCK;
+    close(fd);
+    return -1;
+}
+
 static BOOL runCommand(NSString *command, NSSet<NSString *> *flags) {
     if ([command isEqualToString:@"install"]) return install([flags containsObject:@"--relaunch"]) && installAgent();
     if ([command isEqualToString:@"set-icon"]) return switchIcon();
@@ -1492,6 +1555,19 @@ int main(int argc, const char *argv[]) {
         }
         setvbuf(gLog, NULL, _IOLBF, 0);
         if (pid) waitForQuit(pid);
+        int restoreGuard = -1;
+        if ([command isEqualToString:@"scheduled"] || [command isEqualToString:@"apply"]) {
+            BOOL restoring = NO;
+            restoreGuard = lockOutRestore(&restoring);
+            if (restoreGuard < 0) {
+                if (restoring) {
+                    if ([command isEqualToString:@"apply"]) reportApply(ApplyNothingStaged);
+                    return 0;
+                }
+                fail(@"cannot lock staged updates in %@", gHome);
+                return 1;
+            }
+        }
         if (flock(fileno(gLog), LOCK_EX | LOCK_NB) != 0) {  // the log doubles as the lock: one run at a time
             int busy = errno;
             if ([command isEqualToString:@"scheduled"]) return 0;
@@ -1502,6 +1578,7 @@ int main(int argc, const char *argv[]) {
         removeSetAside();
         emptyTrash();
         BOOL ok = runCommand(command, flags);
+        if (restoreGuard >= 0) close(restoreGuard);
         // open sometimes fails with -600 right after Dia quits itself.
         if ([flags containsObject:@"--relaunch"] && exists(gApp)) {
             NSString *relaunchOut = nil;

@@ -521,6 +521,25 @@ static void testHalfStagedApply(NSString *dir) {
     expect(apply() == ApplyUnfinished && !exists(gStaged) && !exists(gReady) && !exists(gApp), @"apply discards an old Dia a stopped apply swapped into staged/");
 }
 
+static void testInterruptedRestoreLeavesUpdatesUsable(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"restore-marker-home"];
+    gApp = [gHome stringByAppendingPathComponent:@"Restored.app"];
+    gPristine = inHome(@"pristine/Dia.app");
+    gStaged = inHome(@"staged/Dia.app");
+    gReady = inHome(@"staged/ready");
+    gStagedTweaks = inHome(@"staged/DiaTweaks");
+    makeDir(gStaged);
+    makeDir(gStagedTweaks);
+    NSString *diaMarker = inHome(@"staged/.ready.restore");
+    NSString *tweaksMarker = [gStagedTweaks stringByAppendingPathComponent:@".release.plist.restore"];
+    [stagedID() writeToFile:diaMarker atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [@{@"tag": @"v99.0.0", @"digest": @"sha256:fixture"} writeToFile:tweaksMarker atomically:YES];
+
+    expect(stagedReady(), @"a matching Dia marker left by an interrupted restore still marks the update ready");
+    expect(apply() == ApplyInstalled && exists(gApp) && !exists(diaMarker), @"apply installs a ready Dia after an interrupted restore");
+    expect([stagedRelease()[@"tag"] isEqual:@"v99.0.0"], @"the staged tweaks release is visible after an interrupted restore");
+}
+
 static void testMoveDiagnosis(NSString *dir) {
     NSString *locked = [dir stringByAppendingPathComponent:@"locked"], *bundle = [dir stringByAppendingPathComponent:@"Incoming.app"];
     makeDir(locked);
@@ -592,6 +611,7 @@ int main(void) {
         testLogCap(dir);
         testLoginKeychain(dir);
         testHalfStagedApply(dir);
+        testInterruptedRestoreLeavesUpdatesUsable(dir);
         testMoveDiagnosis(dir);
         testShield();
         testRememberedDia(dir);

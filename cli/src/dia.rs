@@ -282,9 +282,13 @@ pub fn is_paused(support: &Path) -> bool {
 }
 
 pub fn staged_ready(support: &Path) -> bool {
-    let Ok(ready) = fs::read_to_string(support.join("staged/ready")) else {
-        return false;
+    let ready = match fs::read_to_string(support.join("staged/ready")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::read_to_string(support.join("staged/.ready.restore"))
+        }
+        ready => ready,
     };
+    let Ok(ready) = ready else { return false };
     let Ok(meta) = fs::symlink_metadata(support.join("staged/Dia.app")) else {
         return false;
     };
@@ -439,6 +443,14 @@ mod tests {
         let ino = fs::symlink_metadata(&staged).unwrap().ino();
         fs::write(dir.path().join("staged/ready"), format!("{ino}\n")).unwrap();
         assert!(staged_ready(dir.path()));
+        let ready = dir.path().join("staged/ready");
+        let stashed = dir.path().join("staged/.ready.restore");
+        fs::rename(&ready, &stashed).unwrap();
+        assert!(
+            staged_ready(dir.path()),
+            "an interrupted restore does not hide the staged update"
+        );
+        fs::rename(stashed, ready).unwrap();
 
         let swapped = dir.path().join("staged/other.app");
         fs::create_dir_all(&swapped).unwrap();
