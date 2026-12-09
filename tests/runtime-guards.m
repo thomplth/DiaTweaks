@@ -256,13 +256,11 @@ int main(void) {
         expect(![window standardWindowButton:NSWindowZoomButton].enabled, @"allowResizing:YES disables zoom button");
         [settings allowResizing:NO];
         expect([window standardWindowButton:NSWindowZoomButton].enabled, @"allowResizing:NO restores zoom button enabled state");
-        settings.backWasEnabled = NO;
-        settings.backBorrowed = NO;
         [settings borrowBack:YES];
         [settings borrowBack:YES];
-        expect(settings.backBorrowed && !settings.backWasEnabled, @"repeated borrowBack:YES preserves original backWasEnabled");
+        expect([settings.backEnabledBeforeBorrowing isEqual:@NO], @"repeated borrowBack:YES keeps the Back state from before the first borrow");
         [settings borrowBack:NO];
-        expect(!settings.backBorrowed, @"borrowBack:NO clears backBorrowed");
+        expect(settings.backEnabledBeforeBorrowing == nil, @"borrowBack:NO ends the borrow");
 
         Class footerCls = objc_allocateClassPair(NSView.class, DPDiaSidebarFooter, 0);
         objc_registerClassPair(footerCls);
