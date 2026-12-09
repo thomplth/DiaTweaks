@@ -191,6 +191,12 @@ int main(int argc, const char *argv[]) {
         DPPaneView *patches = [settings valueForKey:@"patches"];
         ((DPOverviewView *)patches.content).open(@"Hide Toolbar", [NSView new]);
         expect([label.stringValue isEqualToString:@"Hide Toolbar"] && backItem.enabled, @"a tweak page shows its own title and turns Back on");
+        void (*handleBack)(id, SEL) = (void *)objc_msgSend;
+        handleBack([controller new], @selector(handleBack));
+        expect(patches.showsPage && backItem.enabled, @"Back in a different Settings controller leaves the open tweak alone");
+        handleBack(owner, @selector(handleBack));
+        expect(!patches.showsPage && !backItem.enabled, @"Back in the owning Settings controller closes the tweak page");
+        ((DPOverviewView *)patches.content).open(@"Hide Toolbar", [NSView new]);
         [shown selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
         expect([label.stringValue isEqualToString:@"General"], [NSString stringWithFormat:@"leaving a tweak page gives Dia's title back: %@", label.stringValue]);
         expect(!backItem.enabled && !patches.showsPage, @"leaving a tweak page gives Dia's Back state back");

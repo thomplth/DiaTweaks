@@ -3,7 +3,7 @@
 
 extern const uintptr_t objc_debug_isa_class_mask;
 
-static char DPSettingsKey, DPSearchItemKey;
+static char DPSettingsKey, DPShownSettingsKey, DPSearchItemKey;
 
 // Dia's cell lookup traps past its own rows, so it never sees our indexes.
 typedef NS_ENUM(NSInteger, DPSidebarRow) { DPDiaRow = -1, DPDividerRow, DPHomeRow, DPPatchesRow, DPOurRowCount };
@@ -104,8 +104,6 @@ static void DPRemoveDiaPaneItems(NSToolbar *toolbar) {
 
 static CGFloat const DPDividerMinHeight = 17;
 
-static __weak DPPaneView *DPShownPane;
-
 @implementation DPSettings
 
 + (DPSettings *)forTable:(NSTableView *)table {
@@ -177,7 +175,8 @@ static __weak DPPaneView *DPShownPane;
     [self closeShownPane];
     pane.hidden = NO;
     if ([pane.content respondsToSelector:@selector(refresh)]) [pane.content refresh];
-    self.shown = DPShownPane = pane;
+    self.shown = pane;
+    DPSet(window, &DPShownSettingsKey, self);
     __weak DPSettings *weakSelf = self;
     pane.titleChanged = ^(NSString *title, BOOL canGoBack) {
         if (title) weakSelf.title.stringValue = weakSelf.shownTitle = title;
@@ -223,8 +222,13 @@ static __weak DPPaneView *DPShownPane;
     pane.titleChanged = nil;
     [self borrowBack:NO];
     [pane reset];
-    self.shown = DPShownPane = nil;
+    self.shown = nil;
+    NSWindow *window = self.table.window;
+    if (DPGet(window, &DPShownSettingsKey) == self) DPSet(window, &DPShownSettingsKey, nil);
     if (restoreTitle) self.title.stringValue = self.originalTitle;
+    self.title = nil;
+    self.originalTitle = nil;
+    self.shownTitle = nil;
 }
 
 - (void)borrowBack:(BOOL)borrow {
@@ -350,12 +354,17 @@ static NSToolbarItem *DPSettings_toolbarItem(id self, SEL _cmd, NSToolbar *toolb
 }
 
 static void DPSettings_handleBack(id self, SEL _cmd) {
-    if (DPShownPane.showsPage) return [DPShownPane goBack];
+    for (NSWindow *window in NSApp.windows) {
+        if (window.toolbar.delegate != self && window.contentViewController != self) continue;
+        DPSettings *settings = DPGet(window, &DPShownSettingsKey);
+        if (settings.shown.showsPage) return [settings.shown goBack];
+    }
     DPCallOriginal(DPSettings_handleBack, self);
 }
 
 static NSEvent *DPSettings_findKey(NSEvent *event) {
-    DPPaneView *pane = DPShownPane;
+    DPSettings *settings = DPGet(event.window, &DPShownSettingsKey);
+    DPPaneView *pane = settings.shown;
     NSSearchToolbarItem *item = pane.searchItem;
     if (!item || pane.hidden || event.window != pane.window || !event.window.isKeyWindow || DPShortcutRecording()) return event;
     NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~(NSEventModifierFlagCapsLock | NSEventModifierFlagNumericPad);
