@@ -816,6 +816,10 @@ static void TestHiddenStamp(void) {
     CHECK(state.hiddenAt == first, "hiding it again keeps the first time, as Dia hides it twice before removing it");
     [host setHidden:NO];
     CHECK(state.hiddenAt == 0, "showing it again clears the time");
+    id handoff = DPPeekBeginHandoff(host);
+    DPPeekSync(host);
+    CHECK(handoff && DPPeekBeginHandoff(host) == nil, "laying out an expanded host does not restart a handoff that already began");
+    DPPeekFinishHandoff(handoff);
     [window close];
 }
 

@@ -94,7 +94,7 @@ static void DPPeekAddWarp(NSView *host, DPPeekHostInfo *info, DPPeekState *state
     state.startedAt = CACurrentMediaTime();
     state.cardFrame = card;
     state.areaFrame = spec.area;
-    state.active = YES;
+    state.warp = state.opening ? DPPeekWarpOpening : DPPeekWarpClosing;
     DPPeekGenieRows(spec, state->rowResponses);
     if (genie) [transition addAnimation:warp[@"meshTransform"] forKey:@"dpPeekmeshTransform"];
     else [transition addAnimation:DPPeekZoom(warp[@"cornerRadius"], card, spec.link, transition.anchorPoint, state) forKey:@"dpPeektransform"];
@@ -155,7 +155,7 @@ void DPPeekRetarget(NSView *host, DPPeekHostInfo *info, DPPeekState *state) {
 static DPPeekState *DPPeekPass(NSView *host, DPPeekHostInfo *info, uint64_t bit) {
     DPPeekState *state = DPPeekStateOf(host, YES);
     // By time, since Dia clears a layer's animations before it adds the springs of the one that interrupts.
-    BOOL flying = state.active && CACurrentMediaTime() - state.startedAt < state.duration;
+    BOOL flying = state.flying;
     if (flying && state.handled && state.opening == info->expanded && !(state.handled & bit)) {
         state.handled |= bit;
         return state;
@@ -166,17 +166,20 @@ static DPPeekState *DPPeekPass(NSView *host, DPPeekHostInfo *info, uint64_t bit)
     if (flying) DPPeekAway(state, away);
     if (reopening) opacity = (transition.presentationLayer ?: transition).opacity;
     if (info->expanded) shown = MAX(shown, DPPeekTakeGhost(host.window));
-    state.active = NO;
     DPPeekStripHost(host, info);
     state.handled = 0;
-    state.opening = info->expanded;
+    state.warp = info->expanded ? DPPeekWarpOpen : DPPeekWarpClosed;
+    if (info->expanded) {
+        state.handoff = DPPeekHandoffIdle;
+        state.hiddenAt = 0;
+    }
     if (state.opening && !reopening) state.draggedLink = DPPeekTakeDragged(host.window);
     for (int r = 0; r < 3; r++) state->startAway[r] = flying ? away[r] : rest;
-    if (state.opening || !state.known) {
+    if (state.opening || !state.geometryConfirmed) {
         CALayer *resting = state.opening ? card : card.presentationLayer ?: card;
         state.radius = resting.cornerRadius;
         state.shadow = resting.shadowOpacity;
-        state.known = state.opening;
+        state.geometryConfirmed = state.opening;
     }
     DPPeekSync(host);
     DPPeekAddWarp(host, info, state);
@@ -215,12 +218,12 @@ BOOL DPPeekIntercept(CALayer *layer, CAAnimation *animation, NSString *key) {
     if (radius || slot == DPPeekKeyShadowOpacity) {
         // Dia's own value says what the card rests at, which a close can't read from the layer, already set to collapsed.
         // It sends both of them, so the warp is rebuilt once, when the second arrives.
-        if (role == DPPeekRoleCard && !state.known) {
+        if (role == DPPeekRoleCard && !state.geometryConfirmed) {
             if (radius) state.radius = [expanded doubleValue];
             else state.shadow = [expanded doubleValue];
             uint64_t both = 1ull << (DPPeekKeys + DPPeekKeyCornerRadius) | 1ull << (DPPeekKeys + DPPeekKeyShadowOpacity);
             if ((state.handled & both) == both) {
-                state.known = YES;
+                state.geometryConfirmed = YES;
                 DPPeekAddWarp(host, &info, state);
             }
         }

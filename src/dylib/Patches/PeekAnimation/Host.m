@@ -8,6 +8,10 @@ static char DPPeekStateKey;
 @end
 
 @implementation DPPeekState
+- (BOOL)opening { return self.warp == DPPeekWarpOpen || self.warp == DPPeekWarpOpening; }
+- (BOOL)active { return self.warp == DPPeekWarpOpening || self.warp == DPPeekWarpClosing; }
+- (BOOL)flying { return self.active && CACurrentMediaTime() - self.startedAt < self.duration; }
+- (BOOL)handedOff { return self.handoff == DPPeekHandedOff; }
 @end
 
 enum { DPPeekIvarTransition, DPPeekIvarCard, DPPeekIvarContainer, DPPeekIvarSource, DPPeekIvarExpanded, DPPeekIvarAnimating, DPPeekIvarFrame,
@@ -157,7 +161,8 @@ void DPPeekStripHost(NSView *host, const DPPeekHostInfo *info) {
 void DPPeekFree(NSView *host) {
     DPPeekHostInfo info;
     if (DPPeekReadHost(host, &info)) DPPeekStripHost(host, &info);
-    DPPeekStateOf(host, NO).active = NO;
+    DPPeekState *state = DPPeekStateOf(host, NO);
+    state.warp = state.opening ? DPPeekWarpOpen : DPPeekWarpClosed;
 }
 
 static CGColorRef DPPeekTint(void) {
@@ -176,12 +181,11 @@ void DPPeekSync(NSView *host) {
     DPPeekHostInfo info;
     if (!DPPeekAnimation.on || !DPPeekReadHost(host, &info)) return;
     DPPeekState *state = DPPeekStateOf(host, info.expanded);
-    if (state.active && info.animating && CACurrentMediaTime() - state.startedAt < state.duration &&
+    if (state.flying && info.animating &&
         (!NSEqualRects(state.cardFrame, info.expandedFrame) || !NSEqualRects(state.areaFrame, host.bounds)))
         DPPeekRetarget(host, &info, state);
     if (!info.expanded) return;
     if (info.content) state.content = info.content;
-    state.handedOff = NO;
     // Which tab the Peek is on tells leaving it for another tab from expanding it; the frames of an animation don't need asking again.
     if ((!info.animating || !state.tabID) && !host.isHiddenOrHasHiddenAncestor && host.window) {
         NSString *tab = DPPeekWindowTabID(host.window);
@@ -195,8 +199,8 @@ void DPPeekSync(NSView *host) {
         if (info.animating) return;
         state.radius = info.card.layer.cornerRadius;
         state.shadow = info.card.layer.shadowOpacity;
-        state.known = YES;
-        state.opening = YES;
+        state.geometryConfirmed = YES;
+        if (!state.flying) state.warp = DPPeekWarpOpen;
         dim.alphaValue = MAX(0, MIN(1, 1 - info.progress));
     });
 }

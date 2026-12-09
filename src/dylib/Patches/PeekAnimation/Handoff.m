@@ -29,8 +29,13 @@ CGFloat DPPeekTakeGhost(NSWindow *window) {
 void DPPeekNoteHidden(NSView *host, BOOL hidden) {
     DPPeekState *state = DPPeekStateOf(host, NO);
     if (!state) return;
-    if (!hidden) state.hiddenAt = 0;
-    else if (!state.hiddenAt && host.window && !host.isHiddenOrHasHiddenAncestor) state.hiddenAt = CACurrentMediaTime();
+    if (!hidden && host.isHiddenOrHasHiddenAncestor) {
+        state.handoff = DPPeekHandoffIdle;
+        state.hiddenAt = 0;
+    } else if (hidden && state.handoff == DPPeekHandoffIdle && host.window && !host.isHiddenOrHasHiddenAncestor) {
+        state.handoff = DPPeekHandoffRecentlyHidden;
+        state.hiddenAt = CACurrentMediaTime();
+    }
 }
 
 // A page back inside any Peek host, not only the one being taken away, is a parked Peek returning rather than a page landing in a tab.
@@ -89,22 +94,24 @@ id DPPeekBeginHandoff(NSView *host) {
     DPPeekHostInfo info;
     NSWindow *window = host.window;
     if (!state || state.handedOff || !window || !host.superview || !DPPeekReadHost(host, &info)) return nil;
-    BOOL leaving = info.expanded && !host.isHiddenOrHasHiddenAncestor, justHidden = state.opening && state.hiddenAt && CACurrentMediaTime() - state.hiddenAt < 0.5;
+    BOOL leaving = info.expanded && !host.isHiddenOrHasHiddenAncestor, justHidden = state.opening && state.handoff == DPPeekHandoffRecentlyHidden && CACurrentMediaTime() - state.hiddenAt < 0.5;
     if (!(leaving || justHidden) || DPPeekDismissing(host)) {
+        state.handoff = DPPeekHandoffIdle;
         state.hiddenAt = 0;
         return nil;
     }
     // Switching to another tab parks the Peek with its page still in the host, where an expand has already moved the page out.
     NSString *nowTab = state.tabID ? DPPeekWindowTabID(window) : nil;
     if (nowTab && ![nowTab isEqualToString:state.tabID] && state.content && [state.content isDescendantOf:host]) {
+        state.handoff = DPPeekHandoffIdle;
         state.hiddenAt = 0;
         return nil;
     }
-    state.handedOff = YES;
+    state.handoff = DPPeekHandedOff;
     state.hiddenAt = 0;
     // The card's layer keeps its full size while the warp squeezes it, so how far the page has grown comes from the warp.
     NSRect visible = info.expandedFrame;
-    if (state.active && state.opening && CACurrentMediaTime() - state.startedAt < state.duration) {
+    if (state.flying && state.opening) {
         CGFloat away[3];
         DPPeekAway(state, away);
         NSRect link = DPPeekLink(host, &info);
