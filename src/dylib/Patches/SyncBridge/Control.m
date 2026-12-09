@@ -226,22 +226,13 @@ static void DPBridgeRevealGroupAncestor(DPBridgeControlState *state, NSWindow *w
     }
 }
 
-static BOOL DPBridgeCapturingFolderMenu;
-static NSMenu *DPBridgeCapturedMenu;
-
 static void DPBridgePopUpContextMenu(id self, SEL _cmd, NSMenu *menu, NSEvent *event, NSView *view) {
-    if (NSThread.isMainThread && DPBridgeCapturingFolderMenu) {
-        DPBridgeCapturedMenu = menu;
-        return;
-    }
+    if (DPCaptureShownMenu(menu)) return;
     DPCallOriginal(DPBridgePopUpContextMenu, self, menu, event, view);
 }
 
 static BOOL DPBridgePopUpMenu(NSMenu *self, SEL _cmd, NSMenuItem *item, NSPoint point, NSView *view) {
-    if (NSThread.isMainThread && DPBridgeCapturingFolderMenu) {
-        DPBridgeCapturedMenu = self;
-        return NO;
-    }
+    if (DPCaptureShownMenu(self)) return NO;
     return DPCallOriginal(DPBridgePopUpMenu, self, item, point, view);
 }
 
@@ -252,12 +243,7 @@ void DPBridgeInstallControls(void) {
 
 static NSMenu *DPBridgeFolderMenu(NSView *folder) {
     NSView *target = DPIsKind(folder, DPDiaTabGroupView) ? DPBridgeFolderHeader(folder) : folder;
-    DPBridgeCapturingFolderMenu = YES;
-    [target rightMouseDown:DPBridgeFolderEvent(folder, NSEventTypeRightMouseDown)];
-    DPBridgeCapturingFolderMenu = NO;
-    NSMenu *menu = DPBridgeCapturedMenu;
-    DPBridgeCapturedMenu = nil;
-    return menu;
+    return DPCaptureMenu(^{ [target rightMouseDown:DPBridgeFolderEvent(folder, NSEventTypeRightMouseDown)]; });
 }
 
 static NSMenuItem *DPBridgeFindMenuItem(NSMenu *menu, NSString *title, BOOL enabledOnly) {
