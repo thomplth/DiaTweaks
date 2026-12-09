@@ -44,8 +44,10 @@ int main(void) {
         DPBridgeRunJournaledCommand(@"close-1", NO, ^(DPBridgeCommandDone done) { first = done; }, ^(NSString *error) { firstAnswer = error; });
         DPBridgeRunJournaledCommand(@"close-1", NO, ^(DPBridgeCommandDone done) { ran = YES; }, ^(NSString *error) { waiterAnswer = error; });
         expect(!ran && [statusOf(@"close-1")[@"isRunning"] isEqual:@YES], @"a second request for a running command waits for it instead of running");
-        first(DPBridgeNotAttempted, @"Sync Bridge is disabled");
-        expect([firstAnswer isEqual:@"Sync Bridge is disabled"] && [waiterAnswer isEqual:@"Sync Bridge is disabled"], @"everyone waiting on a command hears how it ended");
+        first(DPBridgeNotAttempted, @"Dia did not complete the action");
+        NSString *retryableTimeout = @"retryable: Dia did not complete the action";
+        expect([firstAnswer isEqual:retryableTimeout] && [waiterAnswer isEqual:retryableTimeout],
+               @"an unattempted timeout sends the client a retryable error for every request");
         expect([statusOf(@"close-1")[@"state"] isEqual:@"unknown"], @"a command abandoned before it changed anything leaves no outcome behind");
         __block NSString *retryAnswer = @"unset";
         DPBridgeRunJournaledCommand(@"close-1", NO, ^(DPBridgeCommandDone done) {
@@ -54,6 +56,11 @@ int main(void) {
         }, ^(NSString *error) { retryAnswer = error; });
         expect(ran && retryAnswer == nil && [statusOf(@"close-1")[@"state"] isEqual:@"executed"],
                @"a command abandoned before it changed anything runs when retried with the same commandId");
+
+        DPBridgeRunJournaledCommand(nil, NO, ^(DPBridgeCommandDone done) {
+            done(DPBridgeNotAttempted, @"Dia did not complete the action");
+        }, ^(NSString *error) { answer = error; });
+        expect([answer isEqual:retryableTimeout], @"an unattempted timeout sends a retryable error without a command ID too");
 
         ran = NO;
         DPBridgeRunJournaledCommand(@"close-2", NO, ^(DPBridgeCommandDone done) { done(DPBridgeFailed, @"Dia did not complete the action"); }, ^(NSString *error) {});

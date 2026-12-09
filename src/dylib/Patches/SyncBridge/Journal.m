@@ -100,13 +100,20 @@ void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply) {
     reply(status);
 }
 
+static NSString *const DPBridgeRetryablePrefix = @"retryable: ";
+
+static NSString *DPBridgeReplyError(DPBridgeOutcome outcome, NSString *error) {
+    if (outcome != DPBridgeNotAttempted || [error hasPrefix:DPBridgeRetryablePrefix]) return error;
+    return [DPBridgeRetryablePrefix stringByAppendingString:error ?: @"command was not attempted"];
+}
+
 DPBridgeOutcome DPBridgeOutcomeOf(NSString *error) {
     if (!error) return DPBridgeExecuted;
-    return [error hasPrefix:@"retryable: "] ? DPBridgeNotAttempted : DPBridgeFailed;
+    return [error hasPrefix:DPBridgeRetryablePrefix] ? DPBridgeNotAttempted : DPBridgeFailed;
 }
 
 void DPBridgeRunJournaledCommand(NSString *commandID, BOOL canRetryInterrupted, void (^run)(DPBridgeCommandDone), DPBridgeActionReply reply) {
-    if (!commandID.length) return run(^(DPBridgeOutcome outcome, NSString *error) { reply(error); });
+    if (!commandID.length) return run(^(DPBridgeOutcome outcome, NSString *error) { reply(DPBridgeReplyError(outcome, error)); });
     DPBridgeLoadCommandResults();
     if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
     DPBridgeCommandRecord *previous = DPBridgeCommands[commandID];
@@ -132,7 +139,8 @@ void DPBridgeRunJournaledCommand(NSString *commandID, BOOL canRetryInterrupted, 
         DPBridgeCommands[commandID] = outcome == DPBridgeNotAttempted ? previous : [DPBridgeCommandRecord finished:outcome error:error];
         DPBridgePruneCommandResults();
         DPBridgeSaveCommandResults();
-        for (DPBridgeActionReply send in running.replies) send(error);
+        NSString *replyError = DPBridgeReplyError(outcome, error);
+        for (DPBridgeActionReply send in running.replies) send(replyError);
     });
 }
 
