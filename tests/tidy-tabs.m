@@ -12,7 +12,6 @@ static void DPCountedHookClass(Class cls, SEL sel, IMP replacement) {
 #define DPHookClass DPCountedHookClass
 
 DPPatch DPTidyTabs;
-static BOOL tidyBusy;
 
 @implementation DPTidyHover
 + (DPTidyHover *)forList:(NSView *)list { return nil; }
@@ -31,7 +30,6 @@ static BOOL tidyBusy;
 @end
 DPTidyRowView *DPTidyRowIn(NSView *list, BOOL create) { return nil; }
 NSHashTable<DPTidyBrush *> *DPTidyBrushes(void) { return [NSHashTable weakObjectsHashTable]; }
-BOOL DPTidyIsBusy(void) { return tidyBusy; }
 void DPTidyWave(CALayer *host, CALayer *line, CGColorRef color, BOOL busy) {}
 
 DPPatch DPCommandBar;
@@ -89,18 +87,16 @@ void DPOfferUndo(id delegate, id browser, NSArray *ids, NSDictionary *places) {}
 void DPRunOps(id delegate, id browser, NSArray *ops, NSUInteger index, void (^done)(void)) { tidyGroupsApplied++; done(); }
 void DPTidyAskModel(NSArray *tabs, void (^done)(NSArray *, NSString *)) { tidyReply = done; }
 void DPTidyBusyChanged(void) {}
-#define DPTidyIsBusy DPActionIsBusy
 #import "Patches/TidyTabs/Action.m"
-#undef DPTidyIsBusy
 
 static void testCompletedRunIgnoresRepeatedModelReply(void) {
     NSDictionary *first = @{@"session": @1, @"title": @"One", @"address": @"one.test", @"url": @"https://one.test"};
     NSDictionary *second = @{@"session": @2, @"title": @"Two", @"address": @"two.test", @"url": @"https://two.test"};
     DPTidySetBusy(YES);
-    DPTidyGroup(nil, nil, @[first, second], DPActiveTidy);
+    DPTidyGroup(nil, nil, @[first, second], DPTidyActiveRun());
     tidyReply(@[@[@1, @2]], nil);
     tidyReply(@[@[@1, @2]], nil);
-    NSCAssert(!DPActionIsBusy() && tidyGroupsApplied == 1, @"a model reply repeated after tidying completes cannot regroup the tabs again");
+    NSCAssert(!DPTidyIsBusy() && tidyGroupsApplied == 1, @"a model reply repeated after tidying completes cannot regroup the tabs again");
     tidyReply = nil;
 }
 
@@ -323,7 +319,7 @@ static void checkTidyLayout(void) {
     line.frame = CGRectMake(0, 12, 160, 1);
     objc_setAssociatedObject(line, &DPFakeDiaKey, [NSValue valueWithRect:line.frame], OBJC_ASSOCIATION_RETAIN);
     [separator.layer addSublayer:line];
-    tidyBusy = YES;
+    DPTidySetBusy(YES);
     lineWrites = 0;
     hookCalls = 0;
     for (int pass = 0; pass < 40; pass++) [separator layout];
@@ -331,7 +327,7 @@ static void checkTidyLayout(void) {
         [NSString stringWithFormat:@"a separator line Dia keeps resetting stops being trimmed after %lu tries a turn (wrote %ld times)", (unsigned long)DPAdjustLimit, (long)lineWrites]);
     expectEqual(@(hookCalls), @1, @"Close All's class is hooked once, not on every separator pass");
     (void)barList;
-    tidyBusy = NO;
+    DPTidySetBusy(NO);
 }
 
 static void checkLooseCount(void) {

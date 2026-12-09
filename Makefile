@@ -166,7 +166,8 @@ GROUP_TABS_SAN := $(call OBJSAN,$(addprefix src/dylib/Commands/GroupTabs/,Plan.m
 build/runtime-guards: tests/runtime-guards.m src/dylib/StdPatch/Patch.m src/dylib/Local/Local.h src/dylib/StdPatch/TypedURL.m src/dylib/StdPatch/Hide.m src/dylib/StdPatch/HideHosts.m src/dylib/StdPatch/Hide.h src/dylib/Settings/Settings.m src/dylib/Settings/Settings.h src/dylib/Commands/GroupTabs/Order.m src/dylib/Commands/GroupTabs/Grouping.m src/dylib/Commands/GroupTabs/Menu.m src/dylib/Commands/GroupTabs/GroupTabs.h $(S_HOOK) $(S_VIEWS) $(S_APP) $(GROUP_TABS_SAN) $(S_MESSAGES) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/runtime-guards.m $(S_HOOK) $(S_VIEWS) $(S_APP) $(GROUP_TABS_SAN) $(S_MESSAGES)
 
-TIDY := $(call OBJSAN,src/dylib/Patches/TidyTabs/Tabs.m) $(S_BARTABS) $(S_MESSAGES)
+S_TIDY_RUN := $(call OBJSAN,src/dylib/Patches/TidyTabs/Run.m)
+TIDY := $(call OBJSAN,src/dylib/Patches/TidyTabs/Tabs.m) $(S_TIDY_RUN) $(S_BARTABS) $(S_MESSAGES)
 
 build/tidy-tabs: tests/tidy-tabs.m $(TIDY) $(wildcard src/dylib/Patches/TidyTabs/*.[hm] src/dylib/Patches/NewTabNextToCurrent/*.m src/dylib/Patches/CommandBar/*.h src/dylib/StdPatch/*.[hm]) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/tidy-tabs.m $(TIDY)
@@ -485,7 +486,7 @@ SIDEBAR_TAB_BUGS := $(call OBJSAN,src/dylib/Patches/HideSleepingTabs/HideSleepin
 	src/dylib/Patches/TidyTabs/Row.m src/dylib/Patches/TidyTabs/Separator.m src/dylib/Patches/TidyTabs/Brush.m src/dylib/Patches/TidyTabs/Wave.m \
 	src/dylib/Patches/CommandBar/HideTab.m src/dylib/Patches/CommandBar/HideTabRows.m \
 	src/dylib/Patches/CommandBar/HideTabLayout.m src/dylib/Patches/CommandBar/HideTabParked.m) \
-	$(S_BARTABS) $(S_MESSAGES) $(S_HOOK) $(S_VIEWS)
+	$(S_TIDY_RUN) $(S_BARTABS) $(S_MESSAGES) $(S_HOOK) $(S_VIEWS)
 
 build/sidebar-tab-bugs: tests/sidebar-tab-bugs.m $(SIDEBAR_TAB_BUGS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/sidebar-tab-bugs.m $(SIDEBAR_TAB_BUGS)
@@ -595,7 +596,7 @@ VIEW_REUSE_LAYOUT := $(call OBJSAN,$(wildcard src/dylib/Patches/EdgeToEdge/*.m) 
 	src/dylib/Patches/HideSetupSuggestions/HideSetupSuggestions.m \
 	src/dylib/Patches/HideToolbar/PlainTab.m src/dylib/Patches/HideToolbar/ProgressLine.m \
 	$(wildcard src/dylib/Patches/HideVerticalTabGlow/*.m)) \
-	$(S_HOOK) $(S_VIEWS)
+	$(S_TIDY_RUN) $(S_HOOK) $(S_VIEWS)
 
 build/view-reuse-layout: tests/view-reuse-layout.m tests/watchdog.h $(VIEW_REUSE_LAYOUT) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/HideSetupSuggestions/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -framework Metal -o $@ tests/view-reuse-layout.m $(VIEW_REUSE_LAYOUT)

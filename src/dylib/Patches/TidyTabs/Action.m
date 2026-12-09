@@ -1,26 +1,9 @@
 #import "TidyTabs.h"
+#import "Run.h"
 #import "Commands/GroupTabs/GroupTabs.h"
 #import <objc/message.h>
 
 static const NSUInteger DPTidyMaxTabs = 50;
-typedef NS_ENUM(NSUInteger, DPTidyRunPhase) { DPTidyReadingTabs, DPTidyAskingModel, DPTidyApplyingGroups };
-
-@interface DPTidyRun : NSObject
-@property (nonatomic) DPTidyRunPhase phase;
-@end
-
-@implementation DPTidyRun
-@end
-
-static DPTidyRun *DPActiveTidy;
-
-BOOL DPTidyIsBusy(void) { return DPActiveTidy != nil; }
-
-void DPTidySetBusy(BOOL busy) {
-    if (busy == DPTidyIsBusy()) return;
-    DPActiveTidy = busy ? [DPTidyRun new] : nil;
-    DPTidyBusyChanged();
-}
 
 void DPTidyAskModel(NSArray *tabs, void (^done)(NSArray *groups, NSString *error));
 
@@ -52,7 +35,7 @@ static void DPTidyGroup(id browser, id delegate, NSArray<NSDictionary *> *tabs, 
     NSMutableArray *prompt = [NSMutableArray array];
     for (NSDictionary *tab in tabs) [prompt addObject:@{@"title": tab[@"title"], @"address": tab[@"address"]}];
     DPTidyAskModel(prompt, ^(NSArray *groups, NSString *error) {
-        if (run != DPActiveTidy || run.phase != DPTidyAskingModel) return;
+        if (run != DPTidyActiveRun() || run.phase != DPTidyAskingModel) return;
         if (error) { DPTidySetBusy(NO); return DPTidyFail(error); }
         NSArray *ops = DPTidyOps(groups, tabs);
         NSLog(@"DiaPatches: Tidy Tabs made %lu groups from %lu tabs", (unsigned long)ops.count, (unsigned long)tabs.count);
@@ -64,7 +47,7 @@ static void DPTidyGroup(id browser, id delegate, NSArray<NSDictionary *> *tabs, 
         NSDictionary *places = DPTabPlaces(urls);
         run.phase = DPTidyApplyingGroups;
         DPRunOps(delegate, browser, ops, 0, ^{
-            if (run != DPActiveTidy) return;
+            if (run != DPTidyActiveRun()) return;
             DPTidySetBusy(NO);
             DPOfferUndo(delegate, browser, ids, places);
         });
@@ -88,17 +71,17 @@ void DPTidyTabsNow(NSWindow *window) {
     }
     if (candidates.count < 2) return DPTidyFail(@"There are no loose tabs to tidy.");
     DPTidySetBusy(YES);
-    DPTidyRun *run = DPActiveTidy;
+    DPTidyRun *run = DPTidyActiveRun();
     // A completion Dia or the model drops would otherwise leave the brooms busy until relaunch.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (run != DPActiveTidy) return;
+        if (run != DPTidyActiveRun()) return;
         DPTidySetBusy(NO);
         DPTidyFail(@"Gave up waiting for an answer.");
     });
     void (*ask)(id, SEL, id, void (^)(NSArray *)) = (void *)objc_msgSend;
     ask(delegate, @selector(browser:getAllTabGroupsWithCompletion:), browser, ^(NSArray *groups) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (run != DPActiveTidy || run.phase != DPTidyReadingTabs) return;
+            if (run != DPTidyActiveRun() || run.phase != DPTidyReadingTabs) return;
             NSMutableSet<NSNumber *> *grouped = [NSMutableSet set];
             for (id info in [groups isKindOfClass:NSArray.class] ? groups : @[]) {
                 NSArray *rawIDs = [info respondsToSelector:@selector(tabSessionIds)] ? DPMsg(info, @selector(tabSessionIds)) : nil;
