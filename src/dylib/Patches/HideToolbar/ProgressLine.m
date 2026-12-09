@@ -1,4 +1,5 @@
 #import "HideToolbar.h"
+#import "GlowPhase.h"
 
 static const CGFloat DPGlowHeight = 24, DPLineHeight = 1;
 static const NSTimeInterval DPLineFade = 0.3, DPCycle = 2;
@@ -7,9 +8,9 @@ static char DPLineKey;
 @interface DPProgressLineView : NSView
 @property (nonatomic, strong) CAMetalLayer *glow;
 @property (nonatomic, strong) CALayer *fill;
-@property (nonatomic, strong) NSTimer *frames;
+@property (nonatomic, strong) NSTimer *frames, *fade;
 @property (nonatomic) CGFloat fraction, shown;
-@property (nonatomic) BOOL finishing;
+@property (nonatomic) DPGlowPhase phase;
 @end
 
 @implementation DPProgressLineView
@@ -33,7 +34,7 @@ static char DPLineKey;
     return self;
 }
 
-- (void)dealloc { [_frames invalidate]; }
+- (void)dealloc { [_frames invalidate]; [_fade invalidate]; }
 
 - (BOOL)wantsUpdateLayer { return YES; }
 
@@ -114,11 +115,11 @@ static DPProgressLineView *DPLineIn(NSView *pane) {
 void DPShowProgressLine(NSView *pane, CGFloat fraction) {
     DPProgressLineView *line = DPGet(pane, &DPLineKey);
     if (!line) DPSet(pane, &DPLineKey, line = [DPProgressLineView new]);
-    if (!DPLineIn(pane) || line.finishing) {
-        DPWithoutAnimation(^{
-            line.finishing = NO;
-            line.fraction = 0;
-        });
+    if (line.phase != DPGlowLoading || !DPLineIn(pane)) {
+        [line.fade invalidate];
+        line.fade = nil;
+        line.phase = DPGlowLoading;
+        DPWithoutAnimation(^{ line.fraction = 0; });
         line.alphaValue = 1;
     }
     [line placeIn:pane];
@@ -127,20 +128,22 @@ void DPShowProgressLine(NSView *pane, CGFloat fraction) {
 
 void DPFinishProgressLine(NSView *pane) {
     DPProgressLineView *line = DPLineIn(pane);
-    if (!line || line.finishing) return;
-    line.finishing = YES;
+    if (line.phase != DPGlowLoading) return;
+    line.phase = DPGlowFading;
     line.fraction = 1;
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = DPLineFade;
-        line.animator.alphaValue = 0;
-    } completionHandler:^{
-        if (line.finishing) [line removeFromSuperview];
-    }];
+    line.fade = DPFadeLoadingGlow(line, DPLineFade, ^(NSView *view) {
+        DPProgressLineView *finished = (DPProgressLineView *)view;
+        finished.fade = nil;
+        finished.phase = DPGlowIdle;
+        [finished removeFromSuperview];
+    });
 }
 
 void DPRemoveProgressLine(NSView *pane) {
     DPProgressLineView *line = DPGet(pane, &DPLineKey);
-    line.finishing = NO;
+    [line.fade invalidate];
+    line.fade = nil;
+    line.phase = DPGlowIdle;
     [line removeFromSuperview];
 }
 

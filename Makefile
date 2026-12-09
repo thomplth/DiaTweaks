@@ -368,7 +368,7 @@ build/app-icon-signing: tests/app-icon-signing.m $(addprefix src/diapatch/,AppIc
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -framework Foundation -framework CoreGraphics -framework Security -o $@ tests/app-icon-signing.m $(addprefix src/diapatch/,AppIcon.m IconCatalog.m TweakPrefs.m)
 
 PEEK_LIFE := $(addprefix src/dylib/Patches/Peek/,Peek.h Glow.m Tab.m Selection.m Motion.m Keys.m Visibility.m Chat.m ChatContext.m Card.m Pages.m Handoff.m Zoom.m DragLinks.m)
-build/peek-lifecycle: tests/peek-lifecycle.m src/dylib/Patches/Peek/ToolbarRules.m $(PEEK_LIFE) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+build/peek-lifecycle: tests/peek-lifecycle.m src/dylib/Patches/HideToolbar/ProgressLine.m src/dylib/Patches/HideToolbar/GlowPhase.h src/dylib/Patches/Peek/ToolbarRules.m $(PEEK_LIFE) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-lifecycle.m $(S_HOOK) $(S_VIEWS)
 
 PEEK_TABS := $(addprefix src/dylib/Patches/Peek/,Peek.h Controls.m Address.m Find.m Tab.m Selection.m Motion.m Keys.m Visibility.m Chat.m ChatContext.m Card.m Pages.m Handoff.m Zoom.m)

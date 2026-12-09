@@ -170,9 +170,8 @@ const CGFloat DPPeekToolbarHeight = 30;
 #undef DPPeekToolbarInset
 #undef DPPeekPlaceToolbar
 #undef DPPeekEditToolbarAddress
-void DPRemoveProgressLine(NSView *pane) {}
-void DPShowProgressLine(NSView *pane, CGFloat fraction) {}
-void DPFinishProgressLine(NSView *pane) {}
+NSString *DPChoice(DPPatch *patch) { return nil; }
+#import "Patches/HideToolbar/ProgressLine.m"
 #import "Patches/Peek/Glow.m"
 #import "Patches/Peek/Tab.m"
 #import "Patches/Peek/Selection.m"
@@ -249,6 +248,21 @@ int main(void) {
         CHECK(zone.reveal == 1, "a toolbar detached while sliding finishes at its reveal target");
         [zone removeFromSuperview];
 
+        NSView *loadingPane = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 80)];
+        [window.contentView addSubview:loadingPane];
+        DPShowProgressLine(loadingPane, 0.7);
+        DPFinishProgressLine(loadingPane);
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.17]];
+        DPShowProgressLine(loadingPane, 0.05);
+        DPProgressLineView *line = DPLineIn(loadingPane);
+        CHECK(line.alphaValue == 1 && line.fraction == 0.05, "a new load during a fade shows only the new progress");
+        DPFinishProgressLine(loadingPane);
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.18]];
+        CHECK(DPLineIn(loadingPane) == line && line.alphaValue > 0, "an earlier fade cannot remove the current load's progress line");
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+        CHECK(!DPLineIn(loadingPane), "the current progress line goes away when its own fade finishes");
+        [loadingPane removeFromSuperview];
+
         DPFakePeekPage *glowPage = [DPFakePeekPage new];
         DPPeekGlow *glow = (DPPeekGlow *)DPPeekGlowFor(glowPage);
         glow.frame = NSMakeRect(0, 0, 200, 24);
@@ -267,18 +281,18 @@ int main(void) {
         window.fakeMiniaturized = YES;
         glow.shown = 0;
         [glow step];
-        CHECK(!glow.loading && glow.shown == 0, "DPPeekGlow skips 60fps step work while window is miniaturized");
+        CHECK(glow.phase == DPGlowIdle && glow.shown == 0, "DPPeekGlow skips 60fps step work while window is miniaturized");
         window.fakeMiniaturized = NO;
         glowPage.isLoading = NO;
         [glow step];
         CHECK(glow.frames.valid && glow.frames.timeInterval >= 0.2, "an idle glow only looks a few times a second");
         glowPage.isLoading = YES;
         [glow step];
-        CHECK(glow.loading && glow.frames.timeInterval < 0.02, "a loading page's glow draws at 60 Hz");
+        CHECK(glow.phase == DPGlowLoading && glow.frames.timeInterval < 0.02, "a loading page's glow draws at 60 Hz");
         glowPage.isLoading = NO;
         [glow step];
-        CHECK(glow.finishing && glow.frames.timeInterval < 0.02, "the glow keeps drawing while it finishes");
-        glow.finishing = glow.fading = NO;
+        CHECK(glow.phase == DPGlowFinishing && glow.frames.timeInterval < 0.02, "the glow keeps drawing while it finishes");
+        glow.phase = DPGlowIdle;
         [glow step];
         CHECK(glow.frames.timeInterval >= 0.2, "a settled glow goes back to idling");
         glow.hidden = YES;
