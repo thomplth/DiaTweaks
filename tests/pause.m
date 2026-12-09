@@ -232,7 +232,7 @@ int main(void) {
         DPPatchCount = 3;
 
         DPBeginLaunch();
-        expect(!DPPaused && !DPPausedAtLaunch, @"a launch without the pause file isn't paused");
+        expect(!DPPaused && !DPPausedAtLaunch(), @"a launch without the pause file isn't paused");
         for (NSUInteger i = 0; i < DPPatchCount; i++) {
             DPPatches[i]->on = DPEffectiveOn(DPPatches[i]);
             DPRecordChoice(DPPatches[i]);
@@ -323,16 +323,19 @@ int main(void) {
         [NSData.data writeToFile:pause atomically:YES];
         DPBeginLaunch();
         for (NSUInteger i = 0; i < DPPatchCount; i++) DPPatches[i]->on = DPEffectiveOn(DPPatches[i]);
-        expect(DPPaused && DPPausedAtLaunch && !DPStub.on && DPSavedOn(&DPStub), @"a launch while paused starts with it off");
+        expect(DPPaused && DPPausedAtLaunch() && !DPStub.on && DPSavedOn(&DPStub), @"a launch while paused starts with it off");
         [overview syncWithQuery:@""];
         [home refresh];
         expect([overviewPause.title isEqual:@"Resume and Relaunch"] && [homePause.title isEqual:@"Resume and Relaunch"], @"paused launch labels the button Resume and Relaunch");
 
         [NSFileManager.defaultManager removeItemAtPath:pause error:nil];
+        int appliedBeforeExternalResume = applied;
         DPApplySavedSettings();
         [overview syncWithQuery:@""];
         [home refresh];
-        expect(!DPPaused && DPPausedAtLaunch && [overviewPause.title isEqual:@"Relaunch"] && [homePause.title isEqual:@"Relaunch"],
+        expect(stubSwitch.state == NSControlStateValueOn && applied == appliedBeforeExternalResume && !DPHooksLive(),
+               @"an external resume of a paused launch shows the saved switches without running any tweak");
+        expect(!DPPaused && DPPausedAtLaunch() && [overviewPause.title isEqual:@"Relaunch"] && [homePause.title isEqual:@"Relaunch"],
                @"external resume after paused launch prompts Relaunch");
         lastHandOff = nil;
         [overviewPause performClick:nil];
@@ -349,7 +352,7 @@ int main(void) {
         expect([lastHandOff isEqual:@[@"apply"]], @"Resume and Relaunch hands off to diapatch apply");
         expect(applied == appliedBefore, @"paused launch does not run live apply handlers");
 
-        DPSafeMode = 1;
+        DPCurrentLaunch = DPLaunchSafe;
         DPPaused = NO;
         [overview syncWithQuery:@""];
         expect(overviewPause.hiddenOrHasHiddenAncestor, @"Safe Mode hides the unpaused pause row on Patches");
@@ -359,10 +362,10 @@ int main(void) {
         lastHandOff = nil;
         [overviewPause performClick:nil];
         expect(!DPPaused && !DPPauseSaved() && !lastHandOff, @"resuming in Safe Mode clears pause without relaunching");
-        DPSafeMode = 0;
+        DPCurrentLaunch = DPLaunchNormal;
 
         setenv("DIAPATCH_HOME", support.fileSystemRepresentation, 1);
-        DPPausedAtLaunch = NO;
+        DPCurrentLaunch = DPLaunchNormal;
         DPLocalTweaks.on = YES;
         DPSetLocalSafeModeOff(YES);
         DPPageView *localPage = [[DPPageView alloc] initWithPatch:&DPLocalTweaks];
@@ -381,10 +384,10 @@ int main(void) {
         [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
         expect(!turnOn.enabled && !openFolder.enabled, @"pausing disables every Local Tweaks button");
         DPSetPaused(NO);
-        DPSafeMode = 1;
+        DPCurrentLaunch = DPLaunchSafe;
         [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
         expect(!turnOn.enabled && !openFolder.enabled, @"Safe Mode disables every Local Tweaks button");
-        DPSafeMode = 0;
+        DPCurrentLaunch = DPLaunchNormal;
         lastHandOff = nil;
         [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
         [turnOn performClick:nil];

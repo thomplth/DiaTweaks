@@ -58,7 +58,7 @@ static void DPAppendSearch(NSMutableString *search, DPPatch *patch) {
         }
         [rows[title] addObject:row];
     };
-    if (DPSafeMode) add(@"Safe Mode", [self makeSafeModeRow]);
+    if (DPInSafeMode()) add(@"Safe Mode", [self makeSafeModeRow]);
     // Always built, so pausing from Terminal shows up here without reopening Settings.
     add(@"Paused", self.pausedRow = [self makePausedRow]);
     NSMutableSet<NSString *> *folded = [NSMutableSet new];
@@ -246,7 +246,7 @@ static void DPAppendSearch(NSMutableString *search, DPPatch *patch) {
     for (DPOverviewSection *section in self.sections) {
         for (NSView *row in section.rows) {
             NSArray<NSValue *> *gate = [self.gates objectForKey:row];
-            BOOL visible = row == self.pausedRow ? DPPaused || !DPSafeMode : row == self.experimentalRow ? self.hiddenExperimental > 0 : !gate || DPShownMembers(gate).count;
+            BOOL visible = row == self.pausedRow ? DPPaused || !DPInSafeMode() : row == self.experimentalRow ? self.hiddenExperimental > 0 : !gate || DPShownMembers(gate).count;
             NSString *text = visible ? [self.searchText objectForKey:row] : nil;
             for (NSString *word in words) {
                 if (!visible) break;

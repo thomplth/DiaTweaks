@@ -16,12 +16,12 @@ __attribute__((constructor)) static void DPInit(void) {
     // Anything else that links the dylib, like a test binary, would otherwise patch itself against the real DiaPatches folder.
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.dia"] && !getenv("DIAPATCH_FORCE_INIT")) return;
     DPBeginLaunch();
-    if (DPSafeMode == 2) return;
+    if (DPCurrentLaunch == DPLaunchSafeWithoutSettings) return;
     DPMigrateSettings(DPSettingsDefaults());
     DPLoadPatches();
     DPWatchSavedSettings();
-    if (!DPSafeMode && !DPPaused) DPInstallPatches();
-    else if (DPPaused && !DPSafeMode) DPDropStaleLaunchFlags();
+    if (DPCurrentLaunch == DPLaunchNormal) DPInstallPatches();
+    else if (DPCurrentLaunch == DPLaunchPaused) DPDropStaleLaunchFlags();
     DPInstallSettings();
     DPInstallUpdates();
     DPInstallDevTools();

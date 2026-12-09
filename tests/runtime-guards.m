@@ -40,8 +40,8 @@ void DPInstallGroupTabs(void) {}
 void DPInstallGroupTabsShortcut(void) {}
 NSDictionary *DPDefaultGroupTabsShortcut(void) { return nil; }
 DPPatch DPGroupTabsMergeSubdomains = { .key = @"groupTabsMergeSubdomains" };
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 BOOL DPPauseSaved(void) { return NO; }
 NSUInteger DPLocalLoad(void) { return 0; }
 DPPatch **DPLocalPatches(void) { return NULL; }

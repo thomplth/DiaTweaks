@@ -46,8 +46,8 @@ void DPDropStaleLaunchFlags(void) {
 
 static void DPInstallLaunchFlags(void) {
     gLaunchedFlags = @[];
-    if (!DPLaunchFlags.on || DPPaused || DPSafeMode) {
-        if (!DPSafeMode) DPDropStaleLaunchFlags();
+    if (!DPLaunchFlags.on || DPPaused || DPInSafeMode()) {
+        if (!DPInSafeMode()) DPDropStaleLaunchFlags();
         return;
     }
     NSArray<NSString *> *previous = DPPreviouslyApplied();

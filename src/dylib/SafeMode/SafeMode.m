@@ -5,30 +5,65 @@
 // Long on purpose: patches often crash only on a first resize or new tab.
 static const int64_t DPSurviveSeconds = 180;
 
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 static NSURL *DPStateURL, *DPPauseURL;
-static NSMutableDictionary *DPState;
+
+@interface DPSafeModeRecord : NSObject
+@property(copy) NSString *build;
+@property NSInteger level, crashes;
+@property BOOL launching, steppedDown, localOff;
+@property NSNumber *pid;
+@property NSDate *launched;
+@end
+
+@implementation DPSafeModeRecord
++ (instancetype)readFrom:(NSURL *)url build:(NSString *)build {
+    DPSafeModeRecord *record = [self new];
+    record.build = build;
+    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfURL:url error:nil];
+    if (![saved[@"build"] isEqual:build]) return record;
+    NSNumber *(^number)(NSString *) = ^NSNumber *(NSString *key) { return [saved[key] isKindOfClass:NSNumber.class] ? saved[key] : nil; };
+    record.level = MIN(MAX(number(@"level").integerValue, 0), 2);
+    record.crashes = number(@"crashes").integerValue;
+    record.launching = number(@"launching").boolValue;
+    record.steppedDown = number(@"steppedDown").boolValue;
+    record.localOff = number(@"localOff").boolValue;
+    record.pid = number(@"pid");
+    if ([saved[@"launched"] isKindOfClass:NSDate.class]) record.launched = saved[@"launched"];
+    return record;
+}
+
+- (NSDictionary *)plist {
+    NSMutableDictionary *plist = [@{ @"build": self.build ?: @"", @"level": @(self.level), @"crashes": @(self.crashes),
+                                     @"launching": @(self.launching), @"steppedDown": @(self.steppedDown) } mutableCopy];
+    if (self.localOff) plist[@"localOff"] = @YES;
+    if (self.pid) plist[@"pid"] = self.pid;
+    if (self.launched) plist[@"launched"] = self.launched;
+    return plist;
+}
+@end
+
+static DPSafeModeRecord *DPRecord;
 
 static void DPMakeFolder(void) {
     [NSFileManager.defaultManager createDirectoryAtURL:DPStateURL.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
 }
 
 static void DPSaveState(void) {
-    if (!DPState || !DPStateURL) return;
+    if (!DPRecord || !DPStateURL) return;
     DPMakeFolder();
-    NSData *plist = [NSPropertyListSerialization dataWithPropertyList:DPState format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+    NSData *plist = [NSPropertyListSerialization dataWithPropertyList:DPRecord.plist format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
     [plist writeToURL:DPStateURL options:NSDataWritingAtomic error:nil];
 }
 
 BOOL DPPauseSaved(void) { return [NSFileManager.defaultManager fileExistsAtPath:DPPauseURL.path]; }
 
-BOOL DPLocalSafeModeOff(void) { return [DPState[@"localOff"] boolValue]; }
+BOOL DPLocalSafeModeOff(void) { return DPRecord.localOff; }
 
 void DPSetLocalSafeModeOff(BOOL off) {
-    if (!DPState) return;
-    if (off) DPState[@"localOff"] = @YES;
-    else [DPState removeObjectForKey:@"localOff"];
+    if (!DPRecord) return;
+    DPRecord.localOff = off;
     DPSaveState();
 }
 
@@ -76,11 +111,11 @@ static BOOL DPReportHasPid(NSURL *report, NSArray<NSData *> *needles) {
     return NO;
 }
 
-static BOOL DPCrashed(NSDictionary *state) {
-    NSDate *launched = state[@"launched"];
-    if (![launched isKindOfClass:NSDate.class]) return YES;
-    NSNumber *pid = state[@"pid"];
-    if (![pid isKindOfClass:NSNumber.class]) return NO;
+static BOOL DPCrashed(DPSafeModeRecord *record) {
+    NSDate *launched = record.launched;
+    if (!launched) return YES;
+    NSNumber *pid = record.pid;
+    if (!pid) return NO;
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *prefix = [NSProcessInfo.processInfo.processName stringByAppendingString:@"-"];
     NSArray<NSData *> *needles = @[ [[NSString stringWithFormat:@"\"pid\" : %@,", pid] dataUsingEncoding:NSUTF8StringEncoding],
@@ -96,27 +131,23 @@ static BOOL DPCrashed(NSDictionary *state) {
 }
 
 static void DPSurvived(void) {
-    if (DPPausedAtLaunch || ![DPState[@"launching"] boolValue]) return;
-    // A newer relaunch may already own safe-mode.plist.
+    if (!DPRecord.launching || DPRecord.pid.intValue != getpid()) return;
+    // A newer relaunch, or diatweaks resume retrying a parked safe mode, may already own safe-mode.plist.
     NSNumber *owner = [NSDictionary dictionaryWithContentsOfURL:DPStateURL error:nil][@"pid"];
     if (![owner isKindOfClass:NSNumber.class] || owner.intValue != getpid()) return;
-    DPState[@"launching"] = @NO;
-    // Level 2 skips Settings, so one clean launch steps down to 1 once per build.
-    if (DPSafeMode == 2 && ![DPState[@"steppedDown"] boolValue]) {
-        DPState[@"level"] = @1;
-        DPState[@"steppedDown"] = @YES;
+    DPRecord.launching = NO;
+    // Level 2 skips Settings, so one clean launch steps down to 1 once per build; `diatweaks resume` retries after that.
+    if (DPCurrentLaunch == DPLaunchSafeWithoutSettings && !DPRecord.steppedDown) {
+        DPRecord.level = 1;
+        DPRecord.steppedDown = YES;
     }
     DPSaveState();
 }
 
-static NSMutableDictionary *DPLoadState(NSString *build) {
-    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfURL:DPStateURL error:nil];
-    NSMutableDictionary *state = [NSMutableDictionary dictionaryWithObject:build forKey:@"build"];
-    if (![saved[@"build"] isEqual:build]) return state;
-    for (NSString *key in @[ @"level", @"crashes", @"launching", @"steppedDown", @"localOff", @"pid" ])
-        if ([saved[key] isKindOfClass:NSNumber.class]) state[key] = saved[key];
-    if ([saved[@"launched"] isKindOfClass:NSDate.class]) state[@"launched"] = saved[@"launched"];
-    return state;
+static DPLaunchMode DPModeFor(NSInteger level, BOOL paused) {
+    if (level >= 2) return DPLaunchSafeWithoutSettings;
+    if (level == 1) return DPLaunchSafe;
+    return paused ? DPLaunchPaused : DPLaunchNormal;
 }
 
 void DPBeginLaunch(void) {
@@ -125,32 +156,37 @@ void DPBeginLaunch(void) {
     if (!dladdr((const void *)DPBeginLaunch, &info) || !info.dli_fname || !info.dli_fbase) return;
     DPStateURL = [NSURL fileURLWithPath:[@(info.dli_fname).stringByDeletingLastPathComponent stringByAppendingPathComponent:@"safe-mode.plist"]];
     DPPauseURL = [DPStateURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"paused"];
-    DPPaused = DPPausedAtLaunch = DPPauseSaved();
-    NSString *build = DPBuildUUID(info.dli_fbase);
-    DPState = DPLoadState(build);
-    DPSafeMode = MIN(MAX([DPState[@"level"] integerValue], 0), 2);
+    DPPaused = DPPauseSaved();
+    DPRecord = [DPSafeModeRecord readFrom:DPStateURL build:DPBuildUUID(info.dli_fbase)];
     DPOnQuit(^{ DPSurvived(); });
     // Crashes while paused neither count toward nor reset safe mode.
-    if (DPPaused) return;
-    NSInteger crashes = [DPState[@"crashes"] integerValue];
-    if ([DPState[@"launching"] boolValue]) crashes += DPCrashed(DPState);
-    else crashes = 0;
+    if (DPPaused) {
+        DPCurrentLaunch = DPModeFor(DPRecord.level, YES);
+        return;
+    }
+    NSInteger crashes = DPRecord.launching ? DPRecord.crashes + DPCrashed(DPRecord) : 0;
     if (crashes >= 2) {
         // Try the user's own tweaks alone first: dropping 100 official ones to fix one local file is a bad trade.
-        if (![DPState[@"localOff"] boolValue] && DPLocalFolderHasTweaks()) {
-            DPState[@"localOff"] = @YES;
+        if (!DPRecord.localOff && DPLocalFolderHasTweaks()) {
+            DPRecord.localOff = YES;
             crashes = 0;
-        } else if (DPSafeMode < 2) {
-            DPSafeMode++;
+        } else if (DPRecord.level < 2) {
+            DPRecord.level++;
             crashes = 0;
         }
     }
-    [DPState addEntriesFromDictionary:@{@"level": @(DPSafeMode), @"crashes": @(crashes), @"launching": @YES, @"launched": NSDate.date, @"pid": @(getpid())}];
+    DPCurrentLaunch = DPModeFor(DPRecord.level, NO);
+    DPRecord.crashes = crashes;
+    DPRecord.launching = YES;
+    DPRecord.launched = NSDate.date;
+    DPRecord.pid = @(getpid());
     DPSaveState();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, DPSurviveSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ DPSurvived(); });
 }
 
 void DPLeaveSafeMode(void) {
-    DPState = [NSMutableDictionary dictionaryWithObject:DPState[@"build"] ?: @"" forKey:@"build"];
+    DPSafeModeRecord *fresh = [DPSafeModeRecord new];
+    fresh.build = DPRecord.build ?: @"";
+    DPRecord = fresh;
     DPSaveState();
 }

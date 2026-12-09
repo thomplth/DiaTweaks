@@ -90,7 +90,7 @@ NSURL *DPWikiURL(DPPatch *patch) {
 }
 
 NSArray<NSString *> *DPRelaunchingOnPause(void) {
-    if (DPSafeMode || DPPausedAtLaunch) return @[];
+    if (!DPHooksInstalled()) return @[];
     NSMutableArray<NSString *> *waiting = [NSMutableArray new];
     for (NSUInteger i = 0; i < DPPatchCount; i++) {
         DPPatch *patch = DPPatches[i];
@@ -103,7 +103,7 @@ NSArray<NSString *> *DPRelaunchingOnPause(void) {
 
 static BOOL DPResumingHandoff;
 
-static BOOL DPNeedsRelaunchToResume(void) { return !DPPaused && DPPausedAtLaunch && !DPSafeMode; }
+static BOOL DPNeedsRelaunchToResume(void) { return !DPPaused && DPPausedAtLaunch(); }
 
 void DPSyncPauseRow(NSTextField *label, NSButton *button) {
     if (DPNeedsRelaunchToResume()) {
@@ -114,7 +114,7 @@ void DPSyncPauseRow(NSTextField *label, NSButton *button) {
     label.stringValue = DPPaused ? @"Tweaks are paused, so none of them are running. Your settings are kept."
                                  : @"Pause every tweak and keep their settings.";
     if (!DPPaused) button.title = @"Pause Tweaks";
-    else if (DPPausedAtLaunch && !DPSafeMode) button.title = @"Resume and Relaunch";
+    else if (DPPausedAtLaunch()) button.title = @"Resume and Relaunch";
     else button.title = @"Resume Tweaks";
 }
 
@@ -137,7 +137,7 @@ void DPSetTweaksPaused(BOOL paused, NSWindow *window) {
     if (DPPaused == paused || DPResumingHandoff) return;
     NSArray<NSString *> *waiting = paused ? DPRelaunchingOnPause() : @[];
     DPSetPaused(paused);
-    if (!paused && DPPausedAtLaunch && !DPSafeMode) return DPRelaunchToResume();
+    if (!paused && DPPausedAtLaunch()) return DPRelaunchToResume();
     DPApplySavedSettings();
     if (!waiting.count || DPTesting) return;
     NSAlert *alert = [NSAlert new];

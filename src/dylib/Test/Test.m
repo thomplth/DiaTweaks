@@ -19,7 +19,7 @@ static void DPWriteReport(NSArray<NSDictionary *> *results, NSString *path) {
     NSDictionary *report = @{
         @"dia": [NSString stringWithFormat:@"%@ (%@)", info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]],
         @"layout": DPTabLayout(),
-        @"safeMode": @(DPSafeMode),
+        @"safeMode": @(DPSafeLevel()),
         @"unavailable": unavailable,
         @"scenarios": results,
     };
@@ -56,7 +56,7 @@ void DPRunTests(NSString *path) {
         [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
             if (!DPFindViews(DPDiaContentPane).count && ++polls < 120) return;
             [timer invalidate];
-            if (DPSafeMode) return DPWriteReport(@[], path);
+            if (DPInSafeMode()) return DPWriteReport(@[], path);
             NSMutableArray<NSArray<NSString *> *> *scenarios = DPScenarios();
             int8_t saved[DPPatchCount ?: 1];
             for (NSUInteger i = 0; i < DPPatchCount; i++) saved[i] = DPSavedOn(DPPatches[i]);

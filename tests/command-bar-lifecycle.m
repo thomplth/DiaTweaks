@@ -5,8 +5,8 @@
 #import "Patches/HideNewTabLogo/HideNewTabLogo.m"
 #import "Patches/KeepWindowsActive/KeepWindowsActive.m"
 #import "runloop.h"
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
 
 static NSString *DPTestSuiteName(void) { return [NSString stringWithFormat:@"com.diapatches.command-bar-lifecycle.%d", getpid()]; }

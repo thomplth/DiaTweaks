@@ -267,7 +267,7 @@ int main(int argc, const char *argv[]) {
         testPatch.apply = DPCountTestApply;
         testPatch.on = NO;
         testChild.on = NO;
-        DPSafeMode = 1;
+        DPCurrentLaunch = DPLaunchSafe;
         DPSetPatch(&testPatch, YES, YES);
         expect(testPatch.on && DPSavedOn(&testPatch) && DPTestApplies == 0, @"a switch flipped in Safe Mode saves without running apply");
         [tweakPage sync];
@@ -278,7 +278,7 @@ int main(int argc, const char *argv[]) {
                @"Safe Mode keeps switches usable while disabling live choice pickers");
         DPSetChoice(&testPatch, @"small");
         expect([DPChoice(&testPatch) isEqual:@"small"] && DPTestApplies == 0, @"Safe Mode choice saves without running apply");
-        DPSafeMode = 0;
+        DPCurrentLaunch = DPLaunchNormal;
         testPatch.apply = NULL;
         DPSetPatch(&testPatch, NO, YES);
 

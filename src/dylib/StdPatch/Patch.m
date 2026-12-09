@@ -134,7 +134,7 @@ void DPSetPatch(DPPatch *patch, BOOL on, BOOL save) {
     if (DPPaused) on = NO;
     if (patch->on == on) return;
     patch->on = on;
-    if (DPSafeMode || DPPausedAtLaunch) return;
+    if (!DPHooksInstalled()) return;
     if (patch->apply) patch->apply(patch);
     else if (patch->relayout) DPAnimate();
     else patch->progress = on;
@@ -195,7 +195,7 @@ static void DPRecordChoice(DPPatch *patch) {
 void DPSetChoice(DPPatch *patch, NSString *value) {
     if (!patch || !patch->choice || ![value isKindOfClass:NSString.class]) return;
     [DPSettingsDefaults() setObject:value forKey:patch->choice];
-    if (!DPSafeMode && !DPPausedAtLaunch && patch->on && patch->apply) {
+    if (DPHooksInstalled() && patch->on && patch->apply) {
         DPRecordChoice(patch);
         patch->apply(patch);
     }
@@ -297,7 +297,7 @@ void DPApplySavedSettings(void) {
         DPPatch *patch = DPPatches[i];
         BOOL wasOn = patch->on;
         DPSetPatch(patch, DPEffectiveOn(patch), NO);
-        if (patch->choice && patch->on && patch->apply && !DPSafeMode && !DPPausedAtLaunch) {
+        if (patch->choice && patch->on && patch->apply && DPHooksInstalled()) {
             NSString *choice = DPChoice(patch), *applied = DPAppliedChoices[patch->key];
             BOOL changed = (choice != applied) && ![choice isEqualToString:applied];
             DPRecordChoice(patch);

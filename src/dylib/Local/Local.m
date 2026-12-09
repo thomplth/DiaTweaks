@@ -30,7 +30,7 @@ NSString *DPLocalCacheFolder(void) {
 NSString *DPLocalStatePath(void) { return DPAppSupport(@"DiaPatches/local-state.json"); }
 
 BOOL DPLocalTweaksEnabled(void) {
-    if (DPPaused || DPSafeMode >= 1 || DPLocalSafeModeOff()) return NO;
+    if (DPPaused || DPInSafeMode() || DPLocalSafeModeOff()) return NO;
     id value = [DPSettingsDefaults() objectForKey:@"localTweaks"];
     return value ? [value boolValue] : YES;
 }

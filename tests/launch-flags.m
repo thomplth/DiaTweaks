@@ -48,8 +48,8 @@ static int seenCount;
 @end
 
 BOOL DPTesting = YES;
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
 
 static NSArray<NSString *> *lastHandOff;
@@ -212,7 +212,7 @@ static void testLifecycleAndSelfRelaunch(void) {
     DPResetFlags();
     DPLaunchFlags.on = NO;
     DPPaused = NO;
-    DPSafeMode = 0;
+    DPCurrentLaunch = DPLaunchNormal;
     DPInstallLaunchFlags();
     NSCAssert([DPRunConfig(@[ kDia ]) isEqual:@[ kDia ]] && !DPAddedFlags.count && !DPDroppedFlags.count, @"off tweak does nothing");
 
@@ -268,10 +268,10 @@ static void testLifecycleAndSelfRelaunch(void) {
 
     DPResetFlags();
     DPLaunchFlags.on = YES;
-    DPSafeMode = 1;
+    DPCurrentLaunch = DPLaunchSafe;
     DPInstallLaunchFlags();
     NSCAssert([DPRunConfig(@[ kDia ]) isEqual:@[ kDia ]] && !DPAddedFlags.count && !DPDroppedFlags.count, @"SafeMode skips launch flags");
-    DPSafeMode = 0;
+    DPCurrentLaunch = DPLaunchNormal;
 
     [defaults setObject:@[ @"--disable-gpu", @"--js-flags=--expose-gc --max-old-space-size=4096" ] forKey:DPArgsKey];
     DPResetFlags();
@@ -286,7 +286,7 @@ static void testSettingsRow(void) {
     [NSApplication sharedApplication];
     DPResetFlags();
     DPPaused = NO;
-    DPSafeMode = 0;
+    DPCurrentLaunch = DPLaunchNormal;
     DPLaunchFlags.on = YES;
     DPLaunchFlagsSaveText(@"--force-renderer-accessibility=complete");
     DPInstallLaunchFlags();

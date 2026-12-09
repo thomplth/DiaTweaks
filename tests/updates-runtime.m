@@ -25,8 +25,8 @@ DPPatch *DPRequired(DPPatch *patch) { return nil; }
 DPPatch *DPPatchNamed(NSString *key) { return nil; }
 DPPatch *const *DPPatches;
 NSUInteger DPPatchCount;
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 
 @interface NSApplication (DPTestTerminate)
 - (void)dp_testTerminate:(id)sender;

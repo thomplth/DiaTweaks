@@ -17,7 +17,7 @@ static BOOL DPSettingsIsKey, DPPendingKeyRefresh;
 static NSMapTable<NSWindow *, NSNumber *> *DPAppliedKept;
 
 static BOOL DPRunning(void) {
-    return !DPSafeMode && !DPPaused && !DPPausedAtLaunch;
+    return DPHooksLive();
 }
 
 static BOOL DPIsSettingsWindow(NSWindow *window) {

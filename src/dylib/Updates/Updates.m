@@ -194,7 +194,7 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {
 }
 
 - (void)checkAutomatically:(void (^)(void))done {
-    if (DPPaused || DPSafeMode || DPPausedAtLaunch) {
+    if (!DPHooksLive()) {
         if (done) done();
         return;
     }
