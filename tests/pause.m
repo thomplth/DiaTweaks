@@ -396,6 +396,21 @@ int main(void) {
         expect(!DPLocalSafeModeOff() && [lastHandOff isEqual:@[@"apply"]], @"Turn Local Tweaks Back On clears the flag and relaunches");
         localPage = [[DPPageView alloc] initWithPatch:&DPLocalTweaks];
         expect(findLabel(localPage, @"Safe Mode") == nil, @"the Safe Mode card goes away once Local Tweaks is back on");
+        DPLocalTweaks.on = YES;
+        DPPageView *buildingPage = [[DPPageView alloc] initWithPatch:&DPLocalTweaks], *otherPage = [[DPPageView alloc] initWithPatch:&DPLocalTweaks];
+        NSButton *(^titled)(NSView *, NSString *) = ^NSButton *(NSView *page, NSString *title) {
+            return findButton(page, ^BOOL(NSButton *b) { return [b.title isEqual:title]; });
+        };
+        method_setImplementation(class_getInstanceMethod(NSAlert.class, @selector(runModal)), imp_implementationWithBlock(^NSModalResponse(id alert) { return NSAlertSecondButtonReturn; }));
+        [titled(buildingPage, @"Rebuild All") performClick:nil];
+        expect(!titled(otherPage, @"Rebuild All").enabled && !titled(otherPage, @"Add Tweak…").enabled,
+               @"a build started from one Local Tweaks page disables Rebuild All and Add Tweak on every other page");
+        DPPageView *reopened = [[DPPageView alloc] initWithPatch:&DPLocalTweaks];
+        expect(!titled(reopened, @"Rebuild All").enabled, @"a Local Tweaks page opened during a build shows it building");
+        NSDate *buildLimit = [NSDate dateWithTimeIntervalSinceNow:10];
+        while (!titled(otherPage, @"Rebuild All").enabled && buildLimit.timeIntervalSinceNow > 0)
+            [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        expect(titled(otherPage, @"Rebuild All").enabled && titled(buildingPage, @"Rebuild All").enabled, @"every Local Tweaks page re-enables once the build ends");
         setenv("DIAPATCH_HOME", homeDir, 1);
 
         DPSetPaused(YES);

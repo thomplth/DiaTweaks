@@ -52,11 +52,8 @@ static void DPLocalAlert(NSWindow *window, NSString *title, NSString *text) {
     DPLocalShow(alert, window, nil);
 }
 
-static NSString *DPLocalStatusText(NSString *status) {
-    if ([status isEqual:@"loaded"]) return @"Loaded";
-    if ([status isEqual:@"ready"]) return @"Ready — relaunch Dia";
-    if ([status isEqual:@"incompatible"]) return @"Incompatible";
-    return @"Build failed";
+static NSString *DPLocalStatusText(DPLocalStatus status) {
+    return @[ @"Build failed", @"Loaded", @"Ready — relaunch Dia", @"Incompatible" ][status];
 }
 
 static NSString *DPLocalKindText(NSString *kind) {
@@ -74,9 +71,9 @@ static NSArray<NSString *> *DPLocalKindIcon(NSString *kind) {
 }
 
 static NSArray<NSString *> *DPLocalIcon(NSDictionary *item) {
-    NSString *status = item[@"status"];
-    if (![@[ @"loaded", @"ready", @"incompatible" ] containsObject:status]) return @[ @"exclamationmark.triangle.fill", @"systemRedColor" ];
-    if ([status isEqual:@"incompatible"]) return @[ @"exclamationmark.triangle.fill", @"systemOrangeColor" ];
+    DPLocalStatus status = DPLocalStatusOf(item);
+    if (status == DPLocalStatusFailed) return @[ @"exclamationmark.triangle.fill", @"systemRedColor" ];
+    if (status == DPLocalStatusIncompatible) return @[ @"exclamationmark.triangle.fill", @"systemOrangeColor" ];
     NSDictionary *first = [item[@"patches"] firstObject];
     DPPatch *live = first[@"key"] ? DPPatchNamed(first[@"key"]) : NULL;
     NSString *symbol = first[@"symbol"], *tint = first[@"tint"];
@@ -112,7 +109,7 @@ static NSString *DPLocalRebuiltText(void) {
     NSArray<NSDictionary *> *items = DPLocalItems();
     if (!items.count) return @"No local tweaks to build.";
     for (NSDictionary *item in items)
-        if ([item[@"status"] isEqual:@"ready"]) return @"Rebuilt — relaunch Dia to load changes.";
+        if (DPLocalStatusOf(item) == DPLocalStatusReady) return @"Rebuilt — relaunch Dia to load changes.";
     return @"All local tweaks built cleanly.";
 }
 
@@ -127,6 +124,25 @@ extern DPPatch DPLocalTweaks;
 
 static char DPLocalPageKey;
 
+typedef NS_ENUM(NSInteger, DPLocalOp) { DPLocalIdle, DPLocalBuilding, DPLocalInstalling };
+typedef NS_ENUM(NSInteger, DPCatalogPhase) { DPCatalogLoading, DPCatalogReady, DPCatalogRefreshing, DPCatalogFailed };
+
+static DPLocalOp DPLocalOpNow;
+static NSString *DPLocalInstallingID, *DPLocalBuildResult;
+
+static void DPLocalBegin(DPLocalOp op, NSString *installing) {
+    DPLocalOpNow = op;
+    DPLocalInstallingID = op == DPLocalInstalling ? installing : nil;
+    DPLocalBuildResult = nil;
+    [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
+}
+
+static void DPLocalEnd(NSString *buildResult) {
+    DPLocalOpNow = DPLocalIdle;
+    DPLocalInstallingID = nil;
+    DPLocalBuildResult = buildResult;
+}
+
 @interface DPLocalPage : NSObject
 + (NSArray<NSView *> *)cards;
 @end
@@ -134,15 +150,14 @@ static char DPLocalPageKey;
 @implementation DPLocalPage {
     __weak NSView *_installed, *_available;
     NSArray<NSDictionary *> *_items, *_catalog;
+    DPCatalogPhase _catalogPhase;
     NSDictionary *_availableState;
     NSString *_catalogError, *_stamp;
-    NSMutableSet<NSString *> *_installing;
     NSMutableArray<NSButton *> *_removeButtons, *_installButtons;
     NSButton *_turnOn, *_add, *_starter, *_open, *_rebuild, *_relaunch;
     NSTextField *_rebuildDetail, *_relaunchDetail;
     NSProgressIndicator *_spinner;
-    NSString *_rebuilt;
-    BOOL _building, _loadingCatalog, _stale;
+    BOOL _stale;
 }
 
 - (NSButton *)button:(NSString *)title action:(SEL)action {
@@ -154,9 +169,8 @@ static char DPLocalPageKey;
 - (NSArray<NSView *> *)makeCards {
     _removeButtons = [NSMutableArray new];
     _installButtons = [NSMutableArray new];
-    _installing = [NSMutableSet new];
     _catalog = DPLocalCachedCatalog();
-    _loadingCatalog = !_catalog;
+    _catalogPhase = _catalog ? DPCatalogReady : DPCatalogLoading;
     NSMutableArray<NSView *> *cards = [NSMutableArray new];
     if (DPLocalSafeModeOff()) {
         _turnOn = [self button:@"Turn Local Tweaks Back On" action:@selector(turnBackOn:)];
@@ -211,7 +225,7 @@ static char DPLocalPageKey;
         if (patch[@"title"]) [titles addObject:patch[@"title"]];
     NSString *identifier = item[@"id"];
     NSString *title = titles.count ? [titles componentsJoinedByString:@", "] : identifier;
-    NSString *detail = [NSString stringWithFormat:@"%@ · %@", DPLocalKindText(item[@"kind"]), DPLocalStatusText(item[@"status"])];
+    NSString *detail = [NSString stringWithFormat:@"%@ · %@", DPLocalKindText(item[@"kind"]), DPLocalStatusText(DPLocalStatusOf(item))];
     if (![title isEqualToString:identifier]) detail = [NSString stringWithFormat:@"%@ · %@", identifier, detail];
     NSMutableArray<NSView *> *lines = [NSMutableArray arrayWithObjects:DPLocalPrimary(title), DPLocalSecondary(detail), nil];
     NSString *error = item[@"error"];
@@ -256,7 +270,7 @@ static char DPLocalPageKey;
     }
     DPLocalButton *install = [DPLocalButton buttonWithTitle:@"Install" target:self action:@selector(install:)];
     install.payload = entry;
-    if (![_installing containsObject:entry[@"id"]]) {
+    if (![DPLocalInstallingID isEqual:entry[@"id"]]) {
         [_installButtons addObject:install];
         return DPRow(heading, install);
     }
@@ -275,20 +289,20 @@ static char DPLocalPageKey;
     for (NSDictionary *entry in visible) {
         BOOL installed = DPLocalIsCatalogItemInstalled(entry, _items);
         BOOL previouslyOn = !installed && [[defaults objectForKey:DPLocalPrimaryPatch(entry)[@"key"]] boolValue];
-        [flags addObject:@[ @(installed), @([_installing containsObject:entry[@"id"]]), @(previouslyOn) ]];
+        [flags addObject:@[ @(installed), @([DPLocalInstallingID isEqual:entry[@"id"]]), @(previouslyOn) ]];
     }
-    NSDictionary *state = @{ @"visible" : visible, @"flags" : flags, @"loading" : @(_loadingCatalog && !_catalog), @"error" : _catalogError ?: @"" };
+    NSDictionary *state = @{ @"visible" : visible, @"flags" : flags, @"phase" : @(_catalogPhase), @"error" : _catalogError ?: @"" };
     if ([state isEqualToDictionary:_availableState]) return;
     _availableState = state;
     [_installButtons removeAllObjects];
 
     NSArray<NSView *> *rows;
-    if (_loadingCatalog && !_catalog) {
+    if (_catalogPhase == DPCatalogLoading) {
         rows = @[ DPFullRow(DPHeading(@"arrow.down.circle", @"systemBlueColor", @[
             DPLocalPrimary(@"Checking available tweaks…"),
             DPLocalSecondary(@"Looking up optional tweaks from DiaTweaks."),
         ])) ];
-    } else if (!_catalog) {
+    } else if (_catalogPhase == DPCatalogFailed) {
         NSButton *retry = [self button:@"Retry" action:@selector(retry:)];
         rows = @[ DPRow(DPHeading(@"exclamationmark.triangle.fill", @"systemOrangeColor", @[
             DPLocalPrimary(@"Couldn’t load available tweaks"),
@@ -324,18 +338,18 @@ static char DPLocalPageKey;
     [self syncItems];
     [self syncAvailable];
     BOOL ready = NO;
-    for (NSDictionary *item in _items) ready |= [item[@"status"] isEqual:@"ready"];
+    for (NSDictionary *item in _items) ready |= DPLocalStatusOf(item) == DPLocalStatusReady;
     BOOL running = DPHooksLive(), editable = running && DPLocalTweaks.on;
     for (NSButton *remove in _removeButtons) remove.enabled = running;
     _turnOn.enabled = !DPInSafeMode() && !DPPaused;
     _open.enabled = _relaunch.enabled = running;
-    BOOL busy = _building || _installing.count;
-    _add.enabled = _starter.enabled = _rebuild.enabled = editable && !busy;
-    for (NSButton *install in _installButtons) install.enabled = editable && !busy;
-    _rebuildDetail.stringValue = _building ? @"Building local tweaks…" : _rebuilt ?: @"Recompile every source and patch tweak in your local folder.";
+    BOOL idle = DPLocalOpNow == DPLocalIdle, building = DPLocalOpNow == DPLocalBuilding;
+    _add.enabled = _starter.enabled = _rebuild.enabled = editable && idle;
+    for (NSButton *install in _installButtons) install.enabled = editable && idle;
+    _rebuildDetail.stringValue = building ? @"Building local tweaks…" : DPLocalBuildResult ?: @"Recompile every source and patch tweak in your local folder.";
     _relaunchDetail.stringValue = ready ? @"Changes are ready and will load when Dia reopens." : @"New or rebuilt tweaks take effect after Dia reopens.";
-    _spinner.hidden = !_building;
-    if (_building) [_spinner startAnimation:nil];
+    _spinner.hidden = !building;
+    if (building) [_spinner startAnimation:nil];
     else [_spinner stopAnimation:nil];
 }
 
@@ -349,16 +363,14 @@ static char DPLocalPageKey;
 }
 
 - (void)build:(NSArray<NSString *> *)names force:(BOOL)force offerRelaunch:(BOOL)offer {
-    _building = YES;
-    _rebuilt = nil;
-    [self sync];
+    if (DPLocalOpNow != DPLocalIdle) return;
+    DPLocalBegin(DPLocalBuilding, nil);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *report = nil;
         BOOL ok = DPLocalBuildNames(names, force, &report);
         NSString *rebuilt = ok ? DPLocalRebuiltText() : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
-            self->_building = NO;
-            self->_rebuilt = rebuilt;
+            DPLocalEnd(rebuilt);
             [self changed];
             if (!ok) [self report:report];
             else if (offer) [self offerRelaunch];
@@ -380,15 +392,16 @@ static char DPLocalPageKey;
 - (void)retry:(id)sender { [self refreshCatalog]; }
 
 - (void)refreshCatalog {
-    _loadingCatalog = YES;
+    _catalogPhase = _catalog ? DPCatalogRefreshing : DPCatalogLoading;
+    _catalogError = nil;
     [self sync];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *error = nil;
         NSArray<NSDictionary *> *catalog = DPLocalFetchCatalog(&error);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (catalog) self->_catalog = catalog;
-            self->_catalogError = catalog ? nil : error;
-            self->_loadingCatalog = NO;
+            self->_catalogPhase = self->_catalog ? DPCatalogReady : DPCatalogFailed;
+            self->_catalogError = self->_catalog ? nil : error;
             [self sync];
         });
     });
@@ -397,13 +410,13 @@ static char DPLocalPageKey;
 - (void)install:(DPLocalButton *)sender {
     NSDictionary *entry = sender.payload;
     NSString *identifier = entry[@"id"];
-    [_installing addObject:identifier];
-    [self sync];
+    if (DPLocalOpNow != DPLocalIdle) return;
+    DPLocalBegin(DPLocalInstalling, identifier);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *error = nil;
         BOOL ok = DPLocalInstallCatalogItem(entry, &error);
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self->_installing removeObject:identifier];
+            DPLocalEnd(nil);
             [self changed];
             if (ok) [self offerRelaunch];
             else [self report:error];
@@ -460,6 +473,7 @@ static char DPLocalPageKey;
         DPLocalAlert(DPLocalSheetWindow(_installed), @"Couldn’t remove that tweak", error.localizedDescription ?: @"Unknown error.");
         return;
     }
+    DPLocalBuildResult = nil;
     [self changed];
 }
 

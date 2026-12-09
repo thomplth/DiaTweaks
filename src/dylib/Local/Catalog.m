@@ -198,7 +198,7 @@ BOOL DPLocalIsCatalogItemInstalled(NSDictionary *entry, NSArray<NSDictionary *> 
     NSString *key = DPLocalPrimaryPatch(entry)[@"key"];
     for (NSDictionary *item in localItems) {
         if ([item[@"id"] isEqual:entry[@"id"]]) return YES;
-        if (![@[ @"loaded", @"ready" ] containsObject:item[@"status"]]) continue;
+        if (!DPLocalStatusBuilt(DPLocalStatusOf(item))) continue;
         for (NSDictionary *patch in item[@"patches"])
             if ([patch[@"key"] isEqual:key]) return YES;
     }
@@ -293,7 +293,7 @@ BOOL DPLocalInstallCatalogItems(NSArray<NSDictionary *> *entries, NSString **err
     NSUserDefaults *defaults = DPSettingsDefaults();
     for (NSDictionary *entry in entries) {
         NSDictionary *record = records[entry[@"id"]];
-        if (![@[ @"loaded", @"ready" ] containsObject:record[@"status"]]) {
+        if (!DPLocalStatusBuilt(DPLocalStatusOf(record))) {
             *error = record[@"error"] ?: report ?: @"It didn’t build.";
             return NO;
         }

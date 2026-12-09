@@ -385,6 +385,9 @@ int main(int argc, const char *argv[]) {
         NSDictionary *listed = nil;
         for (NSDictionary *item in DPLocalItems()) if ([item[@"id"] isEqual:@"MyTweak"]) listed = item;
         expectEqual(listed[@"status"], @"loaded", @"DPLocalItems reads the loaded status back");
+        expect(DPLocalStatusOf(listed) == DPLocalStatusLoaded && DPLocalStatusOf(@{ @"status" : @"built-by-a-newer-version" }) == DPLocalStatusFailed
+                   && DPLocalStatusOf(@{}) == DPLocalStatusFailed && [DPLocalStatusName(DPLocalStatusIncompatible) isEqual:@"incompatible"],
+               @"a record's status reads as its enum, and a missing or unknown one reads as failed");
         expect(count(gClangLog) == 1, @"the first load compiles it once");
 
         clearLog();
