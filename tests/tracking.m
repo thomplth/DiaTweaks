@@ -134,6 +134,19 @@ static void checkUndoCloseTab(void) {
 
     [orphan closeWithForegroundCommitTiming:0];
     expect(DPUndoEvent(commandZ(second)) == nil && target.reopened == 3, @"a tab whose window Dia never told us about can be undone from any window");
+    __weak NSWindow *expiredWindow;
+    @autoreleasepool {
+        NSWindow *closingWindow = offscreenWindow();
+        expiredWindow = closingWindow;
+        [browser setWindow:closingWindow];
+        [page closeWithForegroundCommitTiming:0];
+        [closingWindow close];
+    }
+    expect(expiredWindow == nil, @"the window of the closed tab has deallocated");
+    NSEvent *otherWindow = commandZ(second);
+    expect(DPUndoEvent(otherWindow) == otherWindow && target.reopened == 3, @"losing the original window does not let other windows undo its close");
+    [browser setWindow:first];
+
 
     ownClose = YES;
     [page closeWithForegroundCommitTiming:0];

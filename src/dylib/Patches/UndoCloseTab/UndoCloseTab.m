@@ -4,8 +4,17 @@
 #import <dlfcn.h>
 
 extern DPPatch DPUndoCloseTab;
-static BOOL DPJustClosed;
-static __weak NSWindow *DPJustClosedWindow;
+typedef NS_ENUM(NSUInteger, DPUndoCloseScope) { DPUndoAnyWindow, DPUndoOriginalWindow };
+
+@interface DPUndoClose : NSObject
+@property (nonatomic) DPUndoCloseScope scope;
+@property (nonatomic, weak) NSWindow *window;
+@end
+
+@implementation DPUndoClose
+@end
+
+static DPUndoClose *DPLastUndoableClose;
 static id DPEventMonitor;
 
 static NSMenuItem *DPReopenItem(void) {
@@ -37,8 +46,10 @@ static void DPPage_close(id self, SEL _cmd, NSInteger timing) {
     DPCallOriginal(DPPage_close, self, timing);
     if (!DPUndoCloseTab.on) return;
     if (!DPTakeOwnClose()) {
-        DPJustClosed = YES;
-        DPJustClosedWindow = window;
+        DPUndoClose *undo = [DPUndoClose new];
+        undo.scope = window ? DPUndoOriginalWindow : DPUndoAnyWindow;
+        undo.window = window;
+        DPLastUndoableClose = undo;
     }
     DPForgetGroupingUndo();
 }
@@ -51,17 +62,13 @@ static BOOL DPEditingWithUndo(NSWindow *window) {
 static NSDictionary *DPDefaultUndoShortcut(void) { return @{ @"keyCode" : @6, @"modifiers" : @(NSEventModifierFlagCommand), @"key" : @"Z" }; }
 
 static NSEvent *DPUndoEvent(NSEvent *event) {
-    if (!DPUndoCloseTab.on || !DPJustClosed) {
-        DPJustClosed = NO;
-        DPJustClosedWindow = nil;
-        return event;
-    }
-    NSWindow *closedIn = DPJustClosedWindow;
-    BOOL sameWindow = !closedIn || !event.window || event.window == closedIn;
+    DPUndoClose *close = DPLastUndoableClose;
+    DPLastUndoableClose = nil;
+    if (!DPUndoCloseTab.on || !close) return event;
+    NSWindow *closedIn = close.window;
+    BOOL sameWindow = close.scope == DPUndoAnyWindow || (closedIn && (!event.window || event.window == closedIn));
     BOOL undo = sameWindow && event.type == NSEventTypeKeyDown && DPShortcutMatches(event, &DPUndoCloseTab)
         && !DPCanUndoGrouping() && !DPEditingWithUndo(event.window);
-    DPJustClosed = NO;
-    DPJustClosedWindow = nil;
     NSMenuItem *reopen = undo ? DPReopenItem() : nil;
     if (!reopen) return event;
     [reopen.menu performActionForItemAtIndex:[reopen.menu indexOfItem:reopen]];
@@ -69,10 +76,7 @@ static NSEvent *DPUndoEvent(NSEvent *event) {
 }
 
 static void DPApplyUndoCloseTab(DPPatch *patch) {
-    if (!patch->on) {
-        DPJustClosed = NO;
-        DPJustClosedWindow = nil;
-    }
+    if (!patch->on) DPLastUndoableClose = nil;
     DPSyncMonitor(&DPEventMonitor, patch->on, NSEventMaskKeyDown | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown,
                   ^NSEvent *(NSEvent *event) { return DPUndoEvent(event); });
 }
