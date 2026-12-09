@@ -61,7 +61,7 @@ static void testMachO(NSString *dir) {
     [makeArm64MachO(512, 256) writeToFile:valid atomically:YES];
     struct stat before, after;
     expect(lstat(valid.fileSystemRepresentation, &before) == 0, @"valid Mach-O exists");
-    expect(addLoadCommand(valid, dylib), @"addLoadCommand injects into thin arm64 binary");
+    expect(addLoadCommand(valid, dylib) == DiaBuildReady, @"addLoadCommand injects into thin arm64 binary");
     expect(lstat(valid.fileSystemRepresentation, &after) == 0 && after.st_ino != before.st_ino,
            @"addLoadCommand atomically replaces via temp file instead of mutating in place");
     expect(!exists([valid stringByAppendingString:@".tmp"]), @"addLoadCommand cleans up .tmp");
@@ -69,7 +69,7 @@ static void testMachO(NSString *dir) {
     const struct mach_header_64 *hdr = patched.bytes;
     expect(hdr->ncmds == 2, @"addLoadCommand increments ncmds");
     uint32_t cmdsAfterFirst = hdr->sizeofcmds;
-    expect(addLoadCommand(valid, dylib), @"addLoadCommand is idempotent on already-patched binary");
+    expect(addLoadCommand(valid, dylib) == DiaBuildReady, @"addLoadCommand is idempotent on already-patched binary");
     patched = [NSData dataWithContentsOfFile:valid];
     hdr = patched.bytes;
     expect(hdr->ncmds == 2 && hdr->sizeofcmds == cmdsAfterFirst, @"second addLoadCommand does not duplicate load command");
@@ -87,7 +87,7 @@ static void testMachO(NSString *dir) {
     memcpy(bad.mutableBytes, &badHdr, sizeof badHdr);
     memcpy((uint8_t *)bad.mutableBytes + sizeof badHdr, &badLc, sizeof badLc);
     [bad writeToFile:shortSeg atomically:YES];
-    expect(!addLoadCommand(shortSeg, dylib), @"rejects truncated LC_SEGMENT_64 without OOB read");
+    expect(addLoadCommand(shortSeg, dylib) == DiaBuildRejected, @"rejects truncated LC_SEGMENT_64 without OOB read");
 
     // Unaligned cmdsize.
     NSString *unaligned = [dir stringByAppendingPathComponent:@"unaligned"];
@@ -97,23 +97,23 @@ static void testMachO(NSString *dir) {
     memcpy(badAlign.mutableBytes, &badHdr, sizeof badHdr);
     memcpy((uint8_t *)badAlign.mutableBytes + sizeof badHdr, &unalignLc, sizeof unalignLc);
     [badAlign writeToFile:unaligned atomically:YES];
-    expect(!addLoadCommand(unaligned, dylib), @"rejects unaligned load command cmdsize");
+    expect(addLoadCommand(unaligned, dylib) == DiaBuildRejected, @"rejects unaligned load command cmdsize");
 
     // Insufficient room (non-zero byte in padding).
     NSString *tight = [dir stringByAppendingPathComponent:@"tight"];
     NSMutableData *dirtyPad = [makeArm64MachO(512, 256) mutableCopy];
     ((uint8_t *)dirtyPad.mutableBytes)[sizeof(struct mach_header_64) + sizeof(struct segment_command_64) + sizeof(struct section_64) + 4] = 0xAA;
     [dirtyPad writeToFile:tight atomically:YES];
-    expect(!addLoadCommand(tight, dylib), @"rejects binary with non-zero padding");
+    expect(addLoadCommand(tight, dylib) == DiaBuildRejected, @"rejects binary with non-zero padding");
 
     NSString *fat = [dir stringByAppendingPathComponent:@"fat"];
     struct fat_header fatHdr = { .magic = FAT_CIGAM, .nfat_arch = 0 };
     [[NSData dataWithBytes:&fatHdr length:sizeof fatHdr] writeToFile:fat atomically:YES];
-    expect(!addLoadCommand(fat, dylib), @"rejects fat Mach-O");
+    expect(addLoadCommand(fat, dylib) == DiaBuildRejected, @"rejects fat Mach-O");
 
     NSString *link = [dir stringByAppendingPathComponent:@"symlink"];
     [NSFileManager.defaultManager createSymbolicLinkAtPath:link withDestinationPath:valid error:NULL];
-    expect(!addLoadCommand(link, dylib), @"refuses to patch through a symlink");
+    expect(addLoadCommand(link, dylib) == DiaBuildRejected, @"refuses to patch through a symlink");
 }
 
 static void testMoveAndResumeApplyTweaks(NSString *dir) {
@@ -507,6 +507,16 @@ static BOOL trustFixtureDia(NSTask *task, SEL selector, NSError **error) {
     return launchFixtureTask(task, selector, error);
 }
 
+static void testTemporaryBuildFailureIsNotRemembered(Release *release) {
+    NSString *stagedFolder = gStaged.stringByDeletingLastPathComponent;
+    chmod(stagedFolder.fileSystemRepresentation, 0555);
+    expect(!updateTo(release, @"stable"), @"an unwritable staging folder fails the build");
+    chmod(stagedFolder.fileSystemRepresentation, 0755);
+    expect(!exists(unpatchableFile()) && diaUpdateFor(release) == DiaAvailable,
+           @"a staging I/O failure leaves the same Dia build eligible for another download");
+    removeTree(unpatchableFile());
+}
+
 static void testFailedPristineReplacementKeepsThePreviousDiaInstallable(NSString *dir) {
     gHome = [dir stringByAppendingPathComponent:@"replace-home"];
     gCache = [dir stringByAppendingPathComponent:@"replace-cache"];
@@ -534,6 +544,7 @@ static void testFailedPristineReplacementKeepsThePreviousDiaInstallable(NSString
     release.version = @"2.0";
     release.url = [NSURL fileURLWithPath:zip].absoluteString;
     expect(build(gPristine) && stagedReady(), @"build 1 is staged and ready before its replacement is downloaded");
+    testTemporaryBuildFailureIsNotRemembered(release);
     NSString *pristineFolder = gPristine.stringByDeletingLastPathComponent;
     chmod(pristineFolder.fileSystemRepresentation, 0555);
     expect(!updateTo(release, @"stable") && [gFailure containsString:@"pristine"], @"the downloaded build cannot replace an unwritable pristine copy");

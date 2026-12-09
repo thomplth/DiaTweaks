@@ -266,12 +266,40 @@ static BOOL claimsOfficial(NSString *app) {
     return run(@[ @"/usr/bin/codesign", @"-dv", app ], &details) == 0 && [details containsString:[NSString stringWithFormat:@"\nTeamIdentifier=%@\n", kTeam]];
 }
 
-static BOOL verifyOfficial(NSString *app) {
+typedef NS_ENUM(NSUInteger, DPDiaBuildResult) { DiaBuildReady, DiaBuildRetryable, DiaBuildRejected };
+
+static DPDiaBuildResult signatureFailure(NSString *app, NSString *requirement) {
+    SecStaticCodeRef code = NULL;
+    SecRequirementRef required = NULL;
+    OSStatus status = SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:app], kSecCSDefaultFlags, &code);
+    if (status == errSecSuccess) {
+        status = SecRequirementCreateWithString((__bridge CFStringRef)requirement, kSecCSDefaultFlags, &required);
+        if (status == errSecSuccess)
+            status = SecStaticCodeCheckValidity(code, kSecCSStrictValidate | kSecCSCheckNestedCode, required);
+        if (required) CFRelease(required);
+    }
+    if (code) CFRelease(code);
+    switch (status) {
+        case errSecCSUnsigned:
+        case errSecCSUnsignedNestedCode:
+        case errSecCSSignatureFailed:
+        case errSecCSSignatureInvalid:
+        case errSecCSReqFailed:
+            return DiaBuildRejected;
+        default:
+            return DiaBuildRetryable;
+    }
+}
+
+static DPDiaBuildResult verifyOfficial(NSString *app, NSDictionary *info) {
     note(@"verifying %@", app);
-    return ([infoOf(app)[@"CFBundleIdentifier"] isEqual:@"company.thebrowser.dia"] || fail(@"%@ is not Dia", app))
-        && check(@[ @"/usr/bin/codesign", @"--verify", @"--deep", @"--strict", @"-R",
-                    [NSString stringWithFormat:@"=anchor apple generic and certificate leaf[subject.OU] = \"%@\"", kTeam], app ])
-        && check(@[ @"/usr/sbin/spctl", @"--assess", @"--type", @"execute", app ]);
+    if (!info) return fail(@"cannot read %@/Contents/Info.plist", app), DiaBuildRetryable;
+    if (![info[@"CFBundleIdentifier"] isEqual:@"company.thebrowser.dia"])
+        return fail(@"%@ is not Dia", app), DiaBuildRejected;
+    NSString *requirement = [NSString stringWithFormat:@"anchor apple generic and certificate leaf[subject.OU] = \"%@\"", kTeam];
+    if (!check(@[ @"/usr/bin/codesign", @"--verify", @"--deep", @"--strict", @"-R", [@"=" stringByAppendingString:requirement], app ]))
+        return signatureFailure(app, requirement);
+    return check(@[ @"/usr/sbin/spctl", @"--assess", @"--type", @"execute", app ]) ? DiaBuildReady : DiaBuildRetryable;
 }
 
 static BOOL appRunning(void) {
@@ -301,17 +329,21 @@ static void waitForQuit(pid_t pid) {
     for (int i = 0; i < 240 && ((pid > 0 && kill(pid, 0) == 0) || appRunning()); i++) usleep(250000);
 }
 
-static BOOL malformed(NSString *path) { return fail(@"%@ has malformed load commands", path); }
+static DPDiaBuildResult malformed(NSString *path) {
+    fail(@"%@ has malformed load commands", path);
+    return DiaBuildRejected;
+}
 
 static int writeAt(int fd, const void *bytes, size_t size, off_t offset) {
     ssize_t written = pwrite(fd, bytes, size, offset);
     return written == (ssize_t)size ? 0 : written < 0 ? errno : EIO;
 }
 
-static BOOL addLoadCommand(NSString *path, NSString *dylib) {
+static DPDiaBuildResult addLoadCommand(NSString *path, NSString *dylib) {
     struct stat st;
-    if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode))
-        return fail(@"%@ is not a regular file", path);
+    if (lstat(path.fileSystemRepresentation, &st) != 0)
+        return fail(@"cannot inspect %@: %s", path, strerror(errno)), DiaBuildRetryable;
+    if (!S_ISREG(st.st_mode)) return fail(@"%@ is not a regular file", path), DiaBuildRejected;
     const char *name = dylib.fileSystemRepresentation;
     size_t nameLen = strlen(name);
     uint32_t size = (uint32_t)(sizeof(struct dylib_command) + nameLen + 8) & ~7u;
@@ -319,11 +351,13 @@ static BOOL addLoadCommand(NSString *path, NSString *dylib) {
     uint32_t counts[2] = { 0, 0 };
     BOOL alreadyLoaded = NO;
     @autoreleasepool {
-        NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+        NSError *error;
+        NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:&error];
+        if (!data) return fail(@"cannot read %@: %@", path, error.localizedDescription), DiaBuildRetryable;
         const uint8_t *bytes = data.bytes;
         const struct mach_header_64 *header = data.bytes;
         if (data.length < sizeof *header || header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64)
-            return fail(@"DiaTweaks requires Apple Silicon (arm64 Dia.app), and %@ isn't a thin arm64 executable", path);
+            return fail(@"DiaTweaks requires Apple Silicon (arm64 Dia.app), and %@ isn't a thin arm64 executable", path), DiaBuildRejected;
         end = sizeof *header + (uint64_t)header->sizeofcmds;
         uint64_t firstSection = data.length;
         if (end > data.length) return malformed(path);
@@ -357,10 +391,10 @@ static BOOL addLoadCommand(NSString *path, NSString *dylib) {
             }
             offset += lc->cmdsize;
         }
-        if (alreadyLoaded) return YES;
+        if (alreadyLoaded) return DiaBuildReady;
         BOOL room = header->ncmds < UINT32_MAX && header->sizeofcmds <= UINT32_MAX - size && end + size <= firstSection;
         for (uint64_t i = end; room && i < end + size; i++) room = !bytes[i];
-        if (!room) return fail(@"%@ has no room for another load command", path);
+        if (!room) return fail(@"%@ has no room for another load command", path), DiaBuildRejected;
         counts[0] = header->ncmds + 1;
         counts[1] = header->sizeofcmds + size;
     }
@@ -377,15 +411,15 @@ static BOOL addLoadCommand(NSString *path, NSString *dylib) {
     unlink(dst);
     BOOL copied = clonefile(src, dst, 0) == 0
         || ((errno == EXDEV || errno == ENOTSUP) && [NSFileManager.defaultManager copyItemAtPath:path toPath:tmp error:NULL]);
-    if (!copied) return fail(@"cannot copy %@: %s", path, strerror(errno));
+    if (!copied) return fail(@"cannot copy %@: %s", path, strerror(errno)), DiaBuildRetryable;
     int fd = open(dst, O_WRONLY | O_CLOEXEC);
     int error = fd < 0 ? errno : writeAt(fd, command.bytes, size, (off_t)end);
     if (!error) error = writeAt(fd, counts, sizeof counts, offsetof(struct mach_header_64, ncmds));
     if (fd >= 0 && close(fd) != 0 && !error) error = errno;
     if (!error && rename(dst, src) != 0) error = errno;
-    if (!error) return YES;
+    if (!error) return DiaBuildReady;
     unlink(dst);
-    return fail(@"cannot write %@: %s", path, strerror(error));
+    return fail(@"cannot write %@: %s", path, strerror(error)), DiaBuildRetryable;
 }
 
 static BOOL configureInfo(NSString *app) {
@@ -574,23 +608,32 @@ static BOOL writeStagedReady(void) {
         && ([stagedID() writeToFile:gReady atomically:YES encoding:NSUTF8StringEncoding error:NULL] || fail(@"cannot write %@", gReady));
 }
 
-static BOOL buildCandidate(NSString *source, NSString *work) {
-    NSString *executable = infoOf(source)[@"CFBundleExecutable"], *dylib = inHome(@DYLIB);
-    if (!executable) return fail(@"no official Dia at %@; reinstall Dia from https://www.diabrowser.com", source);
-    if (!exists(dylib)) return fail(@"%@ is missing; %@ to put it back", dylib, repairHint());
+static DPDiaBuildResult buildCandidate(NSString *source, NSString *work) {
+    NSDictionary *info = infoOf(source);
+    NSString *executable = info[@"CFBundleExecutable"], *dylib = inHome(@DYLIB);
+    if (!info)
+        return fail(@"no official Dia at %@; reinstall Dia from https://www.diabrowser.com", source), DiaBuildRetryable;
+    if (![executable isKindOfClass:NSString.class] || !executable.length)
+        return fail(@"Dia at %@ has no executable in Info.plist", source), DiaBuildRejected;
+    if (!exists(dylib))
+        return fail(@"%@ is missing; %@ to put it back", dylib, repairHint()), DiaBuildRetryable;
     NSData *dylibHash = cdhashOf(dylib);
-    if (!dylibHash) return fail(@"%@ isn't validly signed; %@ to put it back", dylib, repairHint());
+    if (!dylibHash)
+        return fail(@"%@ isn't validly signed; %@ to put it back", dylib, repairHint()), DiaBuildRetryable;
     note(@"building patched Dia %@", versionOf(source));
     NSString *contents = [work stringByAppendingPathComponent:@"Contents"];
-    return removeTree(work) && makeDir(gStaged.stringByDeletingLastPathComponent) && clone(source, work)
-        && addLoadCommand([contents stringByAppendingPathComponent:[@"MacOS" stringByAppendingPathComponent:executable]], dylib)
-        && configureInfo(work) && removeTree([contents stringByAppendingPathComponent:@"embedded.provisionprofile"])
+    if (!(removeTree(work) && makeDir(gStaged.stringByDeletingLastPathComponent) && clone(source, work)))
+        return DiaBuildRetryable;
+    DPDiaBuildResult patched = addLoadCommand([contents stringByAppendingPathComponent:[@"MacOS" stringByAppendingPathComponent:executable]], dylib);
+    if (patched != DiaBuildReady) return patched;
+    BOOL signedBundle = configureInfo(work) && removeTree([contents stringByAppendingPathComponent:@"embedded.provisionprofile"])
         && noteIcon(DPPrepareIcons(work, gApp, gHome)) && noteIcon(DPPrepareBriefLanguage(work, gHome)) && sign(work, source, dylibHash);
+    return signedBundle ? DiaBuildReady : DiaBuildRetryable;
 }
 
 static BOOL build(NSString *source) {
     NSString *work = buildingDia();
-    BOOL ok = buildCandidate(source, work) && moveBundle(work, gStaged);
+    BOOL ok = buildCandidate(source, work) == DiaBuildReady && moveBundle(work, gStaged);
     if (!ok) {
         removeTree(work);
         return NO;
@@ -1162,7 +1205,7 @@ static BOOL install(BOOL relaunch) {
     if (claimsOfficial(gApp) && ![buildOf(gApp) isEqual:buildOf(gPristine)]) {
         NSString *copy = [gPristine stringByAppendingString:@".new"];
         BOOL adopted = removeTree(copy) && makeDir(gPristine.stringByDeletingLastPathComponent) && clone(gApp, copy)
-            && verifyOfficial(copy) && moveBundle(copy, gPristine);
+            && verifyOfficial(copy, infoOf(copy)) == DiaBuildReady && moveBundle(copy, gPristine);
         if (!adopted) {
             removeTree(copy);
             return NO;
@@ -1242,7 +1285,7 @@ static BOOL updateTo(Release *release, NSString *channel) {
     switch (diaUpdateFor(release)) {
         case DiaStaged: return say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", versionOf(gStaged));
         case DiaUpToDate: return say(@"Dia %@ is up to date", release.version);
-        case DiaUnpatchable: return fail(@"Dia %@ can’t be installed by this DiaTweaks, so it isn’t downloaded again: %@", release.version, unpatchableReason(release));
+        case DiaUnpatchable:
         case DiaAvailable: break;
     }
     NSString *output;
@@ -1256,13 +1299,22 @@ static BOOL updateTo(Release *release, NSString *channel) {
     }
     gFailure = nil;
     BOOL unpacked = check(@[ @"/usr/bin/ditto", @"-x", @"-k", zip, work ]) && check(@[ @"/usr/bin/xattr", @"-cr", work ]);
-    BOOL official = unpacked && ([buildOf(app) isEqual:release.build] || fail(@"the download holds build %@, not %@", buildOf(app), release.build))
-        && verifyOfficial(app);
+    DPDiaBuildResult verified = DiaBuildRetryable;
+    if (unpacked) {
+        NSDictionary *info = infoOf(app);
+        if (info && ![info[@"CFBundleVersion"] isEqual:release.build]) {
+            fail(@"the download holds build %@, not %@", info[@"CFBundleVersion"], release.build);
+            verified = DiaBuildRejected;
+        } else {
+            verified = verifyOfficial(app, info);
+        }
+    }
     NSString *candidate = buildingDia();
-    BOOL built = official && buildCandidate(app, candidate);
-    if (unpacked && !built) rememberUnpatchable(release, official ? @"patch" : @"verify");
-    BOOL ok = built && publishDiaUpdate(app, candidate);
-    if (official && !built) removeTree(candidate);
+    DPDiaBuildResult built = verified == DiaBuildReady ? buildCandidate(app, candidate) : DiaBuildRetryable;
+    if (verified == DiaBuildRejected) rememberUnpatchable(release, @"verify");
+    if (built == DiaBuildRejected) rememberUnpatchable(release, @"patch");
+    BOOL ok = built == DiaBuildReady && publishDiaUpdate(app, candidate);
+    if (verified == DiaBuildReady && built != DiaBuildReady) removeTree(candidate);
     removeTree(work);
     if (ok) removeTree(unpatchableFile());
     return ok && say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", release.version);
