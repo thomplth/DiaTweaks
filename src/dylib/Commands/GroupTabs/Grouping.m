@@ -25,19 +25,23 @@ static id DPGroupProperties(NSString *title) {
     return props;
 }
 
-static void (^DPUndoGrouping)(void);
-static id DPUndoMonitor;
+@interface DPUndoSlot : NSObject
+@property (nonatomic, copy) void (^action)(void);
+@property (nonatomic) id monitor;
+@end
+
+@implementation DPUndoSlot
+- (void)dealloc { if (_monitor) [NSEvent removeMonitor:_monitor]; }
+@end
+
+static DPUndoSlot *DPUndoGrouping;
 
 BOOL DPCanUndoGrouping(void) { return DPUndoGrouping != nil; }
 
-void DPForgetGroupingUndo(void) {
-    DPUndoGrouping = nil;
-    if (DPUndoMonitor) [NSEvent removeMonitor:DPUndoMonitor];
-    DPUndoMonitor = nil;
-}
+void DPForgetGroupingUndo(void) { DPUndoGrouping = nil; }
 
 static NSEvent *DPUndoKey(NSEvent *event) {
-    void (^undo)(void) = DPUndoGrouping;
+    void (^undo)(void) = DPUndoGrouping.action;
     DPForgetGroupingUndo();
     NSEventModifierFlags mods = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
     if (!undo || DPShortcutRecording() || mods != NSEventModifierFlagCommand || !DPEventIsKey(event, @"z")) return event;
@@ -47,9 +51,11 @@ static NSEvent *DPUndoKey(NSEvent *event) {
 
 static void DPArmUndo(void (^undo)(void)) {
     DPForgetGroupingUndo();
-    if (!DPGroupTabs.on) return;
-    DPUndoGrouping = undo;
-    DPUndoMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) { return DPUndoKey(event); }];
+    if (!DPGroupTabs.on || !undo) return;
+    DPUndoSlot *slot = [DPUndoSlot new];
+    slot.action = undo;
+    slot.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) { return DPUndoKey(event); }];
+    DPUndoGrouping = slot;
 }
 
 void DPOfferUndo(id delegate, id browser, NSArray *ids, NSDictionary *places) {

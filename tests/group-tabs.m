@@ -289,20 +289,22 @@ int main(void) {
 
         DPGroupTabs.on = YES;
         DPFakeDelegate *undoer = [DPFakeDelegate new];
+        DPArmUndo(nil);
+        expect(!DPCanUndoGrouping() && !DPUndoGrouping.monitor, @"an empty undo leaves the keyboard unwatched");
         DPOfferUndo(undoer, browser, @[ @4, @5 ], nil);
-        expect(DPUndoMonitor != nil, @"an offered undo watches the keyboard");
-        expect(DPUndoKey(key(@"a", 0)) != nil && !DPCanUndoGrouping() && !DPUndoMonitor, @"any other key lets the undo go and stops watching");
+        expect(DPUndoGrouping.monitor != nil, @"an offered undo watches the keyboard");
+        expect(DPUndoKey(key(@"a", 0)) != nil && !DPCanUndoGrouping() && !DPUndoGrouping.monitor, @"any other key lets the undo go and stops watching");
         DPOfferUndo(undoer, browser, @[ @4, @5 ], nil);
         expect(DPUndoKey(key(@"z", NSEventModifierFlagCommand | NSEventModifierFlagShift)) != nil && !DPCanUndoGrouping(), @"Shift-Command-Z isn't the undo");
         DPOfferUndo(undoer, browser, @[ @4, @5 ], nil);
         expect(DPUndoKey(key(@"z", NSEventModifierFlagCommand)) == nil, @"Command-Z is swallowed");
         settle(^BOOL{ return undoer.calls.count > 0; });
         expectEqual(undoer.calls, (@[ @[ @"remove", (@[ @4, @5 ]) ] ]), @"and takes the tabs back out of their groups");
-        expect(!DPCanUndoGrouping() && !DPUndoMonitor, @"after which nothing is left to undo or watch");
+        expect(!DPCanUndoGrouping() && !DPUndoGrouping.monitor, @"after which nothing is left to undo or watch");
         DPOfferUndo(undoer, browser, @[ @6 ], nil);
         DPGroupTabs.on = NO;
         DPApplyGroupTabs(&DPGroupTabs);
-        expect(!DPCanUndoGrouping() && !DPUndoMonitor, @"turning the tweak off drops the undo and stops watching");
+        expect(!DPCanUndoGrouping() && !DPUndoGrouping.monitor, @"turning the tweak off drops the undo and stops watching");
         DPGroupTabs.on = YES;
 
         NSMutableArray *now = [(NSArray *)@[ @"a", NSNull.null ] mutableCopy];

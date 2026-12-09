@@ -320,8 +320,8 @@ int main(void) {
             DPOfferUndo(delegate, ephemeralBrowser, @[@1], nil);
         }
         expect(DPCanUndoGrouping(), @"undo is armed");
-        void (^undo)(void) = DPUndoGrouping;
-        DPUndoGrouping = nil;
+        void (^undo)(void) = DPUndoGrouping.action;
+        DPForgetGroupingUndo();
         undo();
         expect(delegate.ungroupCalls == 0, @"DPOfferUndo skips call when weak browser has deallocated");
 
