@@ -903,7 +903,7 @@ static NSInteger DPBridgeInitializeArcApplication(id self, SEL _cmd, id configur
     return result;
 }
 
-static id DPBridgeBookmarkContext(NSString *profileID) {
+id DPBridgeProfileContext(NSString *profileID) {
     const NSUInteger regularContext = 0;
     id application = DPBridgeArcApplication;
     SEL get = @selector(getBrowserContext:type:);
@@ -967,7 +967,7 @@ static NSArray *DPBridgeBookmarkChildren(id folder) {
 void DPBridgeBookmarkTree(NSDictionary *params, DPBridgeReply reply, DPBridgeActionReply done) {
     NSString *profileID = params[@"profileId"];
     if (!profileID.length) return done(@"profileId is required");
-    id root = DPBridgeGet(DPBridgeBookmarkContext(profileID), @selector(getBookmarksTree));
+    id root = DPBridgeGet(DPBridgeProfileContext(profileID), @selector(getBookmarksTree));
     NSArray *folders = DPBridgeGet(root, @selector(liveChildren));
     if (!folders) return done(DPBridgeBookmarkLoading);
     NSDictionary *keys = @{@(DPBridgeBookmarkBar): @"bookmarkBar", @(DPBridgeBookmarkOther): @"other", @(DPBridgeBookmarkMobile): @"synced"};
@@ -992,7 +992,7 @@ static void DPBridgeAddBookmark(NSDictionary<NSString *, NSString *> *params, DP
     NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:params[@"bookmarkUuid"] ?: @""];
     if (!profileID.length || !url.scheme.length || !uuid) return done(@"profileId, an absolute URL, and bookmarkUuid are required");
     NSString *bookmarkUUID = uuid.UUIDString.lowercaseString;
-    id context = DPBridgeBookmarkContext(profileID);
+    id context = DPBridgeProfileContext(profileID);
     if (!context) return done(DPBridgeBookmarkLoading);
     SEL add = @selector(addBookmark:withUrl:withParent:withIndexInParent:withUuid:);
     if (![context respondsToSelector:add] || ![context respondsToSelector:@selector(getBookmarksTree)])

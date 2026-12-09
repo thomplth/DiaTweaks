@@ -310,7 +310,7 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
     }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:@{
         @"protocolVersion": @1,
-        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose", @"confirmedPinState", @"bookmarkModel", @"liveBookmarkTree"],
+        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose", @"confirmedPinState", @"bookmarkModel", @"liveBookmarkTree", @"sessionSharing"],
         @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"capturedAt": @(NSDate.date.timeIntervalSince1970),
         @"windows": windows

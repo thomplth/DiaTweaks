@@ -234,6 +234,12 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply, uint64_t 
                 });
             }, done);
         }
+        BOOL trusted = [request[DPBridgeTrustedKey] isEqual:@YES];
+        if (DPBridgeSession(method, params, trusted, ^(NSDictionary *payload) {
+            NSMutableDictionary *response = [@{@"type": @"response", @"id": requestID, @"ok": @YES} mutableCopy];
+            [response addEntriesFromDictionary:payload];
+            reply(response);
+        }, done)) return;
         if (DPBridgeControl(method, params, done)) return;
         done(@"Unknown method");
     });

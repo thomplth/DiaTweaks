@@ -5,6 +5,7 @@ typedef void (^DPBridgeRequest)(NSDictionary *request, DPBridgeReply reply);
 typedef void (^DPBridgeActionReply)(NSString *error);
 
 extern _Atomic(uint64_t) DPBridgeGeneration;
+extern NSString *const DPBridgeTrustedKey;
 
 BOOL DPBridgeListen(NSString *path, DPBridgeRequest request, void (^clientCountChanged)(NSUInteger));
 void DPBridgeStop(void);
@@ -31,3 +32,5 @@ void DPBridgeInstallControls(void);
 void DPBridgeCancelControls(void);
 void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), DPBridgeActionReply reply);
 BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply done);
+id DPBridgeProfileContext(NSString *profileID);
+BOOL DPBridgeSession(NSString *method, NSDictionary *params, BOOL trusted, DPBridgeReply reply, DPBridgeActionReply done);

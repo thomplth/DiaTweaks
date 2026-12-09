@@ -1,4 +1,5 @@
 #import "SyncBridge.h"
+#import <Security/Security.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -12,11 +13,32 @@ static const NSUInteger DPBridgeClientLimit = 16;
 @property(nonatomic, strong) dispatch_io_t channel;
 @property(nonatomic, strong) NSMutableData *input;
 @property(nonatomic) NSUInteger pendingBytes;
-@property(nonatomic) BOOL processing, inputEnded;
+@property(nonatomic) BOOL processing, inputEnded, trusted;
 @end
 
 @implementation DPBridgeClient
 @end
+
+NSString *const DPBridgeTrustedKey = @"DPBridgeTrusted";
+
+static NSString *const DPBridgeTrustedRequirement =
+    @"identifier \"com.thomplth.dia-search.agent\" and anchor apple generic and certificate leaf[subject.OU] = \"G3BV7DB653\"";
+
+static BOOL DPBridgePeerIsTrusted(int fd) {
+    audit_token_t token;
+    socklen_t length = sizeof token;
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) != 0) return NO;
+    NSData *tokenData = [NSData dataWithBytes:&token length:sizeof token];
+    SecCodeRef code = NULL;
+    SecRequirementRef requirement = NULL;
+    BOOL trusted = SecCodeCopyGuestWithAttributes(NULL, (__bridge CFDictionaryRef)@{(__bridge NSString *)kSecGuestAttributeAudit: tokenData},
+                                                  kSecCSDefaultFlags, &code) == errSecSuccess
+        && SecRequirementCreateWithString((__bridge CFStringRef)DPBridgeTrustedRequirement, kSecCSDefaultFlags, &requirement) == errSecSuccess
+        && SecCodeCheckValidity(code, kSecCSDefaultFlags, requirement) == errSecSuccess;
+    if (code) CFRelease(code);
+    if (requirement) CFRelease(requirement);
+    return trusted;
+}
 
 static dispatch_queue_t DPBridgeQueue;
 static dispatch_source_t DPBridgeListener;
@@ -62,7 +84,9 @@ static void DPBridgeReadRequest(DPBridgeClient *client) {
     id request = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
     if (![request isKindOfClass:NSDictionary.class] || ![request[@"id"] isKindOfClass:NSString.class]) return DPBridgeDrop(client);
     client.processing = YES;
-    DPBridgeHandleRequest(request, ^(NSDictionary *response) {
+    NSMutableDictionary *stamped = [request mutableCopy];
+    stamped[DPBridgeTrustedKey] = @(client.trusted);
+    DPBridgeHandleRequest(stamped, ^(NSDictionary *response) {
         dispatch_async(DPBridgeQueue, ^{
             if (![DPBridgeClients containsObject:client]) return;
             DPBridgeWrite(client, response);
@@ -85,6 +109,7 @@ static void DPBridgeAcceptClients(int listener) {
         }
         DPBridgeClient *client = [DPBridgeClient new];
         client.input = [NSMutableData new];
+        client.trusted = DPBridgePeerIsTrusted(fd);
         client.channel = dispatch_io_create(DISPATCH_IO_STREAM, fd, DPBridgeQueue, ^(int error) { close(fd); });
         [DPBridgeClients addObject:client];
         DPBridgeCountChanged(DPBridgeClients.count);
