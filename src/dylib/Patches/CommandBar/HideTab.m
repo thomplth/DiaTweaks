@@ -12,26 +12,38 @@ extern DPPatch DPCommandBar;
 @implementation DPExpectation
 @end
 
-static NSMutableSet<NSString *> *DPHidden, *DPParked;
-static NSMutableDictionary<NSString *, NSNumber *> *DPPresence;
-static NSMapTable<NSString *, NSWindow *> *DPOwner;
+typedef NS_ENUM(NSUInteger, DPTabHidePhase) { DPTabHidden, DPTabParked, DPTabClosing, DPTabClosingParked };
+typedef NS_ENUM(NSUInteger, DPTabPresence) { DPTabUnsampled, DPTabWaitingForListing, DPTabListed };
+
+@interface DPTabHideRecord : NSObject
+@property (nonatomic, weak) NSWindow *window;
+@property (nonatomic) DPTabHidePhase phase;
+@property (nonatomic) DPTabPresence presence;
+@property (nonatomic) CFTimeInterval missingSince;
+@property (nonatomic) NSUInteger turn;
+@end
+
+@implementation DPTabHideRecord
+@end
+
+static NSMutableDictionary<NSString *, DPTabHideRecord *> *DPTabHides;
 static NSMapTable<NSWindow *, DPExpectation *> *DPExpectations;
 
-// Spares install first, so a launch-time hide can land before DPInstallHideTab runs.
-static void DPEnsureHideSets(void) {
-    if (DPHidden) return;
-    DPHidden = [NSMutableSet set];
-    DPParked = [NSMutableSet set];
-    DPPresence = [NSMutableDictionary dictionary];
-    DPOwner = [NSMapTable strongToWeakObjectsMapTable];
+static BOOL DPTabIsParked(DPTabHideRecord *record) {
+    return record.phase == DPTabParked || record.phase == DPTabClosingParked;
 }
 
-static void DPDrop(NSString *tab) {
-    [DPHidden removeObject:tab];
-    [DPParked removeObject:tab];
-    [DPPresence removeObjectForKey:tab];
-    [DPOwner removeObjectForKey:tab];
+static DPTabHideRecord *DPRecordHiddenTab(NSString *tab, NSWindow *window, DPTabHidePhase phase) {
+    if (!DPTabHides) DPTabHides = [NSMutableDictionary new];
+    DPTabHideRecord *record = DPTabHides[tab];
+    if (!record || record.window != window) DPTabHides[tab] = record = [DPTabHideRecord new];
+    record.window = window;
+    record.phase = phase;
+    record.turn++;
+    return record;
 }
+
+static void DPDrop(NSString *tab) { [DPTabHides removeObjectForKey:tab]; }
 
 BOOL DPHiding(void) { return DPCommandBar.on && DPCommandBarHideTab.on && !DPCommandBarHideTab.unavailable; }
 
@@ -50,16 +62,22 @@ static BOOL DPExpectsUnknown(NSString *tab) {
 
 static void DPReapHiddenNow(void) {
     CFTimeInterval now = CACurrentMediaTime();
-    if (!DPHidden.count && !DPParked.count) return;
     BOOL reaped = NO;
-    for (NSString *tab in [DPHidden setByAddingObjectsFromSet:DPParked]) {
-        NSWindow *window = [DPOwner objectForKey:tab];
+    for (NSString *tab in DPTabHides.allKeys) {
+        DPTabHideRecord *record = DPTabHides[tab];
+        NSWindow *window = record.window;
         NSInteger listing = window ? DPTabListing(DPScriptWindow(window), tab) : 0;
-        NSNumber *state = DPPresence[tab];
-        BOOL seen = state && state.doubleValue < 0;
-        if (listing == 1) DPPresence[tab] = @-1;
-        else if (listing == 0 && (!window || seen || (state && now - state.doubleValue > 2))) reaped = YES, DPDrop(tab);
-        else if (listing == 0 && !state) DPPresence[tab] = @(now);
+        if (listing == 1) record.presence = DPTabListed;
+        else if (listing == 0) {
+            if (!window || record.presence == DPTabListed ||
+                (record.presence == DPTabWaitingForListing && now - record.missingSince > 2)) {
+                DPDrop(tab);
+                reaped = YES;
+            } else if (record.presence == DPTabUnsampled) {
+                record.presence = DPTabWaitingForListing;
+                record.missingSince = now;
+            }
+        }
     }
     if (reaped) dispatch_async(dispatch_get_main_queue(), ^{ DPRelayoutLists(); });
 }
@@ -72,12 +90,15 @@ static void DPReapHidden(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ inDia = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.dia"]; });
     CFTimeInterval now = CACurrentMediaTime();
-    if (!DPHidden.count && !DPParked.count) return;
+    if (!DPTabHides.count) return;
     // Never block AppKit collection-view layout (prepareLayout) on a synchronous appleScriptWindows snapshot in Dia.
-    BOOL steadyParked = DPParked.count > 0 && DPHidden.count == DPParked.count;
-    if (steadyParked)
-        for (NSString *tab in DPHidden)
-            if (![DPParked containsObject:tab] || !(DPPresence[tab] && DPPresence[tab].doubleValue < 0)) { steadyParked = NO; break; }
+    BOOL steadyParked = YES;
+    for (DPTabHideRecord *record in DPTabHides.objectEnumerator) {
+        if (!DPTabIsParked(record) || record.presence != DPTabListed) {
+            steadyParked = NO;
+            break;
+        }
+    }
     CFTimeInterval interval = steadyParked ? 10.0 : (inDia ? 2.0 : 0.2);
     if (now - last < interval) return;
     last = now;
@@ -96,33 +117,38 @@ static void DPReapHidden(void) {
 BOOL DPHidingATab(NSWindow *window) {
     if (!DPHiding()) return NO;
     DPReapHidden();
-    for (NSString *tab in DPHidden) {
-        NSWindow *owner = [DPOwner objectForKey:tab];
-        if (owner && ![DPParked containsObject:tab] && (!window || owner == window)) return YES;
+    for (DPTabHideRecord *record in DPTabHides.objectEnumerator) {
+        NSWindow *owner = record.window;
+        if (owner && !DPTabIsParked(record) && (!window || owner == window)) return YES;
     }
     return window ? DPExpectationIn(window) != nil : DPExpectsUnknown(nil);
 }
 
-BOOL DPParksTab(NSString *tab) { return DPHidesTab(tab) && [DPParked containsObject:tab]; }
+BOOL DPParksTab(NSString *tab) {
+    DPTabHideRecord *record = tab ? DPTabHides[tab] : nil;
+    return DPHiding() && record.window && DPTabIsParked(record);
+}
 
 BOOL DPParkingAny(void) {
-    if (!DPHiding() || !DPParked.count) return NO;
+    if (!DPHiding() || !DPTabHides.count) return NO;
     DPReapHidden();
-    for (NSString *tab in DPParked) if ([DPOwner objectForKey:tab]) return YES;
+    for (DPTabHideRecord *record in DPTabHides.objectEnumerator)
+        if (record.window && DPTabIsParked(record)) return YES;
     return NO;
 }
 
+static void DPRelayoutWhileMounting(NSString *tab);
+
 void DPHideBlank(NSString *tabID, BOOL hidden, NSWindow *window) {
-    DPEnsureHideSets();
-    if (!tabID || !window || (hidden ? !DPHiding() : ![DPHidden containsObject:tabID])) return;
+    if (!tabID || !window) return;
     if (hidden) {
-        [DPHidden addObject:tabID];
-        [DPOwner setObject:window forKey:tabID];
-    } else {
-        [DPHidden removeObject:tabID];
-        [DPOwner removeObjectForKey:tabID];
+        if (!DPHiding()) return;
+        DPRecordHiddenTab(tabID, window, DPTabParked);
+        DPRelayoutWhileMounting(tabID);
+    } else if (DPTabHides[tabID]) {
+        DPDrop(tabID);
+        DPRelayoutLists();
     }
-    DPParkTab(tabID, hidden);
 }
 
 // The sidebar can still be mounting, or filling in its rows, when a tab is hidden; each look finds a row the last one couldn't name.
@@ -130,25 +156,25 @@ static void DPRelayoutWhileMounting(NSString *tab) {
     DPRelayoutLists();
     for (int ms = 50; ms < 1000; ms *= 3)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            if ([DPHidden containsObject:tab] || [DPParked containsObject:tab]) DPRelayoutLists();
+            if (DPTabHides[tab].window) DPRelayoutLists();
         });
 }
 
 void DPParkTab(NSString *tabID, BOOL parked) {
-    DPEnsureHideSets();
-    if (!tabID) return;
-    if (parked) [DPParked addObject:tabID];
-    else [DPParked removeObject:tabID];
+    DPTabHideRecord *record = tabID ? DPTabHides[tabID] : nil;
+    if (!record.window) return;
+    BOOL closing = record.phase == DPTabClosing || record.phase == DPTabClosingParked;
+    record.phase = parked ? (closing ? DPTabClosingParked : DPTabParked) : (closing ? DPTabClosing : DPTabHidden);
     if (parked) DPRelayoutWhileMounting(tabID);
     else DPRelayoutLists();
 }
 
-BOOL DPHiddenTab(NSString *tab) { return DPHiding() && tab && [DPHidden containsObject:tab] && [DPOwner objectForKey:tab]; }
+BOOL DPHiddenTab(NSString *tab) { return DPHiding() && tab && DPTabHides[tab].window; }
 
 BOOL DPHidesTab(NSString *tab) {
     if (!DPHiding() || !tab) return NO;
-    if ([DPHidden containsObject:tab]) return [DPOwner objectForKey:tab] != nil;
-    return DPExpectsUnknown(tab);
+    DPTabHideRecord *record = DPTabHides[tab];
+    return record ? record.window != nil : DPExpectsUnknown(tab);
 }
 
 static void DPStopExpectingIn(NSWindow *window) {
@@ -196,13 +222,11 @@ static void DPHideTabRowAfter(DPExpectation *expectation, NSString *tabID, NSWin
 
 // A tab no ⌘T announced (launch, or one Dia took over a second to open) has no layout from before it to hold, so its row just closes up.
 void DPHideTabRow(NSString *tabID, NSWindow *window) {
-    DPEnsureHideSets();
     if (!tabID.length || !window || !DPHiding()) return;
     DPExpectation *expectation = DPExpectationIn(window);
     BOOL expected = expectation && ![expectation.known containsObject:tabID];
     if (expectation && !expected) return DPHideTabRowAfter(expectation, tabID, window);
-    [DPHidden addObject:tabID];
-    [DPOwner setObject:window forKey:tabID];
+    DPRecordHiddenTab(tabID, window, DPTabIsParked(DPTabHides[tabID]) ? DPTabParked : DPTabHidden);
     if (expected) {
         [DPExpectations removeObjectForKey:window];
         DPFreezeLists(window);
@@ -212,9 +236,17 @@ void DPHideTabRow(NSString *tabID, NSWindow *window) {
 }
 
 void DPShowTabRow(NSString *tabID, BOOL closing) {
-    if (!tabID || ![DPHidden containsObject:tabID]) return;
+    DPTabHideRecord *record = tabID ? DPTabHides[tabID] : nil;
+    if (!record) return;
     // Keep a closing tab hidden for 1 s so it doesn't flash in the list on its way out.
-    if (closing) return (void)dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ DPShowTabRow(tabID, NO); });
+    if (closing) {
+        record.phase = DPTabIsParked(record) ? DPTabClosingParked : DPTabClosing;
+        NSUInteger turn = ++record.turn;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (DPTabHides[tabID] == record && record.turn == turn) DPShowTabRow(tabID, NO);
+        });
+        return;
+    }
     DPDrop(tabID);
     DPRelayoutLists();
 }
@@ -222,21 +254,17 @@ void DPShowTabRow(NSString *tabID, BOOL closing) {
 void DPForgetWindow(NSWindow *window) {
     BOOL had = window && [DPExpectations objectForKey:window];
     if (had) [DPExpectations removeObjectForKey:window];
-    if (DPOwner.count)
-        for (NSString *tab in DPOwner.keyEnumerator.allObjects) {
-            if ([DPOwner objectForKey:tab] != window) continue;
-            DPDrop(tab);
-            had = YES;
-        }
+    for (NSString *tab in DPTabHides.allKeys) {
+        if (DPTabHides[tab].window != window) continue;
+        DPDrop(tab);
+        had = YES;
+    }
     if (had) DPRelayoutLists();
 }
 
 void DPCleanHideTab(void) {
     [DPExpectations removeAllObjects];
-    [DPHidden removeAllObjects];
-    [DPParked removeAllObjects];
-    [DPPresence removeAllObjects];
-    [DPOwner removeAllObjects];
+    [DPTabHides removeAllObjects];
     DPReleaseStrips();
     DPShowHiddenBars();
     DPRelayoutLists();
@@ -270,7 +298,6 @@ static void DPInstallHideTab(void) {
         NSLog(@"DiaPatches: Hide New Tab Until Opened doesn't know how this Dia lays out a tab's selection, so it stays off");
         return;
     }
-    DPEnsureHideSets();
     DPInstallFrozenLists();
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserverForName:NSMenuWillSendActionNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
