@@ -146,6 +146,10 @@ static NSImage *DPSymbol(NSString *name, CGFloat size, NSFontWeight weight) {
 }
 @end
 
+typedef NS_ENUM(NSUInteger, DPColorPickerPhase) { DPColorPickerClosed, DPColorPickerOpen, DPColorPickerWithPanel };
+
+static __weak DPProfileColorCircle *DPColorPanelOwner;
+
 @implementation DPProfileColorCircle {
     NSView *_neutral, *_fill;
     NSImageView *_plus, *_edit;
@@ -154,7 +158,7 @@ static NSImage *DPSymbol(NSString *name, CGFloat size, NSFontWeight weight) {
     DPProfileHexField *_hexField;
     NSButton *_wheelButton, *_clearButton;
     id _mouseMonitor, _keyMonitor, _windowObserver;
-    BOOL _panelLinked;
+    DPColorPickerPhase _phase;
 }
 
 - (instancetype)initWithSpaceID:(NSString *)spaceID dimension:(CGFloat)dimension {
@@ -248,12 +252,7 @@ static NSImage *DPSymbol(NSString *name, CGFloat size, NSFontWeight weight) {
     DPRefreshPresetRings(self.picker);
 }
 
-- (void)setPopoverOpen:(BOOL)open {
-    if (_popoverOpen == open) return;
-    _popoverOpen = open;
-    [self updateRing];
-    DPRefreshPresetRings(self.picker);
-}
+- (BOOL)popoverOpen { return _phase != DPColorPickerClosed; }
 
 - (void)switchToSpaceID:(NSString *)spaceID {
     if ([self.spaceID isEqualToString:spaceID]) return [self syncFromDefaults];
@@ -345,31 +344,47 @@ static NSImage *DPSymbol(NSString *name, CGFloat size, NSFontWeight weight) {
 }
 
 - (void)showPopover {
+    if (self.popoverOpen || !self.window) return;
     if (!_popover) {
         NSViewController *content = [NSViewController new];
         content.view = [self buildPopoverView];
         _popover = [NSPopover new];
         _popover.contentViewController = content;
+        _popover.delegate = self;
         _popover.behavior = NSPopoverBehaviorApplicationDefined;
         _popover.animates = YES;
     }
     [self syncFromDefaults];
-    self.popoverOpen = YES;
+    _phase = DPColorPickerOpen;
     [_popover showRelativeToRect:self.bounds ofView:self preferredEdge:NSRectEdgeMaxY];
     [self installMonitors];
+    [self updateRing];
+    DPRefreshPresetRings(self.picker);
 }
 
-- (void)closePopover {
+- (void)finishPopover {
+    DPColorPickerPhase previous = _phase;
+    if (previous == DPColorPickerClosed) return;
+    _phase = DPColorPickerClosed;
     [self removeMonitors];
-    if (_popover.isShown) [_popover close];
-    if (_panelLinked) {
+    if (previous == DPColorPickerWithPanel && DPColorPanelOwner == self) {
+        DPColorPanelOwner = nil;
         NSColorPanel *panel = NSColorPanel.sharedColorPanel;
         panel.target = nil;
         panel.action = NULL;
         [panel orderOut:nil];
-        _panelLinked = NO;
     }
-    self.popoverOpen = NO;
+    [self updateRing];
+    DPRefreshPresetRings(self.picker);
+}
+
+- (void)popoverDidClose:(NSNotification *)notification {
+    [self finishPopover];
+}
+
+- (void)closePopover {
+    [self finishPopover];
+    if (_popover.isShown) [_popover close];
 }
 
 // Local monitors run before the window dispatches mouseDown:, so a click on the circle itself must reach mouseDown: to toggle it shut.
@@ -392,7 +407,7 @@ static NSImage *DPSymbol(NSString *name, CGFloat size, NSFontWeight weight) {
     }];
     _keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         DPProfileColorCircle *circle = weakSelf;
-        if (!circle || event.keyCode != 53) return event;
+        if (!circle.popoverOpen || event.keyCode != 53) return event;
         NSResponder *first = NSApp.keyWindow.firstResponder;
         if ([first isKindOfClass:NSTextView.class] && (id)((NSTextView *)first).delegate == (id)circle->_hexField) return event;
         [circle closePopover];
@@ -407,13 +422,15 @@ static NSImage *DPSymbol(NSString *name, CGFloat size, NSFontWeight weight) {
 }
 
 - (void)openColorPanel {
+    if (!self.popoverOpen) return;
     NSColorPanel *panel = NSColorPanel.sharedColorPanel;
     panel.showsAlpha = NO;
     panel.continuous = YES;
     panel.color = DPColorFromHex(DPSavedProfileHexForSpace(self.spaceID), NULL) ?: NSColor.whiteColor;
     panel.target = self;
     panel.action = @selector(colorPanelChanged:);
-    _panelLinked = YES;
+    DPColorPanelOwner = self;
+    _phase = DPColorPickerWithPanel;
     [panel orderFront:nil];
 }
 

@@ -33,9 +33,9 @@ NSImage *DPProfileWheelImage(CGFloat side);
 @interface DPProfileHexField : NSTextField <NSTextFieldDelegate>
 @end
 
-@interface DPProfileColorCircle : NSView
+@interface DPProfileColorCircle : NSView <NSPopoverDelegate>
 @property (copy) NSString *spaceID;
-@property (nonatomic) BOOL popoverOpen;
+@property (nonatomic, readonly) BOOL popoverOpen;
 @property (nonatomic, readonly) BOOL suppressesPresets;
 @property (weak) NSView *picker;
 - (instancetype)initWithSpaceID:(NSString *)spaceID dimension:(CGFloat)dimension;

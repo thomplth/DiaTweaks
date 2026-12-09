@@ -814,6 +814,7 @@ static void TestPopover(void) {
     _TtC11Preferences44DiaProfileDetailPreferencePaneViewController *pane = [_TtC11Preferences44DiaProfileDetailPreferencePaneViewController new];
     pane.spaceID = @"space-A";
     [settingsWin.contentView addSubview:pane.view];
+    [settingsWin orderFront:nil];
     DPProfileColorPicker.on = YES;
     DPProfileColorPicker.apply(&DPProfileColorPicker);
     _TtC12ColorPalette15ThemePickerView *picker = pane.themePicker;
@@ -823,6 +824,8 @@ static void TestPopover(void) {
     Check(circle.popoverOpen, @"clicking the ninth circle opens the popover");
     Check(DPRingOf(circle).opacity == 1, @"open popover shows the ninth circle ring");
     DPAssertPresetsUnselected(picker, @"popover open");
+    NSPopover *popover = [circle valueForKey:@"popover"];
+    popover.animates = NO;
 
     // A click on the circle itself must close the popover, not re-open it: the local monitor runs before mouseDown:.
     NSPoint centre = [circle convertPoint:NSMakePoint(NSMidX(circle.bounds), NSMidY(circle.bounds)) toView:nil];
@@ -835,6 +838,12 @@ static void TestPopover(void) {
 
     [circle mouseDown:onCircle];
     Check(circle.popoverOpen, @"popover reopens after the toggle");
+    Check(popover.isShown, @"AppKit is showing the picker before it closes it");
+    [popover close];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
+    Check(!circle.popoverOpen && !circle.suppressesPresets, @"an AppKit popover close restores Dia's preset circles");
+    Check(![circle valueForKey:@"mouseMonitor"] && ![circle valueForKey:@"keyMonitor"], @"an AppKit popover close releases both input monitors");
+    [circle mouseDown:onCircle];
     NSPoint away = [circle convertPoint:NSMakePoint(NSMaxX(circle.bounds) + 40, NSMaxY(circle.bounds) + 40) toView:nil];
     NSEvent *outside = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:away modifierFlags:0 timestamp:0
                                       windowNumber:settingsWin.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
