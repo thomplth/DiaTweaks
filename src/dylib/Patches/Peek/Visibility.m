@@ -95,7 +95,7 @@ void DPPeekWatchPane(DPPeekCard *peek, NSView *pane) {
         self.autoresizingMask = pane ? NSViewNotSizable : NSViewWidthSizable | NSViewHeightSizable;
         DPPeekWatchPane(self, pane);
         [self stopMotion];
-        if (self.card.alphaValue == 0) self.card.alphaValue = self.dim.alphaValue = self.controls.alphaValue = 1;
+        self.card.alphaValue = self.dim.alphaValue = self.controls.alphaValue = 1;
         self.needsLayout = YES;
         [self layoutSubtreeIfNeeded];
         self.phase = DPPeekCardShown;

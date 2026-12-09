@@ -339,6 +339,19 @@ int main(void) {
         DPPeekCard *card = DPPeekShowCard(window, cardPage, nil, NSMakeRect(10, 10, 40, 20));
         card.originTabID = @"tab-1";
         card.source = source;
+        cardPage.isReadyToDisplay = YES;
+        NSDate *openingDeadline = [NSDate dateWithTimeIntervalSinceNow:1];
+        while (card.card.alphaValue == 0 && openingDeadline.timeIntervalSinceNow > 0)
+            [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:openingDeadline];
+        CHECK(card.phase == DPPeekCardOpening && card.card.alphaValue == 1 && card.controls.alphaValue == 0,
+              "the card is visible while its opening animation still hides the controls");
+        gActiveID = @"tab-2";
+        DPPeekSyncTabs(window);
+        CHECK(card.phase == DPPeekCardParked, "changing tabs parks the opening Peek");
+        gActiveID = @"tab-1";
+        DPPeekSyncTabs(window);
+        CHECK(card.phase == DPPeekCardShown && !card.hidden && card.controls.alphaValue == 1,
+              "returning to a Peek parked while opening reveals its controls");
         CHECK(card && DPPeekCardIn(window) == card && card.monitor != nil && card.paneObserver != nil && DPPeekSyncTimer.valid,
               "card opens with monitor, observer, and sync timer");
         gActiveID = @"tab-2";
