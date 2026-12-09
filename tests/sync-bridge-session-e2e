@@ -13,9 +13,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 signer="${DIATWEAKS_BRIDGE_SIGNER:-Apple Development}"
-mkdir -p build/sync-bridge-session
-client=build/sync-bridge-session/client
-unsigned=build/sync-bridge-session/client-unsigned
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+client="$scratch/client"
+unsigned="$scratch/client-unsigned"
 xcrun swiftc -O -framework AppKit -o "$unsigned" tests/sync-bridge-session.swift
 cp "$unsigned" "$client"
 if ! codesign -f -s "$signer" -i com.thomplth.dia-search.agent "$client" 2>/dev/null; then
