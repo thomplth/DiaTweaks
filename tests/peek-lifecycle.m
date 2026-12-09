@@ -331,7 +331,7 @@ int main(void) {
         DPPeekWarm(window, source, [NSURL URLWithString:@"https://example.com/warm"]);
         CHECK([DPPeekWarmSlots objectForKey:window].view.superview != nil, "warm page attached before close-all");
         DPShowZone(window, NSMakePoint(100, 100), nil);
-        CHECK(DPZonePanel != nil && DPZoneRelease.valid, "drag zone shown before close-all");
+        CHECK(DPCurrentZone.panel != nil && DPCurrentZone.releaseTimer.valid, "drag zone shown before close-all");
 
         pane.postsFrameChangedNotifications = NO;
         DPFakePeekPage *cardPage = [DPFakePeekPage new];
@@ -359,7 +359,7 @@ int main(void) {
         CHECK(!pane.postsFrameChangedNotifications, "closing every card turns the pane's frame notifications back off");
         CHECK(DPPeekSyncTimer == nil, "DPPeekCloseAll invalidates selection sync timer");
         CHECK([DPPeekWarmSlots objectForKey:window] == nil, "DPPeekCloseAll cools pre-warmed page");
-        CHECK(DPZonePanel == nil && DPZoneRelease == nil, "DPPeekCloseAll hides drag zone and stops timer");
+        CHECK(DPCurrentZone.phase == DPDragZoneFading && DPCurrentZone.releaseTimer == nil, "DPPeekCloseAll hides drag zone and stops timer");
         gActiveID = @"tab-1";
 
         DPPeek.on = YES;
@@ -537,21 +537,21 @@ int main(void) {
         };
         DPPeekDragZoneFade = 0.03;
         DPShowZone(dragWindow, NSMakePoint(100, 100), nil);
-        NSPanel *firstZone = DPZonePanel;
+        NSPanel *firstZone = DPCurrentZone.panel;
         DPPeekHideDragZone();
         DPShowZone(dragWindow, NSMakePoint(160, 120), nil);
-        CHECK(DPZonePanel == firstZone && zones(dragWindow) == 1, "a drag begun while the last zone fades out takes over its panel");
-        [DPZoneRelease invalidate];  // The pointer is still down in the drag, which the release timer would otherwise see as let go.
+        CHECK(DPCurrentZone.panel == firstZone && zones(dragWindow) == 1, "a drag begun while the last zone fades out takes over its panel");
+        [DPCurrentZone.releaseTimer invalidate];  // The pointer is still down in the drag, which the release timer would otherwise see as let go.
         DPDrainMainQueue(0.08);
-        CHECK(DPZonePanel == firstZone && firstZone.parentWindow == dragWindow && zones(dragWindow) == 1,
+        CHECK(DPCurrentZone.panel == firstZone && firstZone.parentWindow == dragWindow && zones(dragWindow) == 1,
               "the fade-out's pending removal leaves the reused panel in place");
         DPPeekHideDragZone();
         CHECK(DPPumpUntil(^BOOL { return zones(dragWindow) == 0 && firstZone.parentWindow == nil; }),
               "a hidden zone is taken off its window once the fade-out ends");
         DPShowZone(dragWindow, NSMakePoint(100, 100), nil);
-        CHECK(DPZonePanel != firstZone && zones(dragWindow) == 1, "a drag after the fade-out gets a fresh panel");
+        CHECK(DPCurrentZone.panel != firstZone && zones(dragWindow) == 1, "a drag after the fade-out gets a fresh panel");
         DPPeekHideDragZone();
-        CHECK(DPPumpUntil(^BOOL { return zones(dragWindow) == 0 && DPZoneLeaving == nil; }), "the last hidden zone leaves its window too");
+        CHECK(DPPumpUntil(^BOOL { return zones(dragWindow) == 0 && DPCurrentZone == nil; }), "the last hidden zone leaves its window too");
         DPPeekDragZoneFade = 0.35;
         [dragWindow close];
 

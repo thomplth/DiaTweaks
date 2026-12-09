@@ -18,12 +18,21 @@ static const CGFloat DPZoneGap = 24, DPZoneReach = 20, DPZoneRoom = 90;
 @property (nonatomic) BOOL hovered;
 @end
 
-static NSPanel *DPZonePanel, *DPZoneLeaving;
+typedef NS_ENUM(NSUInteger, DPDragZonePhase) { DPDragZoneShown, DPDragZoneFading };
+
+@interface DPDragZoneSession : NSObject
+@property (nonatomic) DPDragZonePhase phase;
+@property (nonatomic) NSPanel *panel;
+@property (nonatomic) NSTimer *releaseTimer;
+@end
+
+@implementation DPDragZoneSession
+@end
+
+static DPDragZoneSession *DPCurrentZone;
 static BOOL DPZoneNative;
 // Each page's delegate, kept from the link's status text the way Peek keeps the hovered one, since a page can't be asked for it.
 static NSMapTable *DPZoneDelegates;
-static NSTimer *DPZoneRelease;
-static NSUInteger DPZoneTurn;
 NSTimeInterval DPPeekDragZoneFade = 0.35;
 
 static NSImage *DPZoneIcon(NSColor *color) {
@@ -191,17 +200,16 @@ static void DPPeekOpenNative(id source, NSURL *url, NSPoint link) {
 @end
 
 void DPPeekHideDragZone(void) {
-    NSPanel *panel = DPZonePanel;
-    if (!panel) return;
-    DPZonePanel = nil;
-    [DPZoneRelease invalidate];
-    DPZoneRelease = nil;
+    DPDragZoneSession *session = DPCurrentZone;
+    if (!session || session.phase != DPDragZoneShown) return;
+    session.phase = DPDragZoneFading;
+    [session.releaseTimer invalidate];
+    session.releaseTimer = nil;
+    NSPanel *panel = session.panel;
     [(DPPeekZone *)panel.contentView appear:NO];
-    DPZoneLeaving = panel;
-    NSUInteger turn = ++DPZoneTurn;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(DPPeekDragZoneFade * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (turn != DPZoneTurn) return;
-        DPZoneLeaving = nil;
+        if (DPCurrentZone != session) return;
+        DPCurrentZone = nil;
         [panel.parentWindow removeChildWindow:panel];
         [panel orderOut:nil];
     });
@@ -209,9 +217,8 @@ void DPPeekHideDragZone(void) {
 
 // A drag begun while the last zone is still fading out takes that panel over instead of stacking a second one.
 static NSPanel *DPZoneReusable(NSWindow *window) {
-    NSPanel *panel = DPZoneLeaving;
-    DPZoneLeaving = nil;
-    DPZoneTurn++;
+    NSPanel *panel = DPCurrentZone.panel;
+    DPCurrentZone = nil;
     if (panel && panel.parentWindow == window) return panel;
     [panel.parentWindow removeChildWindow:panel];
     [panel orderOut:nil];
@@ -248,12 +255,16 @@ static void DPShowZone(NSWindow *window, NSPoint pointer, id source) {
     zone.link = pointer;
     zone.source = source;
     [zone appear:YES];
-    DPZonePanel = panel;
+    DPDragZoneSession *session = [DPDragZoneSession new];
+    session.panel = panel;
+    DPCurrentZone = session;
+    __weak DPDragZoneSession *weakSession = session;
     // A drop elsewhere ends the session only after the drag image slides home, so hide on release.
-    DPZoneRelease = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *timer) {
+    session.releaseTimer = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *timer) {
+        if (DPCurrentZone != weakSession) return [timer invalidate];
         if (!(NSEvent.pressedMouseButtons & 1)) DPPeekHideDragZone();
     }];
-    [NSRunLoop.mainRunLoop addTimer:DPZoneRelease forMode:NSRunLoopCommonModes];
+    [NSRunLoop.mainRunLoop addTimer:session.releaseTimer forMode:NSRunLoopCommonModes];
 }
 
 static id DPZonePageOf(NSView *view) {
