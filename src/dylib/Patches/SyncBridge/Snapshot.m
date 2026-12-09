@@ -2,6 +2,12 @@
 #import "Patches/CommandBar/Tabs.h"
 #import <objc/message.h>
 
+typedef NS_ENUM(NSInteger, DPBridgeWindowPrivacy) {
+    DPBridgeWindowUnknown, DPBridgeWindowPrivate, DPBridgeWindowRegular
+};
+
+extern BOOL DPBridgeNativeWindowIsPrivate(NSWindow *window);
+
 id DPBridgeGet(id object, SEL selector) { return [object respondsToSelector:selector] ? DPMsg(object, selector) : nil; }
 NSString *DPBridgeText(id object, SEL selector) { return DPText(DPBridgeGet(object, selector)); }
 
@@ -31,6 +37,14 @@ BOOL DPBridgeIsPrivateBrowser(id browser) {
         (context && DPBridgeIsPrivateContext(context));
 }
 
+BOOL DPBridgeBrowserIsRegular(id browser) {
+    id context = DPBridgeGet(browser, @selector(context));
+    id contextID = DPBridgeGet(context, @selector(id));
+    return DPIsKind(context, DPDiaBrowserContext) && [contextID respondsToSelector:@selector(isIncognito)] &&
+        [DPBridgeText(contextID, @selector(directoryBasename)) length] &&
+        !DPMsgBool(contextID, @selector(isIncognito)) && !DPBridgeIsPrivateBrowser(browser);
+}
+
 BOOL DPBridgeBrowserMatchesProfile(id browser, NSString *profileID, NSString *profileName) {
     id context = DPBridgeGet(browser, @selector(context));
     NSString *directory = DPBridgeText(DPBridgeGet(context, @selector(id)), @selector(directoryBasename));
@@ -38,18 +52,28 @@ BOOL DPBridgeBrowserMatchesProfile(id browser, NSString *profileID, NSString *pr
     return [profileID isEqual:directory] || ([profileID isEqual:profileName] && [profileName isEqual:name]);
 }
 
-BOOL DPBridgeIsPrivateWindow(id window, NSWindow *native) {
-    if (DPBridgeHasPrivateFlag(window) || DPBridgeHasPrivateFlag(native)) return YES;
+static DPBridgeWindowPrivacy DPBridgeClassifyWindow(id window, NSWindow *native) {
+    if (DPBridgeHasPrivateFlag(window) || DPBridgeHasPrivateFlag(native) ||
+        (native && DPBridgeNativeWindowIsPrivate(native))) return DPBridgeWindowPrivate;
     NSString *windowID = DPBridgeText(window, @selector(windowId));
+    BOOL regular = NO;
     for (id browser in DPTrackedBrowsers()) {
-        if ((native && DPBrowserWindow(browser) == native) ||
-            (windowID.length && [DPBridgeText(browser, @selector(windowIdentifier)) isEqualToString:windowID])) {
-            if (DPBridgeIsPrivateBrowser(browser)) return YES;
-        }
+        NSWindow *trackedWindow = DPBrowserWindow(browser);
+        BOOL sameWindow = native && trackedWindow == native;
+        BOOL sameID = windowID.length && [DPBridgeText(browser, @selector(windowIdentifier)) isEqualToString:windowID];
+        if (!sameWindow && !sameID) continue;
+        if (DPBridgeIsPrivateBrowser(browser)) return DPBridgeWindowPrivate;
+        if (sameWindow || !trackedWindow) regular |= DPBridgeBrowserIsRegular(browser);
     }
-    id controller = DPSwiftValue(DPSwiftValue(native.windowController, @"viewModel"), @"delegate");
-    id context = DPSwiftValue(controller, @"committedFocusedBrowserContextID");
-    return context && DPBridgeIsPrivateContext(context);
+    return native && regular ? DPBridgeWindowRegular : DPBridgeWindowUnknown;
+}
+
+BOOL DPBridgeWindowIsRegular(id window, NSWindow *native) {
+    return DPBridgeClassifyWindow(window, native) == DPBridgeWindowRegular;
+}
+
+BOOL DPBridgeIsPrivateWindow(id window, NSWindow *native) {
+    return DPBridgeClassifyWindow(window, native) == DPBridgeWindowPrivate;
 }
 
 static NSDictionary<NSString *, NSString *> *DPLocalProfileIDs(void) {
@@ -177,7 +201,7 @@ static DPBridgeProfileSnapshot *DPBridgeCaptureProfile(id profile, NSUInteger in
         NSMutableOrderedSet *sessionIDs = [NSMutableOrderedSet orderedSet];
         for (NSString *tabID in DPBridgeGroupMembers(groups, group[@"children"])) {
             NSMutableDictionary *tab = result.tabsByID[tabID];
-            if (!tab) continue;
+            if (!tab) { profilePartial = YES; continue; }
             [tabIDs addObject:tab[@"tabId"]];
             [members addObject:tab];
             [sessionIDs addObjectsFromArray:metadata[@"sessions"][tabID] ?: (tab[@"sessionId"] ? @[tab[@"sessionId"]] : @[])];
@@ -234,8 +258,7 @@ static void DPBridgeMergeGroup(id info, NSArray<DPBridgeProfileSnapshot *> *prof
 }
 
 static NSDictionary *DPBridgeUnreadWindow(NSString *windowID) {
-    return @{@"windowId": windowID ?: @"", @"title": @"", @"activeProfileName": @"", @"isFocused": @NO,
-             @"profiles": @[], @"isPartial": @YES, @"hasUnknownProfiles": @YES};
+    return @{@"windowId": windowID ?: @"", @"title": @"", @"profiles": @[], @"isPartial": @YES, @"hasUnknownProfiles": @YES};
 }
 
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
@@ -248,7 +271,9 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
     for (id window in scriptWindows) {
         NSString *windowID = DPBridgeText(window, @selector(windowId));
         NSWindow *native = windowID.length ? DPBridgeWindow(windowID) : nil;
-        if (!native || DPBridgeIsPrivateWindow(window, native)) {
+        DPBridgeWindowPrivacy privacy = DPBridgeClassifyWindow(window, native);
+        if (privacy == DPBridgeWindowPrivate) continue;
+        if (privacy == DPBridgeWindowUnknown) {
             incompleteWindow = YES;
             [windows addObject:DPBridgeUnreadWindow(windowID)];
             continue;
@@ -285,7 +310,7 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
     }
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithDictionary:@{
         @"protocolVersion": @1,
-        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose", @"confirmedPinState", @"bookmarkModel"],
+        @"capabilities": @[@"guardedDelete", @"explicitCollapse", @"expectedPinClose", @"confirmedPinState", @"bookmarkModel", @"liveBookmarkTree"],
         @"diaVersion": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"capturedAt": @(NSDate.date.timeIntervalSince1970),
         @"windows": windows
@@ -307,7 +332,7 @@ void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot)) {
         reply(snapshot);
     };
     for (id browser in DPTrackedBrowsers()) {
-        if (DPBridgeIsPrivateBrowser(browser)) continue;
+        if (!DPBridgeBrowserIsRegular(browser)) continue;
         id delegate = DPGroupingDelegate(browser);
         if (![delegate respondsToSelector:@selector(browser:getAllTabGroupsWithCompletion:)]) continue;
         NSWindow *native = DPBrowserWindow(browser);

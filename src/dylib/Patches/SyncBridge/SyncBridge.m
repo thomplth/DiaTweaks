@@ -1,8 +1,15 @@
 #import "SyncBridge.h"
 #import "Patches/CommandBar/Tabs.h"
+#import "SafeMode/SafeMode.h"
 #import <objc/message.h>
+#import <fcntl.h>
+#import <sys/file.h>
+#import <unistd.h>
 
 extern DPPatch DPSyncBridge;
+extern BOOL DPBridgeWindowIsRegular(id window, NSWindow *native);
+extern void DPBridgeBookmarkTree(NSDictionary *params, DPBridgeReply reply, DPBridgeActionReply done);
+extern void DPBridgeInstallBookmarkContextLookup(void);
 
 _Atomic(uint64_t) DPBridgeGeneration;
 
@@ -13,6 +20,31 @@ static NSMutableArray<void (^)(NSDictionary *)> *DPBridgeSnapshotReplies;
 static NSArray *DPBridgePreviousWindows;
 static BOOL DPBridgeChanged, DPBridgeWindowUpdated, DPBridgeSnapshotStale;
 static NSTimeInterval DPBridgeNextEvent, DPBridgeLastSample;
+
+__attribute__((constructor)) static void DPBridgeLockBookmarkStartup(void) {
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.dia"] || DPIsChildProcess()) return;
+    NSString *directory = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/DiaPatches"];
+    [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [directory stringByAppendingPathComponent:@"bookmarks-write.lock"];
+    int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        NSLog(@"DiaPatches: could not open the bookmark startup lock");
+        return;
+    }
+    int locked;
+    do { locked = flock(fd, LOCK_EX); } while (locked < 0 && errno == EINTR);
+    if (locked < 0) {
+        close(fd);
+        NSLog(@"DiaPatches: could not acquire the bookmark startup lock");
+        return;
+    }
+    __block id observer = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidFinishLaunchingNotification
+        object:nil queue:nil usingBlock:^(NSNotification *note) {
+            close(fd);
+            [NSNotificationCenter.defaultCenter removeObserver:observer];
+            observer = nil;
+        }];
+}
 
 void DPBridgeMarkChanged(void) {
     if (!DPBridgeServing) return;
@@ -100,7 +132,7 @@ static void DPBridgeOpenWhenReady(NSString *name, NSString *identifier, NSURL *u
     BOOL hasProfiles = NO;
     for (id window in DPAppleScriptWindows()) {
         NSString *candidateWindowID = DPBridgeText(window, @selector(windowId));
-        if (!candidateWindowID.length || DPBridgeIsPrivateWindow(window, DPBridgeWindow(candidateWindowID))) continue;
+        if (!candidateWindowID.length || !DPBridgeWindowIsRegular(window, DPBridgeWindow(candidateWindowID))) continue;
         hasWindow = YES;
         NSArray *profiles = DPBridgeProfiles(window);
         hasProfiles |= profiles.count > 0;
@@ -179,6 +211,20 @@ static void DPBridgeHandle(NSDictionary *request, DPBridgeReply reply, uint64_t 
                 reply(@{@"type": @"response", @"id": requestID, @"ok": @YES, @"commandStatus": status});
             });
         }
+        if ([method isEqualToString:@"bookmarkTree"]) {
+            return DPBridgeBookmarkTree(params, ^(NSDictionary *tree) {
+                reply(@{@"type": @"response", @"id": requestID, @"ok": @YES, @"bookmarkTree": tree});
+            }, done);
+        }
+        if ([method isEqualToString:@"addBookmark"]) {
+            DPBridgeControl(method, params, ^(NSString *error) {
+                if (error) return done(error);
+                DPBridgeBookmarkTree(params, ^(NSDictionary *tree) {
+                    reply(@{@"type": @"response", @"id": requestID, @"ok": @YES, @"bookmarkTree": tree});
+                }, ^(NSString *readError) { done(nil); });
+            });
+            return;
+        }
         if ([method isEqualToString:@"openInProfile"]) {
             return DPBridgeRunCommand(params[@"commandId"], ^(DPBridgeActionReply complete) {
                 DPBridgeOpen(params, generation, ^(NSString *error) {
@@ -225,6 +271,7 @@ static void DPApplySyncBridge(DPPatch *patch) {
 }
 
 static void DPInstallSyncBridge(void) {
+    DPBridgeInstallBookmarkContextLookup();
     DPBridgeInstallControls();
     DPOnLaunch(^{
         for (NSNotificationName name in @[NSWindowDidUpdateNotification, NSWindowDidBecomeKeyNotification, NSWindowWillCloseNotification]) {

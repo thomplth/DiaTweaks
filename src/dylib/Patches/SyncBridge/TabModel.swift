@@ -50,19 +50,45 @@ private func payload(_ value: Any?) -> Mirror.Child? {
     value.flatMap { Mirror(reflecting: $0).children.first }
 }
 
-private func isPrivateContext(_ context: Any?) -> Bool {
-    let kind = String(describing: field(context, "type") ?? "").lowercased()
-    return kind == "incognito" || kind.hasPrefix("incognito(")
-        || field(context, "isIncognito") as? Bool == true || field(context, "isOffTheRecord") as? Bool == true
+private func isIncognito(_ kind: Any?) -> Bool? {
+    guard let kind, Mirror(reflecting: kind).displayStyle == .enum else { return nil }
+    switch payload(kind)?.label ?? String(describing: kind) {
+    case "incognito": return true
+    case "normal", "regular": return false
+    default: return nil
+    }
+}
+
+private func contextIsIncognito(_ context: Any?) -> Bool? {
+    if field(context, "isIncognito") as? Bool == true || field(context, "isOffTheRecord") as? Bool == true { return true }
+    return isIncognito(field(context, "type") ?? field(context, "contextType"))
 }
 
 @_cdecl("DPBridgeIsPrivateContext")
 public func DPBridgeIsPrivateContext(_ context: AnyObject) -> ObjCBool {
-    ObjCBool(isPrivateContext(context) || isPrivateContext(field(context, "id")))
+    ObjCBool(contextIsIncognito(context) == true || contextIsIncognito(field(context, "id")) == true)
+}
+
+@_cdecl("DPBridgeNativeWindowIsPrivate")
+public func DPBridgeNativeWindowIsPrivate(_ window: NSWindow) -> ObjCBool {
+    let controller = field(window.windowController, "viewModel.delegate")
+    return ObjCBool(isIncognito(field(controller, "browserContextType")) == true
+        || contextIsIncognito(field(controller, "committedFocusedBrowserContextID")) == true)
+}
+
+private var userDataController: Any? {
+    field(NSApp.delegate, "controller.userDataController")
+}
+
+@_cdecl("DPBridgeHasRegularUserDataProfile")
+public func DPBridgeHasRegularUserDataProfile(_ directory: NSString) -> ObjCBool {
+    ObjCBool(pairs(field(userDataController, "browserContextDataControllers")).contains { context, _ in
+        contextIsIncognito(context) == false && profileID(context) == directory as String
+    })
 }
 
 private func profileID(_ context: Any?) -> String? {
-    guard !isPrivateContext(context) else { return nil }
+    guard contextIsIncognito(context) == false else { return nil }
     return field(context, "profileID.directoryBasename") as? String
 }
 
@@ -156,7 +182,7 @@ private func tabMetadata(_ model: Any) -> NSDictionary {
 
 @_cdecl("DPBridgeModel")
 public func DPBridgeModel() -> NSDictionary {
-    let userData = field(NSApp.delegate, "controller.userDataController")
+    let userData = userDataController
     var spaces: [String: String] = [:]
     for (context, spaceIDs) in pairs(field(userData, "spacesController.spaceIDsByContext")) {
         guard let profile = profileID(context) else { continue }
