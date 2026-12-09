@@ -90,6 +90,13 @@ static void PumpUntil(BOOL (^done)(void)) {
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        NSView *oldPane = [NSView new];
+        DPToolbarHover *detached = [DPToolbarHover attachToPane:oldPane];
+        [detached detach];
+        detached.revealed = YES;
+        detached.inPlace = YES;
+        CHECK(!detached.revealed && !detached.inPlace && !detached.animation && !detached.inPlaceAnimation,
+              "late toolbar changes cannot restart either motion after detaching from the pane");
         DPHookClass(NSApp.class, @selector(isActive), (IMP)DPApp_isActive);
         DPHookClass(NSWindow.class, @selector(isKeyWindow), (IMP)DPWindow_isKeyWindow);
         DPHookClass(object_getClass(NSEvent.class), @selector(mouseLocation), (IMP)DPEvent_mouseLocation);

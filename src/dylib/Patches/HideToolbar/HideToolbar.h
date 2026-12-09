@@ -8,7 +8,8 @@ extern NSHashTable<NSView *> *DPPanes;
 @interface DPToolbarHover : NSObject
 @property (nonatomic, weak) NSView *pane, *bar, *bookmarks;
 @property (nonatomic, strong) NSTrackingArea *tracking, *paneTracking;
-@property (nonatomic, strong) NSTimer *animation, *hideTimer, *inPlaceAnimation;
+@property (nonatomic, readonly) NSTimer *animation, *inPlaceAnimation;
+@property (nonatomic, strong) NSTimer *hideTimer;
 @property (nonatomic, strong) NSHashTable<NSPopover *> *permissionPopovers;
 @property (nonatomic) BOOL revealed, inPlace, touched, barsLowered;
 @property (nonatomic) BOOL inPeek;  // In a Peek while Hide URL Bar in Peek is on or fading, which hides the bar whatever keeps it in place.
