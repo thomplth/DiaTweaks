@@ -330,6 +330,34 @@ static void testCancelBeforeTheHelperRegistersStillKillsAHelperThatIgnoresTerm(v
               @"a request cancelled before its helper registers escalates to SIGKILL (reaped=%d)", reaped);
 }
 
+static void testARejectedConnectionIsNeverTakenForTheHelper(void) {
+    NSString *path = [NSString stringWithFormat:@"/tmp/dp-accept-%d.sock", getpid()];
+    int listener = listenAt(path);
+    NSCAssert(listener >= 0, @"listen failed");
+    pid_t dia = fork();
+    if (dia == 0) {
+        usleep(800000);
+        _exit(0);
+    }
+    pid_t stranger = fork();
+    if (stranger == 0) {
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un address = { .sun_family = AF_UNIX };
+        strlcpy(address.sun_path, path.fileSystemRepresentation, sizeof address.sun_path);
+        connect(fd, (struct sockaddr *)&address, sizeof address);
+        pause();
+        _exit(0);
+    }
+    DPHelperLaunch launch = acceptSubprocess(listener, dia);
+    BOOL strangerAlive = kill(stranger, 0) == 0;
+    kill(stranger, SIGKILL);
+    waitpid(stranger, NULL, 0);
+    close(listener);
+    unlink(path.fileSystemRepresentation);
+    NSCAssert(launch.phase == DPHelperLaunchExited && launch.accepted.pid == 0 && strangerAlive,
+              @"a connection from a process Dia didn't start is never reported as the peer");
+}
+
 static void writeInfoPlist(NSString *app, NSString *shortVersion, NSString *build) {
     NSString *path = [app stringByAppendingPathComponent:@"Contents/Info.plist"];
     [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
@@ -603,6 +631,7 @@ int main(int argc, char *argv[]) {
         testSpawnEnvironmentOverrides();
         testPasskeyHostErrorPathsAndFDCleanup();
         testCancelBeforeTheHelperRegistersStillKillsAHelperThatIgnoresTerm();
+        testARejectedConnectionIsNeverTakenForTheHelper();
         puts("all diapatch passkeys hardening checks passed");
     }
     return 0;

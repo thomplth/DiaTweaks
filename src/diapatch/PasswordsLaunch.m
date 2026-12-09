@@ -138,25 +138,32 @@ static pid_t launchOriginal(NSString *app, NSString *folder, NSString *socket) {
     return pid;
 }
 
-static int acceptSubprocess(int listener, pid_t *dia, pid_t *peer) {
+typedef NS_ENUM(NSUInteger, DPHelperLaunchPhase) { DPHelperLaunchWaiting, DPHelperLaunchExited, DPHelperLaunchAccepted };
+typedef struct {
+    DPHelperLaunchPhase phase;
+    pid_t browser;
+    struct { pid_t pid; int socket; } accepted;
+} DPHelperLaunch;
+
+static DPHelperLaunch acceptSubprocess(int listener, pid_t browser) {
     for (NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kStartupTimeout]; deadline.timeIntervalSinceNow > 0;) {
         struct pollfd ready = { .fd = listener, .events = POLLIN };
         if (poll(&ready, 1, 100) <= 0) {
-            if (waitpid(*dia, NULL, WNOHANG) == *dia) {
-                *dia = 0;
-                return -1;
-            }
+            if (waitpid(browser, NULL, WNOHANG) == browser)
+                return (DPHelperLaunch){ .phase = DPHelperLaunchExited };
             continue;
         }
         int client = accept(listener, NULL, NULL);
         audit_token_t token;
-        socklen_t tokenLength = sizeof token, pidLength = sizeof *peer;
+        pid_t candidate;
+        socklen_t tokenLength = sizeof token, pidLength = sizeof candidate;
         if (client >= 0 && getsockopt(client, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &tokenLength) == 0
-            && getsockopt(client, SOL_LOCAL, LOCAL_PEERPID, peer, &pidLength) == 0 && DPParentOf(*peer) == *dia && DPRunsThisDiapatch(token))
-            return client;
+            && getsockopt(client, SOL_LOCAL, LOCAL_PEERPID, &candidate, &pidLength) == 0
+            && candidate > 0 && DPParentOf(candidate) == browser && DPRunsThisDiapatch(token))
+            return (DPHelperLaunch){ .phase = DPHelperLaunchAccepted, .browser = browser, .accepted = {candidate, client} };
         if (client >= 0) close(client);
     }
-    return -1;
+    return (DPHelperLaunch){ .phase = DPHelperLaunchWaiting, .browser = browser };
 }
 
 static BOOL handOver(int client, NSString *helper, int argc, const char *argv[]) {
@@ -354,19 +361,24 @@ pid_t DPStartHelperThroughOriginal(NSString *home, NSString *helperPath, BOOL ch
     NSDate *start = NSDate.date;
     int listener = socket ? listenAt(socket) : -1;
     if (listener < 0) logLine(home, problem ?: [NSString stringWithFormat:@"couldn't listen at %@", socket]);
-    pid_t dia = listener >= 0 && app ? launchOriginal(headless ?: app, folder, socket) : 0, peer = 0, helper = 0;
-    int client = dia ? acceptSubprocess(listener, &dia, &peer) : -1;
+    pid_t dia = listener >= 0 && app ? launchOriginal(headless ?: app, folder, socket) : 0;
+    DPHelperLaunch launch = dia ? acceptSubprocess(listener, dia) : (DPHelperLaunch){ .phase = DPHelperLaunchExited };
     if (listener >= 0) {
         close(listener);
         unlink(socket.fileSystemRepresentation);
     }
-    if (client >= 0 && handOver(client, helperPath, argc, argv) && becameHelper(client, peer, helperPath)) helper = peer;
-    if (client >= 0) close(client);
-    if (!helper && peer > 0) kill(peer, SIGKILL);
+    pid_t helper = 0;
+    if (launch.phase == DPHelperLaunchAccepted) {
+        int client = launch.accepted.socket;
+        pid_t peer = launch.accepted.pid;
+        if (handOver(client, helperPath, argc, argv) && becameHelper(client, peer, helperPath)) helper = peer;
+        close(client);
+        if (!helper) kill(peer, SIGKILL);
+    }
     if (helper && checksBrowser) usleep(kBrowserCheck);
-    if (dia) {
-        kill(dia, SIGKILL);
-        while (waitpid(dia, NULL, 0) < 0 && errno == EINTR) {}
+    if (launch.browser) {
+        kill(launch.browser, SIGKILL);
+        while (waitpid(launch.browser, NULL, 0) < 0 && errno == EINTR) {}
         DPForgetApp(app);
         if (headless) DPForgetApp(headless);
     }
