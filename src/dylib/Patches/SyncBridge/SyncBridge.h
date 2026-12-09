@@ -30,6 +30,11 @@ NSString *DPBridgeProfileID(id profile, NSDictionary<NSString *, NSString *> *id
 NSArray<NSString *> *DPBridgeGroupMembers(NSDictionary *groups, NSArray *children);
 void DPBridgeSnapshot(void (^reply)(NSDictionary *snapshot));
 void DPBridgeMarkChanged(void);
+BOOL DPBridgeIsServing(void);
+void DPBridgeTakeSnapshot(DPBridgeReply reply);
+void DPBridgeObserve(NSUInteger clients);
+void DPBridgeStopSnapshots(void);
+void DPBridgeNoteWindowUpdate(void);
 void DPBridgeInstallControls(void);
 void DPBridgeCancelControls(void);
 void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), DPBridgeActionReply reply);
