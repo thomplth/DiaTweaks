@@ -70,23 +70,34 @@ void DPOfferRegroup(id delegate, id browser, NSArray<NSDictionary *> *ops) {
     __weak id weakDelegate = delegate, weakBrowser = browser;
     DPArmUndo(^{
         id delegate = weakDelegate, browser = weakBrowser;
-        if (delegate && browser) DPRunOps(delegate, browser, ops, 0, ^{});
+        if (delegate && browser) DPRunOps(delegate, browser, ops, nil, ^{});
     });
 }
 
-void DPRunOps(id delegate, id browser, NSArray<NSDictionary *> *ops, NSUInteger index, void (^done)(void)) {
+static void DPRunOpAt(id delegate, id browser, NSArray<NSDictionary *> *ops, NSUInteger index,
+                       BOOL (^willApply)(NSArray *), dispatch_block_t done) {
     if (index >= ops.count) return done();
     NSDictionary *op = ops[index];
     BOOL create = [op[@"op"] isEqual:@"create"];
     NSArray *ids = op[@"ids"];
     id target = create ? DPGroupProperties(op[@"title"]) : op[@"group"];
-    if (!target || ![ids isKindOfClass:NSArray.class] || !ids.count) return DPRunOps(delegate, browser, ops, index + 1, done);
+    if (!target || ![ids isKindOfClass:NSArray.class] || !ids.count) return DPRunOpAt(delegate, browser, ops, index + 1, willApply, done);
+    if (willApply && !willApply(ids)) return done();
+    __block BOOL advanced = NO;
     void (^next)(id) = ^(id _) {
-        dispatch_async(dispatch_get_main_queue(), ^{ DPRunOps(delegate, browser, ops, index + 1, done); });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (advanced) return;
+            advanced = YES;
+            DPRunOpAt(delegate, browser, ops, index + 1, willApply, done);
+        });
     };
     void (*send)(id, SEL, id, id, id, void (^)(id)) = (void *)objc_msgSend;
     if (create) send(delegate, @selector(browser:createTabGroupWithSessionIds:properties:completion:), browser, ids, target, next);
     else send(delegate, @selector(browser:addTabsToGroupWithId:sessionIds:completion:), browser, target, ids, next);
+}
+
+void DPRunOps(id delegate, id browser, NSArray<NSDictionary *> *ops, BOOL (^willApply)(NSArray *), dispatch_block_t done) {
+    DPRunOpAt(delegate, browser, ops, 0, willApply, done);
 }
 
 static void DPGroupBrowser(id browser, NSSet<NSNumber *> *only) {
@@ -113,7 +124,7 @@ static void DPGroupBrowser(id browser, NSSet<NSNumber *> *only) {
         NSMutableDictionary *urls = [NSMutableDictionary new];
         for (NSDictionary *tab in tabs) if ([idSet containsObject:tab[@"session"]]) urls[tab[@"session"]] = tab[@"url"];
         NSDictionary *places = DPTabPlaces(urls);
-        DPRunOps(delegate, browser, ops, 0, ^{ DPOfferUndo(delegate, browser, ids, places); });
+        DPRunOps(delegate, browser, ops, nil, ^{ DPOfferUndo(delegate, browser, ids, places); });
     });
 }
 

@@ -84,7 +84,7 @@ static NSUInteger tidyGroupsApplied;
 NSString *DPDomainKey(NSString *url) { return [NSURL URLWithString:url].host; }
 NSDictionary *DPTabPlaces(NSDictionary *urls) { return @{}; }
 void DPOfferUndo(id delegate, id browser, NSArray *ids, NSDictionary *places) {}
-void DPRunOps(id delegate, id browser, NSArray *ops, NSUInteger index, void (^done)(void)) { tidyGroupsApplied++; done(); }
+void DPRunOps(id delegate, id browser, NSArray *ops, BOOL (^willApply)(NSArray *), void (^done)(void)) { if (willApply(ops.firstObject[@"ids"])) tidyGroupsApplied++; done(); }
 void DPTidyAskModel(NSArray *tabs, void (^done)(NSArray *, NSString *)) { tidyReply = done; }
 void DPTidyBusyChanged(void) {}
 #import "Patches/TidyTabs/Action.m"

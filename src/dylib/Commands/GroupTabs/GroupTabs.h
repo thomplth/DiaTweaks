@@ -40,7 +40,7 @@ void DPSetAllGroupsCollapsed(BOOL collapsed);
 extern CFTimeInterval DPFoldedAt;
 void DPUngroupDomain(void);
 void DPUngroupAllDomains(void);
-void DPRunOps(id delegate, id browser, NSArray<NSDictionary *> *ops, NSUInteger index, void (^done)(void));
+void DPRunOps(id delegate, id browser, NSArray<NSDictionary *> *ops, BOOL (^willApply)(NSArray *), void (^done)(void));
 void DPOfferUndo(id delegate, id browser, NSArray *ids, NSDictionary *places);
 void DPOfferRegroup(id delegate, id browser, NSArray<NSDictionary *> *ops);
 BOOL DPCanUndoGrouping(void);

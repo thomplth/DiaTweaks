@@ -46,10 +46,23 @@ static void DPTidyGroup(id browser, id delegate, NSArray<NSDictionary *> *tabs, 
         for (NSDictionary *tab in tabs) if ([idSet containsObject:tab[@"session"]]) urls[tab[@"session"]] = tab[@"url"];
         NSDictionary *places = DPTabPlaces(urls);
         run.phase = DPTidyApplyingGroups;
-        DPRunOps(delegate, browser, ops, 0, ^{
-            if (run != DPTidyActiveRun()) return;
-            DPTidySetBusy(NO);
-            DPOfferUndo(delegate, browser, ids, places);
+        NSMutableArray *sent = [NSMutableArray new];
+        run.onStop = ^{
+            if (!sent.count) return;
+            NSSet *sentIDs = [NSSet setWithArray:sent];
+            NSDictionary *sessions = places[@"sessions"];
+            NSMutableDictionary *sentSessions = [NSMutableDictionary new];
+            for (NSString *tabID in sessions)
+                if ([sentIDs containsObject:sessions[tabID]]) sentSessions[tabID] = sessions[tabID];
+            NSDictionary *sentPlaces = sentSessions.count ? @{@"order": places[@"order"], @"sessions": sentSessions} : nil;
+            DPOfferUndo(delegate, browser, sent, sentPlaces);
+        };
+        DPRunOps(delegate, browser, ops, ^BOOL(NSArray *batch) {
+            if (run != DPTidyActiveRun()) return NO;
+            [sent addObjectsFromArray:batch];
+            return YES;
+        }, ^{
+            if (run == DPTidyActiveRun()) DPTidySetBusy(NO);
         });
     });
 }

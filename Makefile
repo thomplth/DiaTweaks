@@ -122,8 +122,8 @@ build/discard-policy: tests/discard-policy.m src/dylib/Patches/DiscardInactiveTa
 build/discard-tab-tracking: tests/discard-tab-tracking.m src/dylib/Patches/DiscardInactiveTabs/TabTracking.m src/dylib/Patches/DiscardInactiveTabs/DiscardInactiveTabs.h | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ $<
 
-build/group-tabs: tests/group-tabs.m $(GROUP_TABS) $(O_MESSAGES) | build
-	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ $^
+build/group-tabs: tests/group-tabs.m $(GROUP_TABS) $(O_MESSAGES) $(addprefix src/dylib/Patches/TidyTabs/,Action.m Run.m Run.h TidyTabs.h) | build
+	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/group-tabs.m $(GROUP_TABS) $(O_MESSAGES)
 
 build/mouse-back-forward: tests/mouse-back-forward.m src/dylib/Patches/MouseBackForward/MouseBackForward.m $(O_HOOK) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/mouse-back-forward.m $(O_HOOK)
