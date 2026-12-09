@@ -1,3 +1,4 @@
+#import "Patches/Common/RelaunchGate.h"
 #import "Patches/ICloudPasswords/HostWriteFailure.h"
 #import "StdPatch/StdPatch.h"
 #import "Updates/Updates.h"
@@ -183,7 +184,7 @@ static void DPInstallPasskeys(void) {
 
 static void DPApplyPasskeys(DPPatch *patch) {
     if (patch->on) DPSetUpPasskeys();
-    if (patch->on == gExtensionLoaded || patch->on != DPSavedOn(patch) || (patch->on && DPPasskeysProblem(patch))) return;
+    if (DPRelaunchGateFor(patch, gExtensionLoaded) != DPRelaunchPending || (patch->on && DPPasskeysProblem(patch))) return;
     NSAlert *alert = [NSAlert new];
     alert.messageText = patch->on ? @"Relaunch Dia to allow iCloud passkeys" : @"Relaunch Dia to stop using iCloud passkeys";
     [alert addButtonWithTitle:@"Relaunch"];

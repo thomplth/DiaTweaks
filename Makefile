@@ -127,6 +127,9 @@ build/mouse-back-forward: tests/mouse-back-forward.m src/dylib/Patches/MouseBack
 
 SPLIT := src/dylib/Patches/SplitClientHello
 
+build/split-client-mode: tests/split-client-mode.m src/dylib/Patches/SplitClientHello/SplitClientHello.m src/dylib/Patches/SplitClientHello/SplitClientHello.h src/dylib/Patches/Common/RelaunchGate.h | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ tests/split-client-mode.m
+
 build/split-client-hello: tests/split-client-hello.m $(wildcard $(SPLIT)/Split.[hm] $(SPLIT)/Write.[hm]) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework Foundation -o $@ \
 		tests/split-client-hello.m $(SPLIT)/Split.m $(SPLIT)/Write.m
@@ -677,7 +680,7 @@ check-delete-profile-menu: build/delete-profile-menu
 check: check-delete-profile-menu
 .PHONY: check-delete-profile-menu
 
-check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/discard-tab-tracking build/discard-contents build/discard-policy build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-tile build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
+check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/split-client-mode build/discard-tab-tracking build/discard-contents build/discard-policy build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-tile build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
 	tests/tweaks-update
 	build/diapatch-tests
 	build/sync-bridge-journal
@@ -689,6 +692,7 @@ check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-
 	build/mouse-back-forward
 	build/vertical-tab-glow
 	build/split-client-hello
+	build/split-client-mode
 	build/discard-tab-tracking
 	build/discard-contents
 	build/discard-policy
