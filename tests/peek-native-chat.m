@@ -662,6 +662,10 @@ int main(int argc, char **argv) {
         CHECK(ChipShows(chip, @"Origin Article", @"origin.example", nil), "Peek collapsing its host restores the composer chip");
         extractOrigin();
         CHECK([extracted[@"tag"] isEqualToString:@"origin"], "a collapsed Peek host stops routing before it is removed");
+        host.hidden = YES;
+        host.hidden = NO;
+        CHECK(ChipShows(chip, @"Peek Article Two", @"peek.example", nil),
+              "reopening the same Peek host reconnects Chat before Dia sets expanded");
         DPTestHostExpanded(host) = YES;
         [host layout];
         extractOrigin();
