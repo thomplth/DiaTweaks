@@ -7,8 +7,15 @@ static NSHashTable<NSView *> *DPTabViews, *DPDressQueue, *DPDressAgain;
 static NSMapTable<NSView *, NSSet<NSString *> *> *DPPanesByView;
 static NSDictionary *DPPaneStates;
 static BOOL DPDrainScheduled, DPAgainScheduled;
-static CFTimeInterval DPFirstStatesRequest;
-static NSUInteger DPLatestStatesRequest;
+@interface DPStatesRequest : NSObject
+@property (nonatomic) CFTimeInterval firstAt;
+@property (nonatomic) NSUInteger latest;
+@end
+
+@implementation DPStatesRequest
+@end
+
+static DPStatesRequest *DPPendingStates;
 
 static void DPDrainDressQueue(void) {
     DPDrainScheduled = NO;
@@ -74,14 +81,24 @@ static void DPApplyLatestStates(void) {
 // Waiting for the last event, up to a limit, is what keeps a burst of page changes from rebuilding the states repeatedly.
 void DPRequestTabStates(void) {
     if (!DPDiscardInactiveTabs.on) return;
-    NSUInteger request = ++DPLatestStatesRequest;
     CFTimeInterval now = CACurrentMediaTime();
-    if (!DPFirstStatesRequest) DPFirstStatesRequest = now;
-    NSTimeInterval delay = MAX(0, MIN(DPStatesQuietTime, DPFirstStatesRequest + DPStatesMaxWait - now));
+    DPStatesRequest *pending = DPPendingStates;
+    if (!pending) {
+        pending = [DPStatesRequest new];
+        pending.firstAt = now;
+        DPPendingStates = pending;
+    }
+    NSUInteger request = ++pending.latest;
+    NSTimeInterval delay = MAX(0, MIN(DPStatesQuietTime, pending.firstAt + DPStatesMaxWait - now));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        BOOL waitedTooLong = DPFirstStatesRequest && CACurrentMediaTime() - DPFirstStatesRequest >= DPStatesMaxWait;
-        if (!DPDiscardInactiveTabs.on || !DPFirstStatesRequest || (request != DPLatestStatesRequest && !waitedTooLong)) return;
-        DPFirstStatesRequest = 0;
+        if (DPPendingStates != pending) return;
+        if (!DPDiscardInactiveTabs.on) {
+            DPPendingStates = nil;
+            return;
+        }
+        BOOL waitedTooLong = CACurrentMediaTime() - pending.firstAt >= DPStatesMaxWait;
+        if (request != pending.latest && !waitedTooLong) return;
+        DPPendingStates = nil;
         DPApplyLatestStates();
     });
 }
@@ -99,6 +116,7 @@ void DPRefreshTabIndicators(void) {
 }
 
 void DPClearTabIndicators(void) {
+    DPPendingStates = nil;
     DPPaneStates = nil;
     [DPDressQueue removeAllObjects];
     [DPDressAgain removeAllObjects];
