@@ -96,7 +96,7 @@ build:
 
 GROUP_TABS := $(call OBJ,$(addprefix src/dylib/Commands/GroupTabs/,Plan.m Title.m Registrable.m))
 
-SYNC_BRIDGE_JOURNAL := src/dylib/Patches/SyncBridge/Journal.m src/dylib/Patches/SyncBridge/WindowRequest.m
+SYNC_BRIDGE_JOURNAL := src/dylib/Patches/SyncBridge/Journal.m src/dylib/Patches/SyncBridge/Pending.m
 
 build/sync-bridge-journal: tests/sync-bridge-journal.m $(SYNC_BRIDGE_JOURNAL) src/dylib/Patches/SyncBridge/SyncBridge.h | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ tests/sync-bridge-journal.m $(SYNC_BRIDGE_JOURNAL)

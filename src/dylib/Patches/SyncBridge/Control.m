@@ -825,12 +825,9 @@ id DPBridgeProfileContext(NSString *profileID) {
     }
     SEL load = @selector(loadBrowserContext:type:completion:);
     if (![application respondsToSelector:load]) return nil;
-    static NSMutableSet<NSString *> *loading;
-    if (!loading) loading = [NSMutableSet new];
-    if ([loading containsObject:profileID]) return nil;
-    [loading addObject:profileID];
+    if (!DPBridgeBeginProfileLoad(profileID, DPBridgeNow())) return nil;
     void (^loaded)(id) = ^(id loadedContext) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [loading removeObject:profileID]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ DPBridgeEndProfileLoad(profileID); });
     };
     ((void (*)(id, SEL, NSString *, NSUInteger, void (^)(id)))objc_msgSend)(application, load, profileID, regularContext, loaded);
     return nil;

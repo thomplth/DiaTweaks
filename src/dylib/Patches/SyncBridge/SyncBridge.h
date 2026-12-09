@@ -40,6 +40,8 @@ void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply);
 BOOL DPBridgeMayRequestWindow(NSTimeInterval now);
 void DPBridgeNoteWindowRequested(NSTimeInterval now);
 void DPBridgeForgetWindowRequest(void);
+BOOL DPBridgeBeginProfileLoad(NSString *profileID, NSTimeInterval now);
+void DPBridgeEndProfileLoad(NSString *profileID);
 BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply done);
 id DPBridgeProfileContext(NSString *profileID);
 BOOL DPBridgeSession(NSString *method, NSDictionary *params, BOOL trusted, DPBridgeReply reply, DPBridgeActionReply done);

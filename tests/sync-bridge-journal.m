@@ -74,6 +74,12 @@ int main(void) {
         DPBridgeForgetWindowRequest();
         expect(DPBridgeMayRequestWindow(200.1), @"once a window appears, the next openInProfile may ask for another");
 
+        expect(DPBridgeBeginProfileLoad(@"Profile 1", 500) && !DPBridgeBeginProfileLoad(@"Profile 1", 510), @"a profile already loading isn't asked to load again");
+        expect(DPBridgeBeginProfileLoad(@"Profile 2", 510), @"another profile loads alongside it");
+        expect(DPBridgeBeginProfileLoad(@"Profile 1", 531), @"a profile load that never called back is tried again");
+        DPBridgeEndProfileLoad(@"Profile 1");
+        expect(DPBridgeBeginProfileLoad(@"Profile 1", 532), @"a finished profile load lets the next one start");
+
         [NSFileManager.defaultManager removeItemAtPath:DPTestHome error:nil];
     }
     if (!failures) printf("all sync bridge journal checks passed\n");
