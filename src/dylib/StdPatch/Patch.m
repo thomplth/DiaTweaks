@@ -129,9 +129,11 @@ static void DPEnsureReady(DPPatch *patch) {
     });
 }
 
+static BOOL DPPatchActivationPaused(void) { return DPPaused || DPPausedAtLaunch(); }
+
 void DPSetPatch(DPPatch *patch, BOOL on, BOOL save) {
     if (save) [DPSettingsDefaults() setBool:on forKey:patch->key];
-    if (DPPaused) on = NO;
+    if (DPPatchActivationPaused()) on = NO;
     if (patch->on == on) return;
     patch->on = on;
     if (!DPHooksInstalled()) return;
@@ -141,7 +143,7 @@ void DPSetPatch(DPPatch *patch, BOOL on, BOOL save) {
     if (on && patch->ready) DPEnsureReady(patch);
 }
 
-BOOL DPEffectiveOn(DPPatch *patch) { return !DPPaused && DPSavedOn(patch); }
+BOOL DPEffectiveOn(DPPatch *patch) { return !DPPatchActivationPaused() && DPSavedOn(patch); }
 
 NSString *DPAppSupport(NSString *path) {
     const char *home = getenv("DIAPATCH_HOME");

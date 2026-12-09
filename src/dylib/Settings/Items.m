@@ -178,7 +178,7 @@ void DPSetTweaksPaused(BOOL paused, NSWindow *window) {
 
 - (void)sync {
     self.state = DPShownOn(self.patch) ? NSControlStateValueOn : NSControlStateValueOff;
-    self.enabled = !DPWhyDisabled(self.patch) && !DPPaused;
+    self.enabled = !DPWhyDisabled(self.patch) && !DPPaused && !DPPausedAtLaunch();
     NSString *hint = DPWhyHidden(self.patch);
     DPSetHint(self.hiddenIcon, hint);
     self.hiddenIcon.hidden = !hint;

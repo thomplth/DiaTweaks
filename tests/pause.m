@@ -335,8 +335,10 @@ int main(void) {
         DPApplySavedSettings();
         [overview syncWithQuery:@""];
         [home refresh];
-        expect(stubSwitch.state == NSControlStateValueOn && applied == appliedBeforeExternalResume && !DPHooksLive(),
-               @"an external resume of a paused launch shows the saved switches without running any tweak");
+        expect(!DPStub.on && DPSavedOn(&DPStub) && !DPHooksLive() && applied == appliedBeforeExternalResume,
+               @"an external resume of a paused launch preserves the saved choice and keeps the tweak off");
+        expect(stubSwitch.state == NSControlStateValueOff && !stubSwitch.enabled,
+               @"an external resume of a paused launch shows an off switch that cannot be edited until relaunch");
         expect(!DPPaused && DPPausedAtLaunch() && [overviewPause.title isEqual:@"Relaunch"] && [homePause.title isEqual:@"Relaunch"],
                @"external resume after paused launch prompts Relaunch");
         lastHandOff = nil;
