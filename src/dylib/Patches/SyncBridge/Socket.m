@@ -56,6 +56,10 @@ static void DPBridgeDrop(DPBridgeClient *client) {
     DPBridgeCountChanged(DPBridgeClients.count);
 }
 
+static void DPBridgeDropIfFinished(DPBridgeClient *client) {
+    if (client.inputEnded && !client.processing && !client.pendingBytes && !client.input.length) DPBridgeDrop(client);
+}
+
 static void DPBridgeWrite(DPBridgeClient *client, NSDictionary *frame) {
     NSMutableData *data = [[NSJSONSerialization dataWithJSONObject:frame options:0 error:nil] mutableCopy];
     [data appendBytes:"\n" length:1];
@@ -64,8 +68,10 @@ static void DPBridgeWrite(DPBridgeClient *client, NSDictionary *frame) {
     client.pendingBytes += size;
     dispatch_data_t bytes = dispatch_data_create(data.bytes, size, DPBridgeQueue, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     dispatch_io_write(client.channel, 0, bytes, DPBridgeQueue, ^(bool done, dispatch_data_t remaining, int error) {
-        if (done) client.pendingBytes -= size;
-        if (error || (done && client.inputEnded && !client.processing && !client.pendingBytes && !client.input.length)) DPBridgeDrop(client);
+        if (error) return DPBridgeDrop(client);
+        if (!done) return;
+        client.pendingBytes -= size;
+        DPBridgeDropIfFinished(client);
     });
 }
 
@@ -73,11 +79,8 @@ static void DPBridgeReadRequest(DPBridgeClient *client) {
     if (client.processing) return;
     NSRange lineEnd = [client.input rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, client.input.length)];
     if (lineEnd.location == NSNotFound) {
-        if (client.inputEnded) {
-            client.input.length = 0;
-            if (!client.pendingBytes) DPBridgeDrop(client);
-        }
-        return;
+        if (client.inputEnded) client.input.length = 0;
+        return DPBridgeDropIfFinished(client);
     }
     NSData *line = [client.input subdataWithRange:NSMakeRange(0, lineEnd.location)];
     [client.input replaceBytesInRange:NSMakeRange(0, lineEnd.location + 1) withBytes:NULL length:0];
@@ -89,6 +92,8 @@ static void DPBridgeReadRequest(DPBridgeClient *client) {
     DPBridgeHandleRequest(stamped, ^(NSDictionary *response) {
         dispatch_async(DPBridgeQueue, ^{
             if (![DPBridgeClients containsObject:client]) return;
+            // Write before clearing processing: pendingBytes must count the response, or DPBridgeDropIfFinished drops a
+            // half-closed client before its answer goes out.
             DPBridgeWrite(client, response);
             client.processing = NO;
             if (client.channel) DPBridgeReadRequest(client);
