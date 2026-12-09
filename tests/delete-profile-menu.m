@@ -494,6 +494,20 @@ static void DPTestSettingsTakesOver(void) {
     Expect(gSettings.fakeVisible && gSettings.orderOuts == 0, @"leaving the Settings the user opened alone");
 }
 
+static void DPTestSettingsTakesOverBeforeRowsAreRead(void) {
+    DPDeleteProfileMenu.on = YES;
+    DPTestHostWindow *host = DPTestHost(@[ @"Work", @"Personal" ], 0);
+    DPTestSettings(@[ @"Work", @"Personal" ]);
+    gPendingDelete = ^{ DPTestAttach(host, @"Delete “Work”?", NO); };
+    DPDeleteProfile(host, @"Work", 0, DPTestSettingsItem(@[]));
+    gSettings.fakeVisible = YES;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification object:gSettings];
+    DPTestSettle();
+    Expect(!DPDeletingProfile() && host.sheetWindows.count == 0 && !DPSettingsHidden(gSettings),
+           @"opening Settings before its rows are read lets the user take over before any confirmation is started");
+    DPEndProfileDelete();
+}
+
 static NSString *gDeleteScratch, *gDeleteDomain;
 static void DPCleanDeleteScratch(void) {
     if (gDeleteDomain) [NSUserDefaults.standardUserDefaults removePersistentDomainForName:gDeleteDomain];
@@ -532,6 +546,7 @@ int main(void) {
         DPTestWrongSheet();
         DPTestTurnOff();
         DPTestSettingsTakesOver();
+        DPTestSettingsTakesOverBeforeRowsAreRead();
 
         if (failures) printf("%d delete-profile-menu checks failed\n", failures);
         else printf("delete-profile-menu: all checks passed\n");

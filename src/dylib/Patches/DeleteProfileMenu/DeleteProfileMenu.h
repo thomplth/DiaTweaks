@@ -3,7 +3,7 @@
 extern DPPatch DPDeleteProfileMenu;
 
 // YES while Dia opens Settings for a delete: its window is hidden before AppKit orders it on screen.
-extern BOOL DPOpeningHiddenSettings;
+BOOL DPOpeningHiddenSettings(void);
 
 // DeleteProfileMenu.m: the window's profiles as Dia's scripting lists them, or nil in a private window.
 NSArray *DPProfilesOf(NSWindow *window);

@@ -34,12 +34,12 @@ void DPShowSettings(NSWindow *settings) {
 
 // On the first open in a session Dia makes Settings inside sendAction:, so it has to be hidden before it's ordered in.
 static void DPSettings_makeKeyAndOrderFront(NSWindow *self, SEL _cmd, id sender) {
-    if (DPOpeningHiddenSettings) DPHideSettings(self);
+    if (DPOpeningHiddenSettings()) DPHideSettings(self);
     DPCallOriginal(DPSettings_makeKeyAndOrderFront, self, sender);
 }
 
 static void DPSettings_orderWindow(NSWindow *self, SEL _cmd, NSWindowOrderingMode place, NSInteger other) {
-    if (DPOpeningHiddenSettings) DPHideSettings(self);
+    if (DPOpeningHiddenSettings()) DPHideSettings(self);
     DPCallOriginal(DPSettings_orderWindow, self, place, other);
 }
 

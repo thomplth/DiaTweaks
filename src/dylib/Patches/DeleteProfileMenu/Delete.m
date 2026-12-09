@@ -2,11 +2,24 @@
 
 static NSString *const DPDeleteTitle = @"Delete Profile…";
 
-// Settings while it's hidden for a delete; the browser window the confirmation sheet is on.
-static __weak NSWindow *DPHiddenSettings, *DPSheetHost;
-static NSMutableArray *DPObservers;
+typedef NS_ENUM(NSUInteger, DPDeletePhase) {
+    DPDeleteOpeningSettings, DPDeleteOpeningHiddenSettings, DPDeleteReadingRows, DPDeleteWaitingForSheet, DPDeleteWatchingSheet,
+};
 
-BOOL DPOpeningHiddenSettings;
+@interface DPDeleteFlow : NSObject
+@property (nonatomic) DPDeletePhase phase;
+@property (nonatomic, weak) NSWindow *host, *settings, *hiddenSettings;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic) NSUInteger index;
+@property (nonatomic) NSMutableArray *observers;
+@end
+
+@implementation DPDeleteFlow
+@end
+
+static DPDeleteFlow *DPActiveDelete;
+
+BOOL DPOpeningHiddenSettings(void) { return DPActiveDelete && DPActiveDelete.phase == DPDeleteOpeningHiddenSettings; }
 
 static NSWindow *DPConfirmSheet(NSWindow *window) {
     for (NSWindow *sheet in window.sheets)
@@ -14,19 +27,21 @@ static NSWindow *DPConfirmSheet(NSWindow *window) {
     return nil;
 }
 
-BOOL DPDeletingProfile(void) { return DPSheetHost != nil; }
+BOOL DPDeletingProfile(void) { return DPActiveDelete != nil; }
 
-static void DPObserve(NSNotificationName name, id object, void (^block)(void)) {
-    if (!DPObservers) DPObservers = [NSMutableArray new];
-    [DPObservers addObject:[NSNotificationCenter.defaultCenter addObserverForName:name object:object queue:nil usingBlock:^(NSNotification *note) { block(); }]];
+static void DPObserve(DPDeleteFlow *flow, NSNotificationName name, id object, void (^block)(DPDeleteFlow *)) {
+    __weak DPDeleteFlow *weak = flow;
+    [flow.observers addObject:[NSNotificationCenter.defaultCenter addObserverForName:name object:object queue:nil usingBlock:^(NSNotification *note) {
+        DPDeleteFlow *current = weak;
+        if (current && current == DPActiveDelete) block(current);
+    }]];
 }
 
-// Done: lets go and puts Settings back, whether the delete happened, failed or was turned off.
 void DPFinishProfileDelete(BOOL closeSettings) {
-    for (id observer in DPObservers) [NSNotificationCenter.defaultCenter removeObserver:observer];
-    [DPObservers removeAllObjects];
-    NSWindow *settings = DPHiddenSettings;
-    DPHiddenSettings = DPSheetHost = nil;
+    DPDeleteFlow *flow = DPActiveDelete;
+    DPActiveDelete = nil;
+    for (id observer in flow.observers) [NSNotificationCenter.defaultCenter removeObserver:observer];
+    NSWindow *settings = flow.hiddenSettings;
     if (!settings || !DPSettingsHidden(settings)) return;
     // orderOut rather than close: Dia keeps this window's panes and toolbar, and closing it breaks them for the next open.
     if (closeSettings) [settings orderOut:nil];
@@ -44,7 +59,8 @@ static void DPCancelConfirmSheet(NSWindow *host, NSWindow *sheet) {
 
 // Turning the option off: cancel a confirmation that's up, which ends the delete.
 void DPEndProfileDelete(void) {
-    DPCancelConfirmSheet(DPSheetHost, DPConfirmSheet(DPSheetHost));
+    NSWindow *host = DPActiveDelete.host;
+    DPCancelConfirmSheet(host, DPConfirmSheet(host));
     DPFinishProfileDelete(YES);
 }
 
@@ -104,68 +120,82 @@ static BOOL DPSheetNames(NSWindow *sheet, NSString *name) {
     }) != nil;
 }
 
-static void DPWatchSheet(NSWindow *window, NSString *name, int tries) {
+static void DPWatchSheet(DPDeleteFlow *flow, int tries) {
+    if (flow != DPActiveDelete || flow.phase != DPDeleteWaitingForSheet) return;
+    NSWindow *window = flow.host;
     NSWindow *sheet = DPConfirmSheet(window);
-    if (!sheet && tries > 0) {
-        __weak NSWindow *weak = window;
+    if (!sheet && window && tries > 0) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            if (weak && DPSheetHost == weak) DPWatchSheet(weak, name, tries - 1);
+            DPWatchSheet(flow, tries - 1);
         });
         return;
     }
-    if (!sheet) return DPFinishProfileDelete(NO);  // No confirmation after all: leave Settings open to finish by hand.
-    if (!DPSheetNames(sheet, name)) {
-        // Dia is asking about someone else, so cancel it and give up rather than hide Settings behind it.
+    if (!sheet) return DPFinishProfileDelete(NO);
+    if (!DPSheetNames(sheet, flow.name)) {
         DPCancelConfirmSheet(window, sheet);
         return DPFinishProfileDelete(YES);
     }
-    __weak NSWindow *weak = window;
-    DPObserve(NSWindowDidEndSheetNotification, window, ^{ if (!DPConfirmSheet(weak)) DPFinishProfileDelete(YES); });
+    flow.phase = DPDeleteWatchingSheet;
+    DPObserve(flow, NSWindowDidEndSheetNotification, window, ^(DPDeleteFlow *current) {
+        if (!DPConfirmSheet(current.host)) DPFinishProfileDelete(YES);
+    });
 }
 
-// Dia builds Settings' list on the next pass, so give it two seconds of layout to have the rows.
-static void DPWaitForTable(NSWindow *settings, NSWindow *window, NSString *name, NSUInteger index, int tries) {
+static void DPWaitForTable(DPDeleteFlow *flow, int tries) {
+    if (flow != DPActiveDelete || flow.phase != DPDeleteReadingRows) return;
+    NSWindow *settings = flow.settings, *window = flow.host;
+    if (!settings || !window) return DPFinishProfileDelete(NO);
     [settings layoutIfNeeded];
     NSTableView *table = DPProfilesTable(settings);
     [table layoutSubtreeIfNeeded];
     if ((!table || table.numberOfRows == 0) && tries > 0) {
-        __weak NSWindow *weakSettings = settings, *weakWindow = window;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            if (weakWindow && DPSheetHost == weakWindow) DPWaitForTable(weakSettings, weakWindow, name, index, tries - 1);
+            DPWaitForTable(flow, tries - 1);
         });
         return;
     }
-    if (!table || !DPRowDeleteItem(window, settings, name, index)) return DPFinishProfileDelete(NO);
-    DPWatchSheet(window, name, 60);
+    flow.phase = DPDeleteWaitingForSheet;
+    if (!table || !DPRowDeleteItem(window, settings, flow.name, flow.index)) return DPFinishProfileDelete(NO);
+    DPWatchSheet(flow, 60);
 }
 
 void DPDeleteProfile(NSWindow *window, NSString *name, NSUInteger index, NSMenuItem *settingsItem) {
-    if (DPSheetHost || DPConfirmSheet(window)) return;
-    // Settings that's open, or in the Dock, stays as it is. Otherwise hide it before Dia shows it.
+    if (DPActiveDelete || DPConfirmSheet(window)) return;
     BOOL wasOpen = DPSettingsWindow(YES) != nil;
-    if (!wasOpen) DPHideSettings(DPSettingsWindow(NO));
-    DPOpeningHiddenSettings = !wasOpen;
-    [NSApp sendAction:settingsItem.action to:settingsItem.target from:settingsItem];
-    DPOpeningHiddenSettings = NO;
+    DPDeleteFlow *flow = [DPDeleteFlow new];
+    flow.phase = wasOpen ? DPDeleteOpeningSettings : DPDeleteOpeningHiddenSettings;
+    flow.host = window;
+    flow.name = name;
+    flow.index = index;
+    flow.observers = [NSMutableArray new];
+    DPActiveDelete = flow;
+    if (!wasOpen) {
+        flow.hiddenSettings = DPSettingsWindow(NO);
+        DPHideSettings(flow.hiddenSettings);
+    }
+    @try {
+        [NSApp sendAction:settingsItem.action to:settingsItem.target from:settingsItem];
+    } @catch (NSException *exception) {
+        DPFinishProfileDelete(NO);
+        @throw;
+    }
+    if (DPActiveDelete != flow) return;
     NSWindow *settings = DPSettingsWindow(NO);
-    if (!settings) return;
-    DPSheetHost = window;
+    if (!settings) return DPFinishProfileDelete(NO);
+    flow.phase = DPDeleteReadingRows;
+    flow.settings = settings;
     if (!wasOpen) {
         DPHideSettings(settings);
-        DPHiddenSettings = settings;
-        // Opened another way meanwhile (⌘, or the Window menu): it's the user's now.
-        __weak NSWindow *weakSettings = settings;
-        DPObserve(NSWindowDidBecomeKeyNotification, settings, ^{
-            DPShowSettings(weakSettings);
-            DPHiddenSettings = nil;
+        flow.hiddenSettings = settings;
+        DPObserve(flow, NSWindowDidBecomeKeyNotification, settings, ^(DPDeleteFlow *current) {
+            DPShowSettings(current.hiddenSettings);
+            current.hiddenSettings = nil;
+            if (current.phase == DPDeleteReadingRows) DPFinishProfileDelete(NO);
         });
     }
-    DPObserve(NSWindowWillCloseNotification, settings, ^{ DPFinishProfileDelete(YES); });
-    DPObserve(NSWindowWillCloseNotification, window, ^{ DPFinishProfileDelete(YES); });
+    DPObserve(flow, NSWindowWillCloseNotification, settings, ^(DPDeleteFlow *current) { DPFinishProfileDelete(YES); });
+    DPObserve(flow, NSWindowWillCloseNotification, window, ^(DPDeleteFlow *current) { DPFinishProfileDelete(YES); });
     // Dia puts the confirmation on the key window, and fills Settings' list on the next pass.
     [window makeKeyAndOrderFront:nil];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (DPSheetHost != window) return;
-        DPWaitForTable(settings, window, name, index, 40);
-    });
+    dispatch_async(dispatch_get_main_queue(), ^{ DPWaitForTable(flow, 40); });
 }
