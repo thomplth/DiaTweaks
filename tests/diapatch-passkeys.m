@@ -305,6 +305,31 @@ static void testPasskeyHostErrorPathsAndFDCleanup(void) {
     [fm removeItemAtPath:root error:nil];
 }
 
+static void testCancelBeforeTheHelperRegistersStillKillsAHelperThatIgnoresTerm(void) {
+    pid_t helper = fork();
+    if (helper == 0) {
+        signal(SIGTERM, SIG_IGN);
+        for (;;) pause();
+    }
+    usleep(100000);
+    gCancelled = 1;
+    registerHelper(helper);
+    int status = 0;
+    pid_t reaped = 0;
+    for (int i = 0; i < 60 && !reaped; i++) {
+        reaped = waitpid(helper, &status, WNOHANG);
+        if (!reaped) usleep(100000);
+    }
+    if (!reaped) {
+        kill(helper, SIGKILL);
+        waitpid(helper, NULL, 0);
+    }
+    gCancelled = 0;
+    gHelper = 0;
+    NSCAssert(reaped == helper && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+              @"a request cancelled before its helper registers escalates to SIGKILL (reaped=%d)", reaped);
+}
+
 static void writeInfoPlist(NSString *app, NSString *shortVersion, NSString *build) {
     NSString *path = [app stringByAppendingPathComponent:@"Contents/Info.plist"];
     [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
@@ -577,6 +602,7 @@ int main(int argc, char *argv[]) {
         testHelperMessageFraming();
         testSpawnEnvironmentOverrides();
         testPasskeyHostErrorPathsAndFDCleanup();
+        testCancelBeforeTheHelperRegistersStillKillsAHelperThatIgnoresTerm();
         puts("all diapatch passkeys hardening checks passed");
     }
     return 0;

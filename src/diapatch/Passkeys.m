@@ -129,6 +129,16 @@ static int bail(NSString *message, int status) {
 }
 
 // The extension holds our stdin open until it has the answer, so EOF means the page gave up.
+// Call with gHelperLock held. A helper still registered 3 s after SIGTERM gets SIGKILL.
+static void terminateHelper(pid_t helper) {
+    kill(helper, SIGTERM);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        pthread_mutex_lock(&gHelperLock);
+        if (gHelper == helper) kill(helper, SIGKILL);
+        pthread_mutex_unlock(&gHelperLock);
+    });
+}
+
 static void *watchForCancel(void *_) {
     char byte;
     for (ssize_t n;;) {
@@ -136,15 +146,9 @@ static void *watchForCancel(void *_) {
         if (n > 0 || (n < 0 && errno == EINTR)) continue;
         break;
     }
+    pthread_mutex_lock(&gHelperLock);
     gCancelled = 1;
-    pthread_mutex_lock(&gHelperLock);
-    pid_t helper = gHelper;
-    if (helper > 0) kill(helper, SIGTERM);
-    pthread_mutex_unlock(&gHelperLock);
-    if (helper <= 0) return NULL;
-    for (int i = 0; i < 30 && gHelper == helper; i++) usleep(100000);
-    pthread_mutex_lock(&gHelperLock);
-    if (gHelper == helper) kill(helper, SIGKILL);
+    if (gHelper > 0) terminateHelper(gHelper);
     pthread_mutex_unlock(&gHelperLock);
     return NULL;
 }
@@ -497,6 +501,13 @@ static void closeHelperStreams(void) {
     gFromHelper = gToHelper = NULL;
 }
 
+static void registerHelper(pid_t pid) {
+    pthread_mutex_lock(&gHelperLock);
+    gHelper = pid;
+    if (gCancelled) terminateHelper(pid);
+    pthread_mutex_unlock(&gHelperLock);
+}
+
 static void killHelper(pid_t pid) {
     pthread_mutex_lock(&gHelperLock);
     gHelper = 0;
@@ -542,10 +553,7 @@ int DPRunPasskeyHost(NSString *home) {
         close(lock);
         return bail(@"Couldn't start the passkey copy of Dia.", 1);
     }
-    pthread_mutex_lock(&gHelperLock);
-    gHelper = pid;
-    if (gCancelled) kill(pid, SIGTERM);
-    pthread_mutex_unlock(&gHelperLock);
+    registerHelper(pid);
     close(toHelper[0]);
     toHelper[0] = -1;
     close(fromHelper[1]);
