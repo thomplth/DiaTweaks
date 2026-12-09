@@ -58,12 +58,7 @@ BOOL DPAnyHidesOn(void) {
 // A layout pass asks about every view in a hide host, so a miss is remembered until its label, subviews or parent
 // changes; capsule buttons and upsell bars inspect inner controls or text that can mutate later, so they re-run.
 // An upsell bar re-runs after a hit too: Turn Off AI takes every bar, and its text decides the other rules later.
-static NSArray<NSValue *> *DPHiders(NSView *view) {
-    BOOL upsellBar = DPIsKind(view, DPDiaAppsUpsellBar);
-    NSArray<NSValue *> *cached = upsellBar ? nil : DPGet(view, &DPHidersKey);
-    if (cached) return cached;
-    DPCacheHidePatches();
-    DPShareLabel(view);
+static NSArray<NSValue *> *DPMatchHiders(NSView *view, BOOL upsellBar) {
     DPHideMiss *miss = DPGet(view, &DPHidersUnmatchedKey);
     uint32_t generation = atomic_load_explicit(&DPHidesGeneration, memory_order_relaxed);
     NSUInteger subviewCount = view.subviews.count;
@@ -71,10 +66,7 @@ static NSArray<NSValue *> *DPHiders(NSView *view) {
     NSString *label = nil;
     if (miss && miss->_generation == generation && miss->_subviews == subviewCount && miss->_superview == superview) {
         label = DPSharedLabel(view) ?: @"";
-        if ([miss->_label isEqualToString:label]) {
-            DPShareLabel(nil);
-            return nil;
-        }
+        if ([miss->_label isEqualToString:label]) return nil;
     }
     NSMutableArray<NSValue *> *hiders = nil;
     for (NSUInteger i = 0; i < DPHidePatchCount; i++) {
@@ -97,8 +89,20 @@ static NSArray<NSValue *> *DPHiders(NSView *view) {
         if (!upsellBar) DPSet(view, &DPHidersKey, hiders);
         if (miss) DPSet(view, &DPHidersUnmatchedKey, nil);
     }
-    DPShareLabel(nil);
     return hiders;
+}
+
+static NSArray<NSValue *> *DPHiders(NSView *view) {
+    BOOL upsellBar = DPIsKind(view, DPDiaAppsUpsellBar);
+    NSArray<NSValue *> *cached = upsellBar ? nil : DPGet(view, &DPHidersKey);
+    if (cached) return cached;
+    DPCacheHidePatches();
+    DPShareLabel(view);
+    @try {
+        return DPMatchHiders(view, upsellBar);
+    } @finally {
+        DPShareLabel(nil);
+    }
 }
 
 DPPatch *DPHider(NSView *view) {
@@ -108,6 +112,8 @@ DPPatch *DPHider(NSView *view) {
     return hiders.firstObject.pointerValue;
 }
 
+static DPPatch *DPMatchActiveHider(NSView *view);
+
 // Layout enforcement only needs an active hide rule; skipping off rules avoids running expensive predicates like Turn Off AI.
 static DPPatch *DPActiveHider(NSView *view) {
     if (DPTesting) {
@@ -115,20 +121,24 @@ static DPPatch *DPActiveHider(NSView *view) {
         return hider && hider->on ? hider : NULL;
     }
     if (!DPAnyHidesOn()) return NULL;
+    DPShareLabel(view);
+    @try {
+        return DPMatchActiveHider(view);
+    } @finally {
+        DPShareLabel(nil);
+    }
+}
+
+static DPPatch *DPMatchActiveHider(NSView *view) {
     BOOL upsellBar = DPIsKind(view, DPDiaAppsUpsellBar);
     uint32_t generation = atomic_load_explicit(&DPHidesGeneration, memory_order_relaxed);
     NSUInteger subviewCount = view.subviews.count;
     const void *superview = (__bridge const void *)view.superview;
-    DPShareLabel(view);
     DPHideMiss *cached = upsellBar ? nil : DPGet(view, &DPActiveHiderKey);
     NSString *label = nil;
     if (cached && cached->_generation == generation && cached->_subviews == subviewCount && cached->_superview == superview) {
         label = DPSharedLabel(view) ?: @"";
-        if ([cached->_label isEqualToString:label]) {
-            DPPatch *patch = cached->_patch;
-            DPShareLabel(nil);
-            return patch;
-        }
+        if ([cached->_label isEqualToString:label]) return cached->_patch;
     }
     DPPatch *found = NULL;
     for (NSUInteger i = 0; i < DPHideActivePatchCount; i++) {
@@ -150,7 +160,6 @@ static DPPatch *DPActiveHider(NSView *view) {
         cached->_label = [label copy];
         cached->_patch = found;
     }
-    DPShareLabel(nil);
     return found;
 }
 

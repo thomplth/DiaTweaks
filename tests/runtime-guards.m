@@ -163,6 +163,12 @@ static BOOL rejectsSlotNeighbour(const char *className, const char *lookup) {
     return !DPIsKind(object, lookup) && runtimeLookups == before + 1;
 }
 
+static BOOL DPThrowingHides(NSView *view) {
+    (void)DPHasLabel(view, @"anything");
+    [NSException raise:NSInternalInconsistencyException format:@"a hide rule threw"];
+    return NO;
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -451,6 +457,23 @@ int main(void) {
         if (savedDomain) setenv("DIATWEAKS_DOMAIN", savedDomain.UTF8String, 1);
         else unsetenv("DIATWEAKS_DOMAIN");
         [NSFileManager.defaultManager removeItemAtPath:domainFolder error:nil];
+
+        static DPPatch throwingHide = { .key = @"throwingHide", .title = @"Throwing Hide", .hides = DPThrowingHides };
+        DPPatch *const *savedPatches = DPPatches;
+        NSUInteger savedCount = DPPatchCount;
+        DPPatch *onlyThrowing[] = { &throwingHide };
+        DPPatches = onlyThrowing;
+        DPPatchCount = 1;
+        NSButton *labelled = [NSButton new];
+        labelled.accessibilityLabel = @"before";
+        @try {
+            DPHider(labelled);
+        } @catch (NSException *exception) {
+        }
+        labelled.accessibilityLabel = @"after";
+        expect([DPSharedLabel(labelled) isEqualToString:@"after"], @"a hide rule that throws doesn't leave its view's label memoised for later reads");
+        DPPatches = savedPatches;
+        DPPatchCount = savedCount;
     }
     if (!failures) printf("all runtime guard checks passed\n");
     return failures ? 1 : 0;
