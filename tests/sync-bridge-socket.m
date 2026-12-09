@@ -32,7 +32,9 @@ int main(void) {
         __block NSUInteger clients = 0;
         BOOL listening = DPBridgeListen(path, ^(NSDictionary *request, DPBridgeReply reply) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_global_queue(0, 0), ^{
-                reply(@{@"type": @"response", @"id": request[@"id"], @"ok": @YES});
+                NSDictionary *response = @{@"type": @"response", @"id": request[@"id"], @"ok": @YES};
+                reply(response);
+                if ([request[@"id"] isEqual:@"3"]) reply(response);
             });
         }, ^(NSUInteger count) { clients = count; });
         expect(listening, @"the bridge listens on a fresh socket path");
@@ -44,6 +46,14 @@ int main(void) {
         NSString *answer = readAll(fd);
         expect([answer containsString:@"\"id\":\"1\""] && [answer hasSuffix:@"\n"], @"a client that half-closes after its request still gets the response");
         expect(clients == 0, @"the bridge drops a half-closed client once its response is written");
+        close(fd);
+
+        fd = connectTo(path);
+        const char *repeated = "{\"id\":\"3\",\"method\":\"ping\"}\n";
+        write(fd, repeated, strlen(repeated));
+        shutdown(fd, SHUT_WR);
+        NSString *single = readAll(fd);
+        expect([single componentsSeparatedByString:@"\n"].count == 2, @"each request gets only one response even if its completion runs twice");
         close(fd);
 
         fd = connectTo(path);
