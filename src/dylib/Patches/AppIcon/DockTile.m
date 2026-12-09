@@ -1,8 +1,11 @@
 #import "AppIcon.h"
 #import <objc/message.h>
 
+typedef NS_ENUM(NSUInteger, DPDockTilePhase) { DPDockNative, DPDockCustom, DPDockHandingBack };
+
+static DPDockTilePhase DPDockPhase;
 static NSUInteger DPHandbacks;
-static BOOL DPSettingDockIcon, DPDrawsOwnTile;
+static BOOL DPSettingDockIcon;
 static NSString *const DPOwnTileKey = @"appIconOwnTile";
 
 // 0-2 default, 3-5 clear (3 auto, 5 dark), 6-8 tinted.
@@ -16,13 +19,17 @@ static unsigned DPIconStyle(void) {
 }
 
 static void DPSetTileImage(NSImage *image) {
+    BOOL wasSetting = DPSettingDockIcon;
     DPSettingDockIcon = YES;
-    NSApp.applicationIconImage = image;
-    if (!image) {
-        NSApp.dockTile.contentView = nil;
-        [NSApp.dockTile display];
+    @try {
+        NSApp.applicationIconImage = image;
+        if (!image) {
+            NSApp.dockTile.contentView = nil;
+            [NSApp.dockTile display];
+        }
+    } @finally {
+        DPSettingDockIcon = wasSetting;
     }
-    DPSettingDockIcon = NO;
 }
 
 static void DPDrawTile(void) {
@@ -33,25 +40,35 @@ static void DPDrawTile(void) {
     DPSetTileImage(style >= 3 && style <= 5 ? DPClearTile(icon, dark) : icon);
 }
 
+static void DPReturnToNativeTile(void) {
+    DPDockTilePhase previous = DPDockPhase;
+    DPDockPhase = DPDockNative;
+    [DPSettingsDefaults() removeObjectForKey:DPOwnTileKey];
+    if (previous != DPDockNative) DPSetTileImage(nil);
+}
+
 static void DPIconStyleDidChange(NSNotification *note) {
-    if (!DPDrawsOwnTile) return;
+    if (DPDockPhase == DPDockNative) return;
+    DPDockPhase = DPDockHandingBack;
     DPDrawTile();
     NSUInteger current = ++DPHandbacks;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC * 500), dispatch_get_main_queue(), ^{
-        if (current != DPHandbacks || !DPDrawsOwnTile) return;
-        DPDrawsOwnTile = NO;
-        [DPSettingsDefaults() removeObjectForKey:DPOwnTileKey];
-        DPSetTileImage(nil);
+        if (current == DPHandbacks && DPDockPhase == DPDockHandingBack) DPReturnToNativeTile();
     });
 }
 
 void DPDrawOwnTile(void) {
-    DPDrawsOwnTile = YES;
+    DPDockPhase = DPDockCustom;
     [DPSettingsDefaults() setBool:YES forKey:DPOwnTileKey];
     DPDrawTile();
 }
 
 BOOL DPOwnTileInDock(void) { return [DPSettingsDefaults() boolForKey:DPOwnTileKey]; }
+
+void DPResumeOwnTile(BOOL linked, BOOL enabled) {
+    if (!linked) return DPReturnToNativeTile();
+    if (enabled || DPOwnTileInDock()) dispatch_async(dispatch_get_main_queue(), ^{ DPDrawOwnTile(); });
+}
 
 static void DPDockTile_setContentView(NSDockTile *self, SEL _cmd, NSView *view) {
     if (!DPAppIcon.on || DPSettingDockIcon) DPCallOriginal(DPDockTile_setContentView, self, view);

@@ -355,6 +355,9 @@ check-passkeys-managers: build/passkeys-managers
 check: check-passkeys-managers
 .PHONY: check-passkeys-managers
 
+build/app-icon-tile: tests/app-icon-tile.m src/dylib/Patches/AppIcon/DockTile.m src/dylib/Patches/AppIcon/AppIcon.h $(S_HOOK) | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ tests/app-icon-tile.m $(S_HOOK)
+
 build/app-icon-signing: tests/app-icon-signing.m $(addprefix src/diapatch/,AppIcon.m IconCatalog.m TweakPrefs.m AppIcon.h IconCatalog.h TweakPrefs.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -framework Foundation -framework CoreGraphics -framework Security -o $@ tests/app-icon-signing.m $(addprefix src/diapatch/,AppIcon.m IconCatalog.m TweakPrefs.m)
 
@@ -674,7 +677,7 @@ check-delete-profile-menu: build/delete-profile-menu
 check: check-delete-profile-menu
 .PHONY: check-delete-profile-menu
 
-check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/discard-tab-tracking build/discard-contents build/discard-policy build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
+check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/discard-tab-tracking build/discard-contents build/discard-policy build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-tile build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
 	tests/tweaks-update
 	build/diapatch-tests
 	build/sync-bridge-journal
@@ -733,6 +736,7 @@ check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-
 	build/native-messaging
 	build/diapatch-passkeys
 	build/passkeys-origin
+	build/app-icon-tile
 	build/app-icon-signing
 	build/window-patches
 	build/pinned-tab-close-button
