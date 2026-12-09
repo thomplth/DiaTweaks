@@ -163,6 +163,8 @@ static BOOL rejectsSlotNeighbour(const char *className, const char *lookup) {
     return !DPIsKind(object, lookup) && runtimeLookups == before + 1;
 }
 
+static BOOL DPHidesTestFooterItem(NSView *view) { return [view.identifier isEqualToString:@"footer item"]; }
+
 static BOOL DPThrowingHides(NSView *view) {
     (void)DPHasLabel(view, @"anything");
     [NSException raise:NSInternalInconsistencyException format:@"a hide rule threw"];
@@ -282,6 +284,28 @@ int main(void) {
         sidebarCtrl.view = flipped;
         for (int i = 0; i < 20; i++) [sidebarCtrl viewDidLayout];
         expect(DPMayAdjust(footer), @"20 off-tweak sidebar layouts do not exhaust DPMayAdjust(footer)");
+        static DPPatch footerHide = { .key = @"footerHide", .on = YES, .hides = DPHidesTestFooterItem };
+        DPPatch *const *patchesBeforeFooter = DPPatches;
+        NSUInteger patchCountBeforeFooter = DPPatchCount;
+        DPPatch *footerPatches[] = { &footerHide };
+        DPPatches = footerPatches;
+        DPPatchCount = 1;
+        NSView *sidebarContent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 360)];
+        [flipped addSubview:sidebarContent];
+        NSView *item = [NSView new];
+        item.identifier = @"footer item";
+        [footer addSubview:item];
+        [sidebarCtrl viewDidLayout];
+        expect(footer.hidden && NSHeight(sidebarContent.frame) == 400, @"hiding all footer items extends the sidebar content");
+        [footer removeFromSuperview];
+        NSView *newFooter = [[footerCls alloc] initWithFrame:NSMakeRect(0, 360, 200, 40)];
+        [newFooter addSubview:[NSView new]];
+        [flipped addSubview:newFooter];
+        [sidebarCtrl viewDidLayout];
+        expect(!newFooter.hidden && NSHeight(sidebarContent.frame) == 360, @"replacing a collapsed footer restores the sidebar content");
+        DPPatches = patchesBeforeFooter;
+        DPPatchCount = patchCountBeforeFooter;
+
 
         expect(DPTabPlaces(@{ @1 : @"https://example.com" }) == nil, @"DPTabPlaces handles delegate without appleScriptWindows");
         DPRestorePlaces(nil, nil, @{ @"sessions" : @{}, @"order" : @[] });
