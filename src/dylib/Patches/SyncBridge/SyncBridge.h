@@ -3,6 +3,8 @@
 typedef void (^DPBridgeReply)(NSDictionary *response);
 typedef void (^DPBridgeRequest)(NSDictionary *request, DPBridgeReply reply);
 typedef void (^DPBridgeActionReply)(NSString *error);
+typedef NS_ENUM(NSInteger, DPBridgeOutcome) { DPBridgeExecuted, DPBridgeFailed, DPBridgeNotAttempted };
+typedef void (^DPBridgeCommandDone)(DPBridgeOutcome outcome, NSString *error);
 
 extern _Atomic(uint64_t) DPBridgeGeneration;
 extern NSString *const DPBridgeTrustedKey;
@@ -31,6 +33,13 @@ void DPBridgeMarkChanged(void);
 void DPBridgeInstallControls(void);
 void DPBridgeCancelControls(void);
 void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), DPBridgeActionReply reply);
+void DPBridgeRunJournaledCommand(NSString *commandID, BOOL canRetryInterrupted, void (^run)(DPBridgeCommandDone), DPBridgeActionReply reply);
+DPBridgeOutcome DPBridgeOutcomeOf(NSString *error);
+void DPBridgeLoadCommandResults(void);
+void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply);
+BOOL DPBridgeMayRequestWindow(NSTimeInterval now);
+void DPBridgeNoteWindowRequested(NSTimeInterval now);
+void DPBridgeForgetWindowRequest(void);
 BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply done);
 id DPBridgeProfileContext(NSString *profileID);
 BOOL DPBridgeSession(NSString *method, NSDictionary *params, BOOL trusted, DPBridgeReply reply, DPBridgeActionReply done);

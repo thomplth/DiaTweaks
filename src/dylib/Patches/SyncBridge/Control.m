@@ -34,7 +34,7 @@ extern BOOL DPBridgeHasRegularUserDataProfile(NSString *profileID);
 @property(nonatomic, copy) NSString *revealedProfileID;
 @property(nonatomic, strong) NSMutableOrderedSet<NSString *> *revealedGroups;
 @property(nonatomic, copy) NSString *(^describeFailure)(DPBridgeControlState *, NSString *);
-@property(nonatomic, copy) DPBridgeActionReply reply;
+@property(nonatomic, copy) DPBridgeCommandDone reply;
 @end
 
 @implementation DPBridgeControlState
@@ -43,8 +43,8 @@ extern BOOL DPBridgeHasRegularUserDataProfile(NSString *profileID);
 static void DPBridgeRestoreAncestors(DPBridgeControlState *state);
 static NSMutableSet<DPBridgeControlState *> *DPBridgeActiveControls;
 
-static void DPBridgeFinish(DPBridgeControlState *state, NSString *error) {
-    DPBridgeActionReply reply = state.reply;
+static void DPBridgeSettle(DPBridgeControlState *state, DPBridgeOutcome outcome, NSString *error) {
+    DPBridgeCommandDone reply = state.reply;
     if (!reply) return;
     state.reply = nil;
     [DPBridgeActiveControls removeObject:state];
@@ -54,22 +54,31 @@ static void DPBridgeFinish(DPBridgeControlState *state, NSString *error) {
         if (state.mutated) DPBridgeMarkChanged();
     }
     state.cancelled = YES;
-    reply(error);
+    reply(outcome, error);
+}
+
+static void DPBridgeFinish(DPBridgeControlState *state, NSString *error) {
+    DPBridgeSettle(state, error ? DPBridgeFailed : DPBridgeExecuted, error);
+}
+
+// An action stopped before it changed anything can run again under the same commandId; one stopped halfway can't.
+static void DPBridgeAbandon(DPBridgeControlState *state, NSString *error) {
+    DPBridgeSettle(state, state.mutated ? DPBridgeFailed : DPBridgeNotAttempted, error);
 }
 
 void DPBridgeCancelControls(void) {
     for (DPBridgeControlState *state in DPBridgeActiveControls.allObjects)
-        DPBridgeFinish(state, @"Sync Bridge is disabled");
+        DPBridgeAbandon(state, @"Sync Bridge is disabled");
 }
 
 static BOOL DPBridgeCanContinue(DPBridgeControlState *state) {
     if (state.cancelled || !state.reply) return NO;
     if (DPBridgeGeneration != state.generation) {
-        DPBridgeFinish(state, @"Sync Bridge is disabled");
+        DPBridgeAbandon(state, @"Sync Bridge is disabled");
         return NO;
     }
     if (DPBridgeNow() < state.deadline) return YES;
-    DPBridgeFinish(state, @"Dia did not complete the action");
+    DPBridgeAbandon(state, @"Dia did not complete the action");
     return NO;
 }
 
@@ -786,101 +795,6 @@ static void DPBridgeControlGroup(DPBridgeControlState *state, DPBridgeAction act
     DPBridgeFinish(state, @"Dia could not read groups in this profile");
 }
 
-static NSMutableDictionary<NSString *, NSDictionary *> *DPBridgeCommandResults;
-static NSMutableDictionary<NSString *, NSMutableArray<DPBridgeActionReply> *> *DPBridgePendingCommands;
-
-static NSString *DPBridgeCommandResultsPath(void) {
-    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/DiaPatches/command-outcomes.json"];
-}
-
-static BOOL DPBridgeSaveCommandResults(void) {
-    NSError *error = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:DPBridgeCommandResults options:0 error:&error];
-    if (data && [data writeToFile:DPBridgeCommandResultsPath() options:NSDataWritingAtomic error:&error]) return YES;
-    NSLog(@"DiaPatches: could not save bridge command outcomes: %@", error.localizedDescription);
-    return NO;
-}
-
-static BOOL DPBridgePruneCommandResults(void) {
-    NSTimeInterval cutoff = NSDate.date.timeIntervalSince1970 - 900;
-    NSUInteger count = DPBridgeCommandResults.count;
-    for (NSString *commandID in DPBridgeCommandResults.allKeys) {
-        NSDictionary *result = DPBridgeCommandResults[commandID];
-        if (!DPBridgePendingCommands[commandID] && [result[@"timestamp"] doubleValue] < cutoff)
-            [DPBridgeCommandResults removeObjectForKey:commandID];
-    }
-    return count != DPBridgeCommandResults.count;
-}
-
-void DPBridgeLoadCommandResults(void) {
-    if (DPBridgeCommandResults) return;
-    DPBridgeCommandResults = [NSMutableDictionary new];
-    DPBridgePendingCommands = [NSMutableDictionary new];
-    NSData *data = [NSData dataWithContentsOfFile:DPBridgeCommandResultsPath()];
-    id stored = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (![stored isKindOfClass:NSDictionary.class]) return;
-    for (NSString *commandID in stored) {
-        id entry = stored[commandID];
-        if (!commandID.length || ![entry isKindOfClass:NSDictionary.class] || ![entry[@"timestamp"] isKindOfClass:NSNumber.class]) continue;
-        if ([@[@"executed", @"in_progress"] containsObject:entry[@"status"] ?: @""]) {
-            DPBridgeCommandResults[commandID] = @{@"status": entry[@"status"], @"timestamp": entry[@"timestamp"]};
-        } else if ([entry[@"status"] isEqual:@"failed"] && [entry[@"error"] isKindOfClass:NSString.class]) {
-            DPBridgeCommandResults[commandID] = @{@"status": @"failed", @"error": entry[@"error"], @"timestamp": entry[@"timestamp"]};
-        }
-    }
-    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
-}
-
-void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply) {
-    DPBridgeLoadCommandResults();
-    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
-    NSDictionary *result = DPBridgeCommandResults[commandID];
-    NSMutableDictionary *status = [@{@"state": result[@"status"] ?: @"unknown"} mutableCopy];
-    status[@"error"] = result[@"error"];
-    if ([result[@"status"] isEqual:@"in_progress"]) status[@"isRunning"] = @((BOOL)(DPBridgePendingCommands[commandID] != nil));
-    reply(status);
-}
-
-static void DPBridgeRunJournaledCommand(NSString *commandID, BOOL canRetryInterrupted,
-                                          void (^run)(DPBridgeActionReply), DPBridgeActionReply reply) {
-    if (!commandID.length) return run(reply);
-    DPBridgeLoadCommandResults();
-    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
-    NSDictionary *result = DPBridgeCommandResults[commandID];
-    NSMutableArray *replies = DPBridgePendingCommands[commandID];
-    if (replies) {
-        [replies addObject:[reply copy]];
-        return;
-    }
-    if (result && ![result[@"status"] isEqual:@"in_progress"]) return reply(result[@"error"]);
-    if (result && !canRetryInterrupted) return reply(@"retryable: command outcome pending");
-    DPBridgeCommandResults[commandID] = @{@"status": @"in_progress", @"timestamp": @(NSDate.date.timeIntervalSince1970)};
-    if (!DPBridgeSaveCommandResults()) {
-        DPBridgeCommandResults[commandID] = result;
-        return reply(@"retryable: command journal unavailable");
-    }
-    replies = [NSMutableArray arrayWithObject:[reply copy]];
-    DPBridgePendingCommands[commandID] = replies;
-    run(^(NSString *error) {
-        [DPBridgePendingCommands removeObjectForKey:commandID];
-        if ([error hasPrefix:@"retryable: "]) {
-            DPBridgeCommandResults[commandID] = result;
-        } else {
-            NSMutableDictionary *completed = [@{@"status": error ? @"failed" : @"executed",
-                                                @"timestamp": @(NSDate.date.timeIntervalSince1970)} mutableCopy];
-            completed[@"error"] = error;
-            DPBridgeCommandResults[commandID] = completed;
-        }
-        DPBridgePruneCommandResults();
-        DPBridgeSaveCommandResults();
-        for (DPBridgeActionReply send in replies) send(error);
-    });
-}
-
-void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), DPBridgeActionReply reply) {
-    DPBridgeRunJournaledCommand(commandID, NO, run, reply);
-}
-
 static __weak id DPBridgeArcApplication;
 
 static NSInteger DPBridgeInitializeArcApplication(id self, SEL _cmd, id configuration) {
@@ -1011,7 +925,9 @@ static void DPBridgeAddBookmark(NSDictionary<NSString *, NSString *> *params, DP
 
 BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply reply) {
     if ([method isEqualToString:@"addBookmark"]) {
-        DPBridgeRunJournaledCommand(params[@"commandId"], YES, ^(DPBridgeActionReply done) { DPBridgeAddBookmark(params, done); }, reply);
+        DPBridgeRunJournaledCommand(params[@"commandId"], YES, ^(DPBridgeCommandDone done) {
+            DPBridgeAddBookmark(params, ^(NSString *error) { done(DPBridgeOutcomeOf(error), error); });
+        }, reply);
         return YES;
     }
     static NSArray *methods;
@@ -1019,12 +935,12 @@ BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *par
     NSUInteger action = [methods indexOfObject:method];
     if (action == NSNotFound) return NO;
     uint64_t startGen = DPBridgeGeneration;
-    DPBridgeRunCommand(params[@"commandId"], ^(DPBridgeActionReply done) {
+    DPBridgeRunJournaledCommand(params[@"commandId"], NO, ^(DPBridgeCommandDone done) {
         NSString *windowID = params[@"windowId"];
-        if (!windowID.length) return done(@"windowId is required");
+        if (!windowID.length) return done(DPBridgeFailed, @"windowId is required");
         id scriptWindow = DPBridgeScriptWindow(windowID);
         NSWindow *window = DPBridgeWindow(windowID);
-        if (!scriptWindow || !DPBridgeWindowIsRegular(scriptWindow, window)) return done(@"Dia window not found");
+        if (!scriptWindow || !DPBridgeWindowIsRegular(scriptWindow, window)) return done(DPBridgeFailed, @"Dia window not found");
         DPBridgeControlState *state = [DPBridgeControlState new];
         state.generation = startGen;
         state.deadline = DPBridgeNow() + 5;
