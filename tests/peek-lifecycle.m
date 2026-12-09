@@ -153,6 +153,26 @@ CAMetalLayer *DPProgressShaderLayer(void) { return nil; }
 void DPProgressColors(NSView *pane, NSString *choice, simd_float3 *primary, simd_float3 *secondary) {}
 void DPDrawProgressShader(CAMetalLayer *layer, CGFloat progress, CGFloat cycle, simd_float3 primary, simd_float3 secondary) {}
 
+DPPatch DPHideToolbar, DPRevealToolbarOnHover;
+NSNotificationName const DPPatchesDidChangeNotification = @"DPPeekTestPatchesChanged";
+BOOL DPKeptInPlace(NSView *pane) { return NO; }
+BOOL DPPeekEditingAddress(NSView *address) { return NO; }
+NSView *DPPeekToolbarAddress(NSView *toolbar) { return nil; }
+NSView *DPPeekToolbarFor(id page) { return [NSView new]; }
+void DPPeekEditAddress(NSView *address) {}
+const CGFloat DPPeekToolbarHeight = 30;
+#define DPPeekAddToolbar DPTestRealAddToolbar
+#define DPPeekToolbarInset DPTestRealToolbarInset
+#define DPPeekPlaceToolbar DPTestRealPlaceToolbar
+#define DPPeekEditToolbarAddress DPTestRealEditToolbarAddress
+#import "Patches/Peek/ToolbarRules.m"
+#undef DPPeekAddToolbar
+#undef DPPeekToolbarInset
+#undef DPPeekPlaceToolbar
+#undef DPPeekEditToolbarAddress
+void DPRemoveProgressLine(NSView *pane) {}
+void DPShowProgressLine(NSView *pane, CGFloat fraction) {}
+void DPFinishProgressLine(NSView *pane) {}
 #import "Patches/Peek/Glow.m"
 #import "Patches/Peek/Tab.m"
 #import "Patches/Peek/Selection.m"
@@ -217,6 +237,18 @@ int main(void) {
         DPPeekTestWindow *window = [[DPPeekTestWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
                                                                        styleMask:NSWindowStyleMaskTitled
                                                                          backing:NSBackingStoreBuffered defer:NO];
+        DPPeekBarZone *zone = [DPPeekBarZone new];
+        [window.contentView addSubview:zone];
+        zone.revealed = YES;
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
+        CHECK(zone.reveal > 0 && zone.reveal < 1, "a toolbar that is sliding has a fractional reveal");
+        [zone removeFromSuperview];
+        [window.contentView addSubview:zone];
+        zone.revealed = YES;
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+        CHECK(zone.reveal == 1, "a toolbar detached while sliding finishes at its reveal target");
+        [zone removeFromSuperview];
+
         DPFakePeekPage *glowPage = [DPFakePeekPage new];
         DPPeekGlow *glow = (DPPeekGlow *)DPPeekGlowFor(glowPage);
         glow.frame = NSMakeRect(0, 0, 200, 24);
