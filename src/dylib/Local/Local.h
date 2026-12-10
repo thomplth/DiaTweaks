@@ -1,5 +1,10 @@
 #import "StdPatch/StdPatch.h"
 
+typedef NS_ENUM(NSInteger, DPLocalStatus) { DPLocalStatusFailed, DPLocalStatusLoaded, DPLocalStatusReady, DPLocalStatusIncompatible };
+DPLocalStatus DPLocalStatusOf(NSDictionary *record);
+NSString *DPLocalStatusName(DPLocalStatus status);
+static inline BOOL DPLocalStatusBuilt(DPLocalStatus status) { return status == DPLocalStatusLoaded || status == DPLocalStatusReady; }
+
 NSUInteger DPLocalLoad(void);
 DPPatch **DPLocalPatches(void);
 void DPLocalRepairLinks(void);

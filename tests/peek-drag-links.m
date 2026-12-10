@@ -140,8 +140,8 @@ static DPPeekZone *Drag(NSURL *url) {
                                     windowNumber:gView.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
     [gView beginDraggingSessionWithItems:@[ item ] event:event source:(id<NSDraggingSource>)gView];
     // The pointer is still down in a real drag; the release timer would otherwise take the test's idle mouse as let go.
-    [DPZoneRelease invalidate];
-    return (DPPeekZone *)DPZonePanel.contentView;
+    [DPCurrentZone.releaseTimer invalidate];
+    return (DPPeekZone *)DPCurrentZone.panel.contentView;
 }
 
 static BOOL Drop(DPPeekZone *zone, NSURL *url, BOOL onCard) {
@@ -256,7 +256,7 @@ static void TestDropRouting(void) {
     CHECK(zone && !Drop(zone, gLink, NO) && gMadePages == 0 && gDelegate.adoptions == 0 && gOpenedDragged == 0, "a drop off the card opens nothing");
     int ends = gView.ends;
     [gView draggingSession:(NSDraggingSession *)[DPFakeSession new] endedAtPoint:NSZeroPoint operation:NSDragOperationNone];
-    CHECK(gView.ends == ends + 1 && DPZonePanel == nil, "and the card hides when the drag ends, after Chromium hears of it");
+    CHECK(gView.ends == ends + 1 && DPCurrentZone.phase == DPDragZoneFading, "and the card hides when the drag ends, after Chromium hears of it");
 
     Reset();
     DPPeek.on = YES;

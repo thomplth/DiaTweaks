@@ -192,7 +192,7 @@ static void DPSetRowControlsEnabled(NSView *view, BOOL enabled) {
 }
 
 - (void)sync {
-    BOOL running = !DPSafeMode && !DPPaused && !DPPausedAtLaunch;
+    BOOL running = DPHooksLive();
     for (DPPatchSwitch *toggle in _switches) [toggle sync];
     for (NSPopUpButton *picker in _pickers) {
         DPPatch *patch = [DPGet(picker, &DPChoicePatchKey) pointerValue] ?: _patch;

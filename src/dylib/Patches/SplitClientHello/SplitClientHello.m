@@ -1,9 +1,17 @@
+#import "Patches/Common/RelaunchGate.h"
 #import "SplitClientHello.h"
 #import "Updates/Updates.h"
 #include <libproc.h>
 #include <sys/sysctl.h>
 
-static BOOL gInProcess;
+typedef NS_ENUM(NSUInteger, DPSplitMode) { DPSplitNotRequested, DPSplitRequestedInProcess, DPSplitFoundHelper };
+static DPSplitMode DPSplitLaunchMode;
+
+static void DPDisableUnsupportedSplit(DPPatch *patch) {
+    patch->unavailable = YES;
+    DPSetPatch(patch, NO, NO);
+    [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
+}
 
 static BOOL DPNetworkServiceInHelper(void) {
     pid_t children[512];
@@ -18,30 +26,32 @@ static BOOL DPNetworkServiceInHelper(void) {
     return NO;
 }
 
-static void DPCheckInProcess(void) {
-    if (!gInProcess || !DPNetworkServiceInHelper()) return;
+static void DPCheckInProcess(BOOL helperRunning) {
+    if (DPSplitLaunchMode != DPSplitRequestedInProcess || !helperRunning) return;
     NSLog(@"DiaPatches: Split TLS ClientHello is off: this Dia keeps its network service in a helper");
-    gInProcess = NO;
-    DPSplitClientHello.unavailable = YES;
-    DPSetPatch(&DPSplitClientHello, NO, NO);
-    [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
+    DPSplitLaunchMode = DPSplitFoundHelper;
+    atomic_store_explicit(&DPSplitting, false, memory_order_release);
+    if (DPSplitClientHello.on) DPDisableUnsupportedSplit(&DPSplitClientHello);
 }
 
 static void DPInstallSplitClientHello(void) {
     DPInstallSplitSend();
-    gInProcess = DPSplitClientHello.on;
-    atomic_store_explicit(&DPSplitting, gInProcess, memory_order_release);
-    if (!gInProcess) {
+    BOOL requested = DPSplitClientHello.on;
+    DPSplitLaunchMode = requested ? DPSplitRequestedInProcess : DPSplitNotRequested;
+    atomic_store_explicit(&DPSplitting, requested, memory_order_release);
+    if (!requested) {
         DPDropLaunchFlag(@"--enable-features=NetworkServiceInProcess2");
         return;
     }
     DPAddLaunchFlag(@"--enable-features=NetworkServiceInProcess2");
-    DPOnLaunch(^{ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ DPCheckInProcess(); }); });
+    DPOnLaunch(^{ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ DPCheckInProcess(DPNetworkServiceInHelper()); }); });
 }
 
 static void DPApplySplitClientHello(DPPatch *patch) {
-    atomic_store_explicit(&DPSplitting, patch->on && gInProcess, memory_order_release);
-    if (DPTesting || patch->on == gInProcess || patch->on != DPSavedOn(patch)) return;
+    BOOL inProcess = DPSplitLaunchMode == DPSplitRequestedInProcess;
+    atomic_store_explicit(&DPSplitting, patch->on && inProcess, memory_order_release);
+    if (DPSplitLaunchMode == DPSplitFoundHelper && patch->on) return DPDisableUnsupportedSplit(patch);
+    if (DPTesting || DPRelaunchGateFor(patch, inProcess) != DPRelaunchPending) return;
     NSAlert *alert = [NSAlert new];
     alert.messageText = patch->on ? @"Relaunch Dia to split ClientHellos" : @"Relaunch Dia to sandbox its network service again";
     alert.informativeText = patch->on ? @"Until then, Dia sends them whole. After, its network code runs outside its sandbox." : @"Until then, its network code keeps running outside its sandbox.";

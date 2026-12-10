@@ -2,6 +2,8 @@
 #import "AgentWriter.h"
 #include <sys/socket.h>
 
+typedef NS_ENUM(NSUInteger, DPAgentFramePhase) { DPAgentBetweenFrames, DPAgentBufferingFrame, DPAgentPassingFrame };
+
 NSUInteger DPAgentFrameLimit = 4 * 1024 * 1024;
 
 // Filters see the frame only for the call, as it is reused for the next one.
@@ -26,7 +28,7 @@ static void DPForwardAgent(int source, DPAgentWriter *destination, DPAgentWriter
         [sender write:frame.bytes length:frame.length];
     };
     NSArray *filters = nil;
-    BOOL inFrame = NO, passing = NO;
+    DPAgentFramePhase phase = DPAgentBetweenFrames;
     char bytes[32768];
     for (;;) @autoreleasepool {
         ssize_t got = read(source, bytes, sizeof bytes);
@@ -35,18 +37,17 @@ static void DPForwardAgent(int source, DPAgentWriter *destination, DPAgentWriter
         for (const char *part = bytes, *end = bytes + got; part < end;) {
             const char *newline = memchr(part, '\n', end - part);
             const char *stop = newline ? newline + 1 : end;
-            if (!inFrame) {
-                inFrame = YES;
+            if (phase == DPAgentBetweenFrames) {
                 filters = DPAgentFilterCount(requests) ? DPAgentFilters(requests) : @[];
-                passing = !filters.count;
+                phase = filters.count ? DPAgentBufferingFrame : DPAgentPassingFrame;
             }
-            if (!passing && line.length + (NSUInteger)(stop - part) > DPAgentFrameLimit) {
+            if (phase == DPAgentBufferingFrame && line.length + (NSUInteger)(stop - part) > DPAgentFrameLimit) {
                 if (line.length && ![destination write:line.bytes length:line.length]) return;
                 if (line.length > 65536) line = [NSMutableData new];
                 else line.length = 0;
-                passing = YES;
+                phase = DPAgentPassingFrame;
             }
-            if (passing) {
+            if (phase == DPAgentPassingFrame) {
                 if (![destination write:part length:stop - part]) return;
             } else {
                 [line appendBytes:part length:newline ? newline - part : stop - part];
@@ -60,14 +61,15 @@ static void DPForwardAgent(int source, DPAgentWriter *destination, DPAgentWriter
                 }
             }
             if (newline) {
-                inFrame = NO;
+                phase = DPAgentBetweenFrames;
+                filters = nil;
                 if (line.length > 65536) line = [NSMutableData new];
                 else line.length = 0;
             }
             part = stop;
         }
     }
-    if (inFrame && !passing && line.length) [destination write:line.bytes length:line.length];
+    if (phase == DPAgentBufferingFrame && line.length) [destination write:line.bytes length:line.length];
 }
 
 void DPRelayAgentConnection(int client, int backend) {

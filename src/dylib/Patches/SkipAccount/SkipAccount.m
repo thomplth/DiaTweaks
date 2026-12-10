@@ -1,3 +1,4 @@
+#import "Patches/Common/RelaunchGate.h"
 #import "Startup.h"
 #import "Updates/Updates.h"
 
@@ -57,7 +58,7 @@ static void DPInstallSkipAccount(void) {
 }
 
 static void DPApplySkipAccount(DPPatch *patch) {
-    if (DPTesting || patch->on == gSkipping || patch->on != DPSavedOn(patch) || DPSkipAccountProblem(patch)) return;
+    if (DPTesting || DPRelaunchGateFor(patch, gSkipping) != DPRelaunchPending || DPSkipAccountProblem(patch)) return;
     NSAlert *alert = [NSAlert new];
     alert.messageText = patch->on ? @"Relaunch Dia to skip account sign-in" : @"Relaunch Dia to use account sign-in";
     [alert addButtonWithTitle:@"Relaunch"];

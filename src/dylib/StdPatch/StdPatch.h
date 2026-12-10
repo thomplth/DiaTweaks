@@ -241,3 +241,8 @@ void DPOnQuit(void (^block)(void));
 NSMenuItem *DPMenuItem(NSString *title, void (^action)(void));
 NSMenuItem *DPAddMenuItem(NSString *menu, NSString *title, void (^action)(void));
 void DPOnMenuItem(NSString *menu, NSString *titlePrefix, void (^action)(void));
+
+// Runs `show`, which makes Dia build a context menu and pop it up, and returns that menu instead of showing it.
+NSMenu *DPCaptureMenu(void (^show)(void));
+// For NSMenu pop-up hooks: YES when DPCaptureMenu is running and took `menu`, so the hook must not show it.
+BOOL DPCaptureShownMenu(NSMenu *menu);

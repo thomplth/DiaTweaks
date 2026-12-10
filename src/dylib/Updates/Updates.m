@@ -50,11 +50,13 @@ BOOL DPCLITrusted(void) {
 #endif
 }
 
-static BOOL DPLaunchCLI(NSArray<NSString *> *args) {
+static NSTask *DPLaunchCLITask(NSArray<NSString *> *args) {
     NSTask *task = DPCLITask(args);
     task.standardOutput = task.standardError = NSFileHandle.fileHandleWithNullDevice;
-    return DPCLITrusted() && [task launchAndReturnError:nil];
+    return DPCLITrusted() && [task launchAndReturnError:nil] ? task : nil;
 }
+
+static BOOL DPLaunchCLI(NSArray<NSString *> *args) { return DPLaunchCLITask(args) != nil; }
 
 static NSDictionary *DPUpdateEntry(NSDictionary *found, NSString *part) {
     id entry = found[part];
@@ -84,7 +86,10 @@ static NSString *DPReasonIn(NSData *data) {
     return line.length ? line : nil;
 }
 
-static BOOL DPHandedOff;
+static DPHandoff DPHandoffNow;
+static NSTask *DPHandoffTask;
+
+DPHandoff DPHandoffPhase(void) { return DPHandoffNow; }
 
 void DPRunCLIReporting(NSArray<NSString *> *args, void (^completion)(NSString *output, NSString *reason)) {
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
@@ -116,21 +121,71 @@ void DPRunCLI(NSArray<NSString *> *args, void (^completion)(NSString *output)) {
     DPRunCLIReporting(args, ^(NSString *output, NSString *reason) { if (completion) completion(output); });
 }
 
-void DPHandOffAndQuit(NSArray<NSString *> *args) {
-    if (DPHandedOff) return;
-    if (!DPLaunchCLI([args arrayByAddingObjectsFromArray:@[@"--wait", @(getpid()).stringValue, @"--relaunch"]])) return;
-    DPHandedOff = YES;
+static void DPRequestHandOff(NSArray<NSString *> *args) {
+    NSTask *task = DPLaunchCLITask([args arrayByAddingObjectsFromArray:@[@"--wait", @(getpid()).stringValue, @"--relaunch"]]);
+    if (!task) {
+        DPHandoffNow = DPHandoffIdle;
+        return;
+    }
+    DPHandoffNow = DPHandoffRequested;
+    DPHandoffTask = task;
+    // diapatch gives up waiting after a minute, so Dia still running then means the quit was cancelled.
+    task.terminationHandler = ^(NSTask *ended) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (DPHandoffTask != ended) return;
+            DPHandoffTask = nil;
+            DPHandoffNow = DPHandoffIdle;
+        });
+    };
     [NSApp terminate:nil];
 }
 
+void DPHandOffAndQuit(NSArray<NSString *> *args) {
+    if (DPHandoffNow != DPHandoffIdle) return;
+    DPRequestHandOff(args);
+}
+
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args) {
+    if (DPHandoffNow != DPHandoffIdle) return;
+    DPHandoffNow = DPHandoffPreparing;
+    DPRunCLI(preparation, ^(NSString *output) { DPRequestHandOff(args); });
+}
+
+typedef NS_ENUM(NSInteger, DPPartPhase) { DPPartIdle, DPPartDownloading, DPPartVerifying, DPPartFailed, DPPartUnpatchable };
+typedef NS_ENUM(NSInteger, DPPretend) { DPPretendNone, DPPretendAvailable, DPPretendDownloading, DPPretendStaged };
+typedef NS_ENUM(NSInteger, DPCheckPhase) { DPCheckIdle, DPCheckRunning, DPCheckRunningThenRecheck };
+
+@interface DPPartState : NSObject
+@property (nonatomic) DPPartPhase phase;
+@property (nonatomic, copy) NSString *reason;
+@property (nonatomic, readonly) NSMutableArray<void (^)(void)> *waiters;
+@property (nonatomic) DPPretend pretend;
+@property (nonatomic) NSDate *pretendSince;
+@end
+
+@implementation DPPartState
+- (instancetype)init {
+    if ((self = [super init])) _waiters = [NSMutableArray new];
+    return self;
+}
+
+- (BOOL)busy { return self.phase == DPPartDownloading || self.phase == DPPartVerifying; }
+
+- (void)settle:(DPPartPhase)phase reason:(NSString *)reason {
+    NSArray<void (^)(void)> *waiting = [self.waiters copy];
+    [self.waiters removeAllObjects];
+    self.phase = phase;
+    self.reason = reason;
+    for (void (^block)(void) in waiting) block();
+}
+@end
+
 @implementation DPUpdates {
-    NSMutableDictionary<NSString *, NSMutableArray *> *_whenDownloaded;
-    NSMutableArray *_checked, *_recheck;
-    NSMutableDictionary<NSString *, NSString *> *_failed;
-    NSString *_unpatchable;
+    NSDictionary<NSString *, DPPartState *> *_parts;
+    DPCheckPhase _check;
+    NSMutableArray<void (^)(void)> *_checked;
     NSTimer *_progress;
     NSDictionary *_found;
-    NSMutableDictionary<NSString *, id> *_pretend;
     CFTimeInterval _lastAutoCheck;
 }
 
@@ -143,20 +198,19 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {
 
 - (instancetype)init {
     if (!(self = [super init])) return nil;
-    _whenDownloaded = [NSMutableDictionary new];
+    _parts = @{ DPDia : [DPPartState new], DPTweaks : [DPPartState new] };
     _checked = [NSMutableArray new];
-    _recheck = [NSMutableArray new];
-    _failed = [NSMutableDictionary new];
-    _pretend = [NSMutableDictionary new];
     return self;
 }
 
 - (void)changed { [NSNotificationCenter.defaultCenter postNotificationName:DPUpdatesDidChangeNotification object:self]; }
 
+- (BOOL)checking { return _check != DPCheckIdle; }
+
 - (void)check:(void (^)(void))done {
     if (done) [_checked addObject:[done copy]];
-    if (_checking) return;
-    _checking = YES;
+    if (_check != DPCheckIdle) return;
+    _check = DPCheckRunning;
     [self changed];
     DPRunCLI(@[@"check", @"--json"], ^(NSString *output) {
         NSData *json = [output dataUsingEncoding:NSUTF8StringEncoding];
@@ -169,39 +223,49 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {
                 if (entry) parsed[part] = entry;
             }
         }
+        BOOL recheck = self->_check == DPCheckRunningThenRecheck;
         self->_found = parsed;
-        for (NSString *part in DPParts())
-            if ([self staged:part]) [self->_failed removeObjectForKey:part];
-        NSString *unpatchable = DPUpdateEntry(self->_found, DPDia)[@"unpatchable"];
-        if ([unpatchable isKindOfClass:NSString.class]) {
-            if (!self->_failed[DPDia] && !self->_whenDownloaded[DPDia]) self->_failed[DPDia] = self->_unpatchable = unpatchable;
-        } else if (self->_unpatchable && [self->_failed[DPDia] isEqualToString:self->_unpatchable]) {
-            [self->_failed removeObjectForKey:DPDia];
-            self->_unpatchable = nil;
-        }
-        self->_checking = NO;
+        self->_check = DPCheckIdle;
         NSArray *waiting = [self->_checked copy];
         [self->_checked removeAllObjects];
-        NSArray *recheck = self->_recheck.count ? [self->_recheck copy] : nil;
-        [self->_recheck removeAllObjects];
+        if (recheck) {
+            [self changed];
+            for (void (^block)(void) in waiting) block();
+            return [self check:nil];
+        }
+        [self settleAfterCheck];
         [self changed];
         for (void (^block)(void) in waiting) block();
-        if (recheck) {
-            [self->_checked addObjectsFromArray:recheck];
-            [self check:nil];
-        }
     });
 }
 
+- (void)settleAfterCheck {
+    for (NSString *part in DPParts()) {
+        DPPartState *state = _parts[part];
+        if ([self staged:part]) {
+            if (state.phase != DPPartIdle && state.phase != DPPartDownloading) [state settle:DPPartIdle reason:nil];
+            continue;
+        }
+        if (state.phase == DPPartVerifying) [state settle:DPPartFailed reason:@"The download finished, but it isn’t ready to install."];
+    }
+    DPPartState *dia = _parts[DPDia];
+    NSString *unpatchable = DPUpdateEntry(_found, DPDia)[@"unpatchable"];
+    if ([unpatchable isKindOfClass:NSString.class]) {
+        if (dia.phase == DPPartIdle || dia.phase == DPPartUnpatchable) [dia settle:DPPartUnpatchable reason:unpatchable];
+    } else if (dia.phase == DPPartUnpatchable) {
+        [dia settle:DPPartIdle reason:nil];
+    }
+}
+
 - (void)checkAutomatically:(void (^)(void))done {
-    if (DPPaused || DPSafeMode || DPPausedAtLaunch) {
+    if (!DPHooksLive()) {
         if (done) done();
         return;
     }
     // Home asks on every visit and launch asks once, so one check a minute covers both.
     CFTimeInterval now = CACurrentMediaTime();
     if (_lastAutoCheck && now - _lastAutoCheck < 60) {
-        if (_checking && done) [_checked addObject:[done copy]];
+        if (self.checking && done) [_checked addObject:[done copy]];
         else if (done) done();
         return;
     }
@@ -210,10 +274,12 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {
 }
 
 - (NSDictionary *)found {
-    if (!_pretend.count) return _found;
-    NSMutableDictionary *found = [_found mutableCopy] ?: [NSMutableDictionary new];
-    for (NSString *part in _pretend) {
-        BOOL dia = [part isEqual:DPDia], staged = [_pretend[part] isEqual:@"staged"];
+    NSMutableDictionary *found = nil;
+    for (NSString *part in DPParts()) {
+        DPPretend pretend = _parts[part].pretend;
+        if (pretend == DPPretendNone) continue;
+        found = found ?: [_found mutableCopy] ?: [NSMutableDictionary new];
+        BOOL dia = [part isEqual:DPDia], staged = pretend == DPPretendStaged;
         NSString *latest = dia ? @"1.56.0 (90000)" : @"v1.1.0";
         NSMutableDictionary *entry = [DPUpdateEntry(found, part) ?: @{} mutableCopy];
         [entry addEntriesFromDictionary:@{
@@ -223,7 +289,7 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {
         }];
         found[part] = entry;
     }
-    return found;
+    return found ?: _found;
 }
 
 - (NSString *)checkProblem {
@@ -239,12 +305,14 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {
     return [available isKindOfClass:NSNumber.class] && [available boolValue];
 }
 - (BOOL)staged:(NSString *)part { return [DPUpdateEntry(self.found, part)[@"staged"] isKindOfClass:NSString.class]; }
-- (BOOL)downloading:(NSString *)part { return _whenDownloaded[part] != nil; }
-- (BOOL)failed:(NSString *)part { return _failed[part] != nil; }
-- (NSString *)failure:(NSString *)part { return _failed[part].length ? _failed[part] : nil; }
+- (BOOL)downloading:(NSString *)part { return [_parts[part] busy]; }
+- (BOOL)failed:(NSString *)part { return _parts[part].phase == DPPartFailed || _parts[part].phase == DPPartUnpatchable; }
+- (NSString *)failure:(NSString *)part { return [self failed:part] && _parts[part].reason.length ? _parts[part].reason : nil; }
 
 - (double)progress:(NSString *)part {
-    if ([_pretend[part] isKindOfClass:NSDate.class]) return MIN(-[_pretend[part] timeIntervalSinceNow] / 3, 1);
+    DPPartState *state = _parts[part];
+    if (state.pretend == DPPretendDownloading) return MIN(-state.pretendSince.timeIntervalSinceNow / 3, 1);
+    if (state.phase == DPPartVerifying) return -1;
     static NSString *cacheDir;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -260,56 +328,61 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {
 }
 
 - (void)download:(NSString *)part then:(void (^)(void))done {
-    if (_whenDownloaded[part]) {
-        if (done) [_whenDownloaded[part] addObject:[done copy]];
-        return;
-    }
-    _whenDownloaded[part] = done ? [NSMutableArray arrayWithObject:[done copy]] : [NSMutableArray new];
-    [_failed removeObjectForKey:part];
+    DPPartState *state = _parts[part];
+    if (done) [state.waiters addObject:[done copy]];
+    if (state.busy) return;
+    state.phase = DPPartDownloading;
+    state.reason = nil;
     if (!_progress) _progress = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *_) { [self tick]; }];
     [self changed];
-    if (_pretend[part]) {
-        _pretend[part] = NSDate.date;
+    if (state.pretend != DPPretendNone) {
+        state.pretend = DPPretendDownloading;
+        state.pretendSince = NSDate.date;
         return;
     }
     DPRunCLIReporting(@[[part isEqual:DPDia] ? @"update" : @"self-update"], ^(NSString *output, NSString *reason) {
-        if (!output) self->_failed[part] = reason ?: @"";
-        [self finishDownload:part];
+        if (!output) [self failDownload:part reason:reason ?: @""];
+        else [self verifyDownload:part];
     });
 }
 
 - (void)stopTickingIfIdle {
-    if (_whenDownloaded.count) return;
+    for (NSString *part in DPParts())
+        if (_parts[part].phase == DPPartDownloading) return;
     [_progress invalidate];
     _progress = nil;
 }
 
-- (void)finishDownload:(NSString *)part {
-    NSArray *waiting = _whenDownloaded[part];
-    [_whenDownloaded removeObjectForKey:part];
+- (void)failDownload:(NSString *)part reason:(NSString *)reason {
+    [_parts[part] settle:DPPartFailed reason:reason];
     [self stopTickingIfIdle];
-    if (_pretend[part]) {
-        _pretend[part] = @"staged";
-        [self changed];
-        for (void (^block)(void) in waiting) block();
-    } else {
-        void (^notify)(void) = ^{ for (void (^block)(void) in waiting) block(); };
-        // A check started before the download finished holds a stale snapshot, so schedule a fresh check after it.
-        if (_checking) [_recheck addObject:[notify copy]];
-        else [self check:notify];
-    }
+    [self changed];
+}
+
+- (void)verifyDownload:(NSString *)part {
+    _parts[part].phase = DPPartVerifying;
+    [self stopTickingIfIdle];
+    [self changed];
+    // A check started before the download finished holds a stale snapshot, so a fresh one follows it.
+    if (_check == DPCheckRunning) _check = DPCheckRunningThenRecheck;
+    else if (_check == DPCheckIdle) [self check:nil];
 }
 
 - (void)tick {
-    for (NSString *part in _pretend.allKeys)
-        if ([_pretend[part] isKindOfClass:NSDate.class] && [self progress:part] >= 1) [self finishDownload:part];
+    for (NSString *part in DPParts()) {
+        DPPartState *state = _parts[part];
+        if (state.pretend != DPPretendDownloading || [self progress:part] < 1) continue;
+        state.pretend = DPPretendStaged;
+        [state settle:DPPartIdle reason:nil];
+        [self stopTickingIfIdle];
+    }
     [self changed];
 }
 
 - (void)installAndRelaunch:(NSArray<NSString *> *)parts {
     NSMutableArray *args = [NSMutableArray arrayWithObject:@"apply"];
     for (NSString *part in parts) {
-        if (_pretend[part]) [_pretend removeObjectForKey:part];
+        if (_parts[part].pretend != DPPretendNone) _parts[part].pretend = DPPretendNone;
         else [args addObject:[part isEqual:DPDia] ? @"--dia" : @"--tweaks"];
     }
     if (args.count > 1) DPHandOffAndQuit(args);
@@ -317,14 +390,18 @@ void DPHandOffAndQuit(NSArray<NSString *> *args) {
 }
 
 - (void)pretend:(NSString *)part {
-    _pretend[part] = @"available";
+    _parts[part].pretend = DPPretendAvailable;
     [self changed];
 }
 
 - (void)stopPretending {
-    for (NSString *part in _pretend.allKeys)
-        if ([_pretend[part] isKindOfClass:NSDate.class]) [_whenDownloaded removeObjectForKey:part];
-    [_pretend removeAllObjects];
+    for (NSString *part in DPParts()) {
+        DPPartState *state = _parts[part];
+        if (state.pretend == DPPretendNone) continue;
+        BOOL downloading = state.pretend == DPPretendDownloading;
+        state.pretend = DPPretendNone;
+        if (downloading) [state settle:DPPartIdle reason:nil];
+    }
     [self stopTickingIfIdle];
     [self changed];
 }
@@ -384,7 +461,7 @@ static void DPShowUpdateAlert(void) {
 }
 
 static void DPInstallOnQuit(void) {
-    if (DPHandedOff) return;
+    if (DPHandoffNow == DPHandoffRequested) return;
     NSFileManager *files = NSFileManager.defaultManager;
     BOOL dia = DPAutoLevelOf(DPDia) == DPAutoInstall && [files fileExistsAtPath:DPSupport(@"staged/Dia.app")] && [files fileExistsAtPath:DPSupport(@"staged/ready")];
     BOOL tweaks = DPAutoLevelOf(DPTweaks) == DPAutoInstall && !DPIsLocalBuild(DPTweaks) && [files fileExistsAtPath:DPSupport(@"staged/DiaTweaks/release.plist")];

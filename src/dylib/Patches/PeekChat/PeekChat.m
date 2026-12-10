@@ -24,6 +24,8 @@ static id DPPeekChatRootOrigin(id page) {
     return origin;
 }
 
+typedef NS_ENUM(NSUInteger, DPNativePeekChatPhase) { DPChatUnshown, DPChatOpening, DPChatOpen, DPChatClosing };
+
 // One of these per mounted Peek host: the page inside it, the tab that opened it, and the bridge that re-notifies that tab.
 @interface DPNativePeekChatSession : NSObject <DPPeekChatSession>
 @property (nonatomic, weak) NSView *host;
@@ -32,7 +34,8 @@ static id DPPeekChatRootOrigin(id page) {
 @property (nonatomic, weak) NSWindow *window;
 @property (nonatomic, strong) id chatBridge;
 @property (nonatomic, weak) id bridgedPage, bridgedSource;
-@property (nonatomic) BOOL appeared;
+@property (nonatomic) DPNativePeekChatPhase phase;
+- (void)updatePhase;
 - (BOOL)resolve;
 - (void)attach;
 - (void)detach;
@@ -43,13 +46,19 @@ static id DPPeekChatRootOrigin(id page) {
 
 - (BOOL)isHiddenOrHasHiddenAncestor { return !self.host || self.host.isHiddenOrHasHiddenAncestor; }
 
+- (void)updatePhase {
+    DPPeekHostInfo info;
+    if (self.phase == DPChatUnshown) self.phase = DPChatOpening;
+    if (!DPPeekReadHost(self.host, &info)) return;
+    if (info.expanded) self.phase = DPChatOpen;
+    else if (self.phase == DPChatOpen && !info.animating) self.phase = DPChatClosing;
+}
+
 - (BOOL)closing {
     NSView *host = self.host;
     if (!DPPeekChat.on || !host || !host.window || host.isHiddenOrHasHiddenAncestor || DPPeekDismissing(host)) return YES;
-    DPPeekHostInfo info;
-    // Dia opens with expanded and flips it back before the close springs, so only a host we watched open counts as closed.
-    if (self.appeared && DPPeekReadHost(host, &info) && !info.expanded && !info.animating) return YES;
-    return NO;
+    [self updatePhase];
+    return self.phase == DPChatClosing;
 }
 
 - (BOOL)resolve {
@@ -63,8 +72,6 @@ static id DPPeekChatRootOrigin(id page) {
     if (self.page && !self.source)
         self.source = DPPeekChatRootOrigin([DPPeekChatOrigins objectForKey:self.page]) ?: DPPeekSourceWebContentsIn(host.window, host);
     self.window = host.window;
-    DPPeekHostInfo info;
-    if (DPPeekReadHost(host, &info) && info.expanded) self.appeared = YES;
     return self.page != nil;
 }
 
@@ -139,7 +146,11 @@ static NSView *DPPeekChatEnclosingHost(NSView *view) {
 static void DPPeekHost_viewDidMoveToWindow(NSView *self, SEL _cmd) {
     DPCallOriginal(DPPeekHost_viewDidMoveToWindow, self);
     if (!DPPeekChat.on) return;
-    if (!self.window) return (void)[DPPeekChatSessionOf(self) detach];
+    if (!self.window) {
+        DPNativePeekChatSession *session = DPPeekChatSessionOf(self);
+        session.phase = DPChatUnshown;
+        return [session detach];
+    }
     DPPeekChatSyncHost(self);
     if (!DPPeekChatSessionOf(self).chatBridge) DPPeekChatScheduleSync();
 }
@@ -151,17 +162,16 @@ static void DPPeekHost_layout(NSView *self, SEL _cmd) {
     if (!session.chatBridge || !session.source || ![(NSView *)DPPeekChatNativeView(session.page) isDescendantOf:self] ||
         session.bridgedPage != session.page || session.bridgedSource != session.source)
         return DPPeekChatSyncHost(self);
-    if (self.isHiddenOrHasHiddenAncestor) return;
-    DPPeekHostInfo info;
-    BOOL readable = DPPeekReadHost(self, &info);
-    if (readable && info.expanded) session.appeared = YES;
-    else if (session.appeared && readable && !info.animating) [session detach];
+    if (!self.isHiddenOrHasHiddenAncestor && session.closing) [session detach];
 }
 
 static void DPPeekHost_setHidden(NSView *self, SEL _cmd, BOOL hidden) {
     DPNativePeekChatSession *session = DPPeekChatSessionOf(self);
     // Detach before the hide, while the tab behind is still what Dia shows, so the composer chip switches back at once.
-    if (hidden && session.chatBridge) [session detach];
+    if (hidden) {
+        if (session.chatBridge) [session detach];
+        session.phase = DPChatUnshown;
+    }
     DPCallOriginal(DPPeekHost_setHidden, self, hidden);
     if (DPPeekChat.on && !hidden) {
         DPPeekChatSyncHost(self);

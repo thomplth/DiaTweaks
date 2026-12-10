@@ -13,6 +13,7 @@ NSArray<NSView *> *DPFindViews(const char *name) {
 }
 
 #import "Patches/PinnedTabCloseButton/PinnedTabCloseButton.m"
+#import "Patches/PinnedTabCloseButton/CloseStyle.m"
 
 void DPInstallFolderButtons(void) {}
 void DPSyncFolderButtons(void) {}
@@ -592,6 +593,18 @@ int main(void) {
         DPApplyPinnedTabCloseButton(&DPPinnedTabCloseButton);
         CHECK(validCur[10] == DPDisplayNever && DPVerifyPinnedTabCloseButton(&DPPinnedTabCloseButton) == nil,
               "valid Swift metadata stateSubject restores and verifies while OFF");
+
+        DPController159 *cThrows = [DPController159 new];
+        _TtC5TabUI14TabContentView *contentThrows = nil;
+        (void)NewTab(cThrows, YES, &contentThrows, NULL);
+        @try {
+            DPClickKeepingTab(contentThrows, ^{ [NSException raise:NSInternalInconsistencyException format:@"Dia threw closing the page"]; });
+        } @catch (NSException *exception) {
+        }
+        CHECK(cThrows->requestedCloseButtonStyle == 0, "a close click that throws puts Dia's close button style back");
+        __block uint8_t styleDuringClick = 0;
+        DPClickKeepingTab(contentThrows, ^{ styleDuringClick = cThrows->requestedCloseButtonStyle; });
+        CHECK(styleDuringClick == 1 && cThrows->requestedCloseButtonStyle == 0, "the next close click after a throw still keeps the tab");
     }
     if (failures) return 1;
     puts("PASS: pinned-tab-close-button");

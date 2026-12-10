@@ -30,18 +30,14 @@ static NSImage *DPBroomImage(CGFloat size) {
     return image;
 }
 
-static BOOL DPBrushesBusy;
-
 NSHashTable<DPTidyBrush *> *DPTidyBrushes(void) {
     static NSHashTable *brushes;
     if (!brushes) brushes = [NSHashTable weakObjectsHashTable];
     return brushes;
 }
 
-BOOL DPTidyIsBusy(void) { return DPBrushesBusy; }
-
-void DPTidySetBusy(BOOL busy) {
-    DPBrushesBusy = busy;
+void DPTidyBusyChanged(void) {
+    BOOL busy = DPTidyIsBusy();
     for (DPTidyBrush *brush in DPTidyBrushes()) [brush showBusy];
     for (NSView *list in DPTidyTrackedLists()) {
         DPTidyRowIn(list, NO).needsLayout = YES;
@@ -76,7 +72,7 @@ void DPTidySetBusy(BOOL busy) {
 }
 
 - (void)showBusy {
-    DPSetHint(self, DPBrushesBusy ? @"Tidying…" : DPTidyUnavailableReason() ?: @"Tidy Tabs");
+    DPSetHint(self, DPTidyIsBusy() ? @"Tidying…" : DPTidyUnavailableReason() ?: @"Tidy Tabs");
 }
 
 - (void)viewDidMoveToWindow {

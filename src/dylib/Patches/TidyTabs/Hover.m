@@ -19,7 +19,12 @@ static NSView *DPSidebarOf(NSView *list) {
     return list;
 }
 
+typedef NS_ENUM(NSUInteger, DPTidyHoverPhase) {
+    DPTidyDetached, DPTidyHidden, DPTidyRevealing, DPTidyRevealed, DPTidyHiding,
+};
+
 @implementation DPTidyHover {
+    DPTidyHoverPhase _phase;
     NSInteger _tabsBelowLine;
     CFTimeInterval _countedAt;
 }
@@ -39,7 +44,13 @@ static NSView *DPSidebarOf(NSView *list) {
     hover.tracking = [[NSTrackingArea alloc] initWithRect:sidebar.bounds
         options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveInKeyWindow owner:hover userInfo:nil];
     [sidebar addTrackingArea:hover.tracking];
-    if (first) dispatch_async(dispatch_get_main_queue(), ^{ if ([hover containsPointer]) hover.revealed = YES; });
+    if (first) {
+        hover->_phase = DPTidyHidden;
+        NSTrackingArea *area = hover.tracking;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (hover.tracking == area && [hover containsPointer]) hover.revealed = YES;
+        });
+    }
     return hover;
 }
 
@@ -64,7 +75,7 @@ static NSView *DPSidebarOf(NSView *list) {
     self.animation = self.hideTimer = nil;
     if (self.tracking) [self.sidebar removeTrackingArea:self.tracking];
     self.tracking = nil;
-    _revealed = NO;
+    _phase = DPTidyDetached;
     self.progress = 0;
 }
 
@@ -82,17 +93,22 @@ static NSView *DPSidebarOf(NSView *list) {
     return _tabsBelowLine >= DPTidyMinimumTabs;
 }
 
+- (BOOL)revealed { return _phase == DPTidyRevealing || _phase == DPTidyRevealed; }
+
 - (void)setRevealed:(BOOL)revealed {
-    if (_revealed == revealed || (revealed && !DPTidyTabs.on)) return;
-    _revealed = revealed;
+    if (_phase == DPTidyDetached || self.revealed == revealed || (revealed && !DPTidyTabs.on)) return;
+    _phase = revealed ? DPTidyRevealing : DPTidyHiding;
     [self.animation invalidate];
     __weak DPTidyHover *weakSelf = self;
     self.animation = DPTidyEase(self.progress, revealed, ^(CGFloat value, BOOL done) {
         DPTidyHover *me = weakSelf;
         NSView *list = me.list;
-        if (!list) return;
+        if (!list || me->_phase != (revealed ? DPTidyRevealing : DPTidyHiding)) return;
         me.progress = value;
-        if (done) me.animation = nil;
+        if (done) {
+            me.animation = nil;
+            me->_phase = revealed ? DPTidyRevealed : DPTidyHidden;
+        }
         list.needsLayout = YES;
         [list layoutSubtreeIfNeeded];
     });

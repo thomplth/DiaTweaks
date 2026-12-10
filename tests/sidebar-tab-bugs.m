@@ -372,10 +372,17 @@ static NSPoint gLastDragLocation;
 // Dia's layout builds a cache of attribute objects in prepareLayout and its own code reads that cache directly.
 // Heights per section; nil is the pinned row and line TestCollapsePinned uses.
 static NSArray<NSArray<NSNumber *> *> *gFakeHeights;
+static BOOL gDropFoldCompletion;
+static NSUInteger gFoldBatches;
 
 @interface _TtCC7TabList11TabListView14CollectionView : NSCollectionView
 @end
 @implementation _TtCC7TabList11TabListView14CollectionView
+- (void)performBatchUpdates:(NS_NOESCAPE void (^)(void))updates completionHandler:(void (^)(BOOL))completion {
+    if (!gDropFoldCompletion) return [super performBatchUpdates:updates completionHandler:completion];
+    gFoldBatches++;
+    if (updates) updates();
+}
 - (NSInteger)numberOfSections { return gFakeHeights ? (NSInteger)gFakeHeights.count : [super numberOfSections]; }
 - (NSInteger)numberOfItemsInSection:(NSInteger)section { return gFakeHeights ? (NSInteger)gFakeHeights[section].count : [super numberOfItemsInSection:section]; }
 @end
@@ -452,9 +459,16 @@ static NSArray<NSArray<NSNumber *> *> *gFakeHeights;
 - (BOOL)isVisible { return self.shown; }
 @end
 
+@interface DPFoldWindow : NSWindow
+@property BOOL fakeVisible;
+@end
+@implementation DPFoldWindow
+- (BOOL)isVisible { return self.fakeVisible; }
+@end
+
 static void TestCollapsePinned(void) {
     DPCollapsePinned.install();
-    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 400) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    DPFoldWindow *w = [[DPFoldWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 400) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     _TtC7TabList11TabListView *tabList = [[_TtC7TabList11TabListView alloc] initWithFrame:NSMakeRect(0, 0, 200, 300)];
     _TtCC7TabList11TabListView14CollectionView *cv = [[_TtCC7TabList11TabListView14CollectionView alloc] initWithFrame:NSMakeRect(0, 0, 200, 300)];
     _TtC7TabList27TabListCollectionViewLayout *layout = [_TtC7TabList27TabListCollectionViewLayout new];
@@ -479,6 +493,22 @@ static void TestCollapsePinned(void) {
     [header setValue:@NO forKey:@"collapsed"];
     turn = (CASpringAnimation *)[chevron.layer animationForKey:@"turn"];
     Check([turn.fromValue CATransform3DValue].m12 < -0.99, @"CollapsePinned: unfolding turns the chevron back from right to down");
+    DPFakeSpace *space = [DPFakeSpace new];
+    space.spaceID = NSUUID.UUID.UUIDString;
+    tabList.space = space;
+    [layout prepareLayout];
+    w.fakeVisible = YES;
+    gDropFoldCompletion = YES;
+    [header accessibilityPerformPress];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+    [layout prepareLayout];
+    NSCollectionViewLayoutAttributes *pinnedRow = [layout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]];
+    Check(gFoldBatches && pinnedRow.hidden, @"CollapsePinned: a folded row becomes noninteractive even if Dia never completes the animation");
+    [header accessibilityPerformPress];
+    gDropFoldCompletion = NO;
+    w.fakeVisible = NO;
+    [layout prepareLayout];
+
     [header setValue:@YES forKey:@"collapsed"];
     DPFakeDrag *drag = [DPFakeDrag new];
     drag.draggingLocation = [cv convertPoint:NSMakePoint(50, 10) toView:nil];

@@ -26,6 +26,7 @@ static const NSInteger DPTidyMinimumTabs = 6;
 DPTidyRowView *DPTidyRowIn(NSView *list, BOOL create);
 NSHashTable<DPTidyBrush *> *DPTidyBrushes(void);
 void DPTidySetBusy(BOOL busy);
+void DPTidyBusyChanged(void);
 BOOL DPTidyIsBusy(void);
 
 void DPTidyWave(CALayer *host, CALayer *line, CGColorRef color, BOOL busy);

@@ -134,6 +134,19 @@ static void checkUndoCloseTab(void) {
 
     [orphan closeWithForegroundCommitTiming:0];
     expect(DPUndoEvent(commandZ(second)) == nil && target.reopened == 3, @"a tab whose window Dia never told us about can be undone from any window");
+    __weak NSWindow *expiredWindow;
+    @autoreleasepool {
+        NSWindow *closingWindow = offscreenWindow();
+        expiredWindow = closingWindow;
+        [browser setWindow:closingWindow];
+        [page closeWithForegroundCommitTiming:0];
+        [closingWindow close];
+    }
+    expect(expiredWindow == nil, @"the window of the closed tab has deallocated");
+    NSEvent *otherWindow = commandZ(second);
+    expect(DPUndoEvent(otherWindow) == otherWindow && target.reopened == 3, @"losing the original window does not let other windows undo its close");
+    [browser setWindow:first];
+
 
     ownClose = YES;
     [page closeWithForegroundCommitTiming:0];
@@ -211,7 +224,7 @@ static Class registerSubclass(Class sup, const char *name) {
 static void checkKeepFoldersOpen(void) {
     Class headerCls = registerSubclass(DPFakeGroupHeaderBase.class, DPDiaTabGroupHeader);
     Class cellCls = registerSubclass(DPFakeGroupCellBase.class, DPDiaTabGroupCell);
-    (void)cellCls;
+
     DPKeepFoldersOpen.install();
     DPKeepFoldersOpen.on = YES;
 
@@ -228,6 +241,15 @@ static void checkKeepFoldersOpen(void) {
     [folder addSubview:header];
     [win.contentView addSubview:folder];
     [folder layout];
+
+    DPFakeGroupCellBase *reused = [[cellCls alloc] initWithFrame:NSMakeRect(0, 40, 200, 40)];
+    [win.contentView addSubview:reused];
+    NSPoint cellPoint = [reused convertPoint:NSMakePoint(20, 10) toView:nil];
+    [reused mouseDown:mouseAt(NSEventTypeLeftMouseDown, win, cellPoint)];
+    [reused mouseDragged:mouseAt(NSEventTypeLeftMouseDragged, win, NSMakePoint(cellPoint.x + 30, cellPoint.y))];
+    [reused prepareForReuse];
+    [reused mouseUp:mouseAt(NSEventTypeLeftMouseUp, win, cellPoint)];
+    expect(DPStateOf(reused)->gesture.phase == DPFolderClicked, @"a recycled row treats a new header click independently of the old row's drag");
 
     [header mouseDown:mouseAt(NSEventTypeLeftMouseDown, win, NSMakePoint(20, 14))];
     [header mouseDragged:mouseAt(NSEventTypeLeftMouseDragged, win, NSMakePoint(45, 14))];
@@ -250,7 +272,7 @@ static void checkKeepFoldersOpen(void) {
     DPDrainMainQueue(0.2);
     expect(header.headerClicks == 0, @"clicking the folder header lets the user collapse it");
 
-    DPStateOf(folder)->clicked = 0;
+    DPStateOf(folder)->gesture = (DPFolderGesture){0};
     DPStateOf(folder)->reopened = 0;
     header.headerClicks = 0;
     folder->shouldDisplayExpandedContainer = YES;

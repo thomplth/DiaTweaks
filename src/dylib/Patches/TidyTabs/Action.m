@@ -1,9 +1,9 @@
 #import "TidyTabs.h"
+#import "Run.h"
 #import "Commands/GroupTabs/GroupTabs.h"
 #import <objc/message.h>
 
 static const NSUInteger DPTidyMaxTabs = 50;
-static NSUInteger DPTidyRun;
 
 void DPTidyAskModel(NSArray *tabs, void (^done)(NSArray *groups, NSString *error));
 
@@ -30,11 +30,12 @@ static NSArray<NSDictionary *> *DPTidyOps(NSArray *groups, NSArray<NSDictionary 
     return ops;
 }
 
-static void DPTidyGroup(id browser, id delegate, NSArray<NSDictionary *> *tabs, NSUInteger run) {
+static void DPTidyGroup(id browser, id delegate, NSArray<NSDictionary *> *tabs, DPTidyRun *run) {
+    run.phase = DPTidyAskingModel;
     NSMutableArray *prompt = [NSMutableArray array];
     for (NSDictionary *tab in tabs) [prompt addObject:@{@"title": tab[@"title"], @"address": tab[@"address"]}];
     DPTidyAskModel(prompt, ^(NSArray *groups, NSString *error) {
-        if (run != DPTidyRun) return;
+        if (run != DPTidyActiveRun() || run.phase != DPTidyAskingModel) return;
         if (error) { DPTidySetBusy(NO); return DPTidyFail(error); }
         NSArray *ops = DPTidyOps(groups, tabs);
         NSLog(@"DiaPatches: Tidy Tabs made %lu groups from %lu tabs", (unsigned long)ops.count, (unsigned long)tabs.count);
@@ -44,9 +45,24 @@ static void DPTidyGroup(id browser, id delegate, NSArray<NSDictionary *> *tabs, 
         NSMutableDictionary *urls = [NSMutableDictionary dictionary];
         for (NSDictionary *tab in tabs) if ([idSet containsObject:tab[@"session"]]) urls[tab[@"session"]] = tab[@"url"];
         NSDictionary *places = DPTabPlaces(urls);
-        DPRunOps(delegate, browser, ops, 0, ^{
-            if (run == DPTidyRun) DPTidySetBusy(NO);
-            DPOfferUndo(delegate, browser, ids, places);
+        run.phase = DPTidyApplyingGroups;
+        NSMutableArray *sent = [NSMutableArray new];
+        run.onStop = ^{
+            if (!sent.count) return;
+            NSSet *sentIDs = [NSSet setWithArray:sent];
+            NSDictionary *sessions = places[@"sessions"];
+            NSMutableDictionary *sentSessions = [NSMutableDictionary new];
+            for (NSString *tabID in sessions)
+                if ([sentIDs containsObject:sessions[tabID]]) sentSessions[tabID] = sessions[tabID];
+            NSDictionary *sentPlaces = sentSessions.count ? @{@"order": places[@"order"], @"sessions": sentSessions} : nil;
+            DPOfferUndo(delegate, browser, sent, sentPlaces);
+        };
+        DPRunOps(delegate, browser, ops, ^BOOL(NSArray *batch) {
+            if (run != DPTidyActiveRun()) return NO;
+            [sent addObjectsFromArray:batch];
+            return YES;
+        }, ^{
+            if (run == DPTidyActiveRun()) DPTidySetBusy(NO);
         });
     });
 }
@@ -68,18 +84,17 @@ void DPTidyTabsNow(NSWindow *window) {
     }
     if (candidates.count < 2) return DPTidyFail(@"There are no loose tabs to tidy.");
     DPTidySetBusy(YES);
-    NSUInteger run = ++DPTidyRun;
+    DPTidyRun *run = DPTidyActiveRun();
     // A completion Dia or the model drops would otherwise leave the brooms busy until relaunch.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (run != DPTidyRun || !DPTidyIsBusy()) return;
-        DPTidyRun++;
+        if (run != DPTidyActiveRun()) return;
         DPTidySetBusy(NO);
         DPTidyFail(@"Gave up waiting for an answer.");
     });
     void (*ask)(id, SEL, id, void (^)(NSArray *)) = (void *)objc_msgSend;
     ask(delegate, @selector(browser:getAllTabGroupsWithCompletion:), browser, ^(NSArray *groups) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (run != DPTidyRun) return;
+            if (run != DPTidyActiveRun() || run.phase != DPTidyReadingTabs) return;
             NSMutableSet<NSNumber *> *grouped = [NSMutableSet set];
             for (id info in [groups isKindOfClass:NSArray.class] ? groups : @[]) {
                 NSArray *rawIDs = [info respondsToSelector:@selector(tabSessionIds)] ? DPMsg(info, @selector(tabSessionIds)) : nil;

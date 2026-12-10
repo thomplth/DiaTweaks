@@ -9,11 +9,17 @@ use cliclack::{Theme, ThemeState};
 
 use crate::signals::{self, Cancelled};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UiMode {
+    Plain,
+    Framed,
+    FramedInMenu,
+}
+
 pub struct Ui {
     pub interactive: bool,
     pub yes: bool,
-    framed: Cell<bool>,
-    in_menu: Cell<bool>,
+    mode: Cell<UiMode>,
 }
 
 impl Ui {
@@ -21,8 +27,7 @@ impl Ui {
         Self {
             interactive: io::stdin().is_terminal() && io::stderr().is_terminal(),
             yes,
-            framed: Cell::new(false),
-            in_menu: Cell::new(false),
+            mode: Cell::new(UiMode::Plain),
         }
     }
 
@@ -31,23 +36,34 @@ impl Ui {
         Self {
             interactive: false,
             yes,
-            framed: Cell::new(false),
-            in_menu: Cell::new(false),
+            mode: Cell::new(UiMode::Plain),
         }
     }
 
     pub fn intro(&self) {
-        self.framed.set(true);
+        if !self.framed() {
+            self.mode.set(UiMode::Framed);
+        }
         cliclack::set_theme(Frame);
         let _ = cliclack::intro(console::style(" DiaTweaks ").reverse());
     }
 
     pub fn enter_menu(&self, in_menu: bool) {
-        self.in_menu.set(in_menu);
+        if self.framed() {
+            self.mode.set(if in_menu {
+                UiMode::FramedInMenu
+            } else {
+                UiMode::Framed
+            });
+        }
+    }
+
+    fn framed(&self) -> bool {
+        self.mode.get() != UiMode::Plain
     }
 
     pub fn info(&self, message: impl Display) {
-        if self.framed.get() {
+        if self.framed() {
             let _ = cliclack::log::info(message);
         } else {
             say(message);
@@ -55,7 +71,7 @@ impl Ui {
     }
 
     pub fn remark(&self, message: impl Display) {
-        if self.framed.get() {
+        if self.framed() {
             let _ = cliclack::log::remark(message);
         } else {
             say(message);
@@ -63,7 +79,7 @@ impl Ui {
     }
 
     pub fn success(&self, message: impl Display) {
-        if self.framed.get() {
+        if self.framed() {
             let _ = cliclack::log::success(message);
         } else {
             say(message);
@@ -71,7 +87,7 @@ impl Ui {
     }
 
     pub fn warn(&self, message: impl Display) {
-        if self.framed.get() {
+        if self.framed() {
             let _ = cliclack::log::warning(message);
         } else {
             complain(format_args!("warning: {message}"));
@@ -79,7 +95,7 @@ impl Ui {
     }
 
     pub fn error(&self, err: &Error) {
-        if self.framed.get() {
+        if self.framed() {
             let _ = cliclack::log::error(describe(err));
         } else {
             complain(format_args!("diatweaks: {}", describe(err)));
@@ -87,7 +103,7 @@ impl Ui {
     }
 
     pub fn note(&self, title: impl Display, body: impl Display) {
-        if self.framed.get() {
+        if self.framed() {
             let _ = cliclack::note(title, body);
         } else {
             say(body);
@@ -95,15 +111,15 @@ impl Ui {
     }
 
     pub fn done(&self, message: impl Display) {
-        match (self.framed.get(), self.in_menu.get()) {
-            (true, true) => drop(cliclack::log::success(message)),
-            (true, false) => drop(cliclack::outro(message)),
-            (false, _) => say(message),
+        match self.mode.get() {
+            UiMode::FramedInMenu => drop(cliclack::log::success(message)),
+            UiMode::Framed => drop(cliclack::outro(message)),
+            UiMode::Plain => say(message),
         }
     }
 
     pub fn cancelled(&self, cancelled: &Cancelled) {
-        if self.framed.get() {
+        if self.framed() {
             let _ = cliclack::outro_cancel(cancelled);
         } else {
             complain(cancelled);
@@ -111,7 +127,7 @@ impl Ui {
     }
 
     pub fn failed(&self, err: &Error) {
-        if self.framed.get() {
+        if self.framed() {
             let _ = cliclack::outro_cancel(describe(err));
         } else {
             complain(format_args!("diatweaks: {}", describe(err)));
@@ -120,7 +136,7 @@ impl Ui {
 
     pub fn spinner(&self, label: impl Display) -> Spinner {
         let label = label.to_string();
-        let bar = self.framed.get().then(|| {
+        let bar = self.framed().then(|| {
             let bar = cliclack::spinner();
             bar.start(&label);
             bar
@@ -286,6 +302,13 @@ mod tests {
             describe(&err),
             "Couldn't write /x: Permission denied\nRun `diatweaks doctor` to see what's in the way."
         );
+    }
+
+    #[test]
+    fn a_plain_command_cannot_enter_a_framed_menu() {
+        let ui = Ui::headless(false);
+        ui.enter_menu(true);
+        assert_eq!(ui.mode.get(), UiMode::Plain);
     }
 
     #[test]

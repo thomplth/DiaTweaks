@@ -12,6 +12,7 @@ BOOL DPAgentTransportInstalled(void);
 // An agent that started before the transport was installed is running without a relay.
 BOOL DPAgentRelayRunning(void);
 BOOL DPAgentServerRunning(void);
+BOOL DPUnrelayedAgentServerRunning(void);
 
 typedef NSDictionary<NSString *, NSString *> * (^DPAgentEnvironment)(NSString *directory, NSDictionary<NSString *, NSString *> *original);
 typedef void (^DPAgentConnected)(NSString *directory);

@@ -139,3 +139,37 @@ fn remove_finds_a_tweak_by_name_with_or_without_its_extension() {
         assert!(dir.path().join(".Trash").join(removed).exists());
     }
 }
+
+#[test]
+fn list_describes_every_status_and_reads_an_unknown_one_as_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("local-state.json"),
+        r#"{"items": [
+            {"id": "Loaded", "kind": "source", "status": "loaded"},
+            {"id": "Ready", "kind": "source", "status": "ready", "error": "a note the dylib appended"},
+            {"id": "Old", "kind": "dylib", "status": "incompatible"},
+            {"id": "Broken", "kind": "source", "status": "failed"},
+            {"id": "Future", "kind": "source", "status": "built-by-a-newer-version"},
+            {"id": "Bare", "kind": "source"}
+        ]}"#,
+    )
+    .unwrap();
+    let output = diatweaks(dir.path(), &["local", "list"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let listed = text(&output.stdout);
+    for (id, status) in [
+        ("Loaded", "loaded"),
+        ("Ready", "ready — relaunch Dia"),
+        ("Old", "incompatible"),
+        ("Broken", "build failed"),
+        ("Future", "build failed"),
+        ("Bare", "build failed"),
+    ] {
+        let line = listed
+            .lines()
+            .find(|line| line.starts_with(id))
+            .unwrap_or_else(|| panic!("{id} missing from {listed}"));
+        assert!(line.ends_with(status), "{line}");
+    }
+}

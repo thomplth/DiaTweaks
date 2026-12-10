@@ -200,19 +200,19 @@ static FakeCDPState *runOpenOriginScenario(FakeSiteMode mode, NSString *origin, 
     state.serverReadFD = c2s[0];
     state.serverWriteFD = s2c[1];
 
-    gToHelper = fdopen(c2s[1], "w");
-    gFromHelper = fdopen(s2c[0], "r");
+    gHelper.to = fdopen(c2s[1], "w");
+    gHelper.from = fdopen(s2c[0], "r");
 
     pthread_t th;
     NSCAssert(pthread_create(&th, NULL, fakeCDPThread, (__bridge void *)state) == 0, @"thread");
 
     *outLanded = openOrigin(@"S1", origin, pagePath);
 
-    fclose(gToHelper);
-    gToHelper = NULL;
+    fclose(gHelper.to);
+    gHelper.to = NULL;
     pthread_join(th, NULL);
-    fclose(gFromHelper);
-    gFromHelper = NULL;
+    fclose(gHelper.from);
+    gHelper.from = NULL;
     return state;
 }
 

@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
+#import <objc/runtime.h>
 #import <sys/stat.h>
 #import "IconCatalog.h"
 
@@ -64,7 +65,7 @@ static void testMachO(NSString *dir) {
     [makeArm64MachO(512, 256) writeToFile:valid atomically:YES];
     struct stat before, after;
     expect(lstat(valid.fileSystemRepresentation, &before) == 0, @"valid Mach-O exists");
-    expect(addLoadCommand(valid, dylib), @"addLoadCommand injects into thin arm64 binary");
+    expect(addLoadCommand(valid, dylib) == DiaBuildReady, @"addLoadCommand injects into thin arm64 binary");
     expect(lstat(valid.fileSystemRepresentation, &after) == 0 && after.st_ino != before.st_ino,
            @"addLoadCommand atomically replaces via temp file instead of mutating in place");
     expect(!exists([valid stringByAppendingString:@".tmp"]), @"addLoadCommand cleans up .tmp");
@@ -72,7 +73,7 @@ static void testMachO(NSString *dir) {
     const struct mach_header_64 *hdr = patched.bytes;
     expect(hdr->ncmds == 2, @"addLoadCommand increments ncmds");
     uint32_t cmdsAfterFirst = hdr->sizeofcmds;
-    expect(addLoadCommand(valid, dylib), @"addLoadCommand is idempotent on already-patched binary");
+    expect(addLoadCommand(valid, dylib) == DiaBuildReady, @"addLoadCommand is idempotent on already-patched binary");
     patched = [NSData dataWithContentsOfFile:valid];
     hdr = patched.bytes;
     expect(hdr->ncmds == 2 && hdr->sizeofcmds == cmdsAfterFirst, @"second addLoadCommand does not duplicate load command");
@@ -90,7 +91,7 @@ static void testMachO(NSString *dir) {
     memcpy(bad.mutableBytes, &badHdr, sizeof badHdr);
     memcpy((uint8_t *)bad.mutableBytes + sizeof badHdr, &badLc, sizeof badLc);
     [bad writeToFile:shortSeg atomically:YES];
-    expect(!addLoadCommand(shortSeg, dylib), @"rejects truncated LC_SEGMENT_64 without OOB read");
+    expect(addLoadCommand(shortSeg, dylib) == DiaBuildRejected, @"rejects truncated LC_SEGMENT_64 without OOB read");
 
     // Unaligned cmdsize.
     NSString *unaligned = [dir stringByAppendingPathComponent:@"unaligned"];
@@ -100,23 +101,23 @@ static void testMachO(NSString *dir) {
     memcpy(badAlign.mutableBytes, &badHdr, sizeof badHdr);
     memcpy((uint8_t *)badAlign.mutableBytes + sizeof badHdr, &unalignLc, sizeof unalignLc);
     [badAlign writeToFile:unaligned atomically:YES];
-    expect(!addLoadCommand(unaligned, dylib), @"rejects unaligned load command cmdsize");
+    expect(addLoadCommand(unaligned, dylib) == DiaBuildRejected, @"rejects unaligned load command cmdsize");
 
     // Insufficient room (non-zero byte in padding).
     NSString *tight = [dir stringByAppendingPathComponent:@"tight"];
     NSMutableData *dirtyPad = [makeArm64MachO(512, 256) mutableCopy];
     ((uint8_t *)dirtyPad.mutableBytes)[sizeof(struct mach_header_64) + sizeof(struct segment_command_64) + sizeof(struct section_64) + 4] = 0xAA;
     [dirtyPad writeToFile:tight atomically:YES];
-    expect(!addLoadCommand(tight, dylib), @"rejects binary with non-zero padding");
+    expect(addLoadCommand(tight, dylib) == DiaBuildRejected, @"rejects binary with non-zero padding");
 
     NSString *fat = [dir stringByAppendingPathComponent:@"fat"];
     struct fat_header fatHdr = { .magic = FAT_CIGAM, .nfat_arch = 0 };
     [[NSData dataWithBytes:&fatHdr length:sizeof fatHdr] writeToFile:fat atomically:YES];
-    expect(!addLoadCommand(fat, dylib), @"rejects fat Mach-O");
+    expect(addLoadCommand(fat, dylib) == DiaBuildRejected, @"rejects fat Mach-O");
 
     NSString *link = [dir stringByAppendingPathComponent:@"symlink"];
     [NSFileManager.defaultManager createSymbolicLinkAtPath:link withDestinationPath:valid error:NULL];
-    expect(!addLoadCommand(link, dylib), @"refuses to patch through a symlink");
+    expect(addLoadCommand(link, dylib) == DiaBuildRejected, @"refuses to patch through a symlink");
 }
 
 static void testMoveAndResumeApplyTweaks(NSString *dir) {
@@ -448,7 +449,7 @@ static void testRegistersAfterSwap(NSString *dir) {
     expect(build(gPristine) && exists(gStaged), @"a staged update is built");
     expect([lsregisterCalls(log) isEqual:@[ [@"-u " stringByAppendingString:gStaged] ]], @"building forgets the staged copy");
     removeTree(log);
-    expect(apply() && !exists(gStaged), @"apply installs the staged update");
+    expect(apply() == ApplyInstalled && !exists(gStaged), @"apply installs the staged update");
     expect([lsregisterCalls(log) isEqual:@[ [@"-f " stringByAppendingString:gApp] ]], @"apply registers the installed Dia after the swap");
 
     removeTree(log);
@@ -496,6 +497,70 @@ static void testLogCap(NSString *dir) {
     expect(before.st_size == after.st_size, @"a small log is left alone");
 }
 
+static BOOL (*launchFixtureTask)(NSTask *, SEL, NSError **);
+
+static BOOL trustFixtureDia(NSTask *task, SEL selector, NSError **error) {
+    NSString *tool = task.executableURL.lastPathComponent;
+    NSString *app = task.arguments.lastObject;
+    BOOL verify = ([tool isEqual:@"codesign"] && [task.arguments.firstObject isEqual:@"--verify"])
+        || ([tool isEqual:@"spctl"] && [task.arguments.firstObject isEqual:@"--assess"]);
+    if (verify && [app isEqual:[gCache stringByAppendingPathComponent:@"download/Dia.app"]]) {
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/true"];
+        task.arguments = @[];
+    }
+    return launchFixtureTask(task, selector, error);
+}
+
+static void testTemporaryBuildFailureIsNotRemembered(Release *release) {
+    NSString *stagedFolder = gStaged.stringByDeletingLastPathComponent;
+    chmod(stagedFolder.fileSystemRepresentation, 0555);
+    expect(!updateTo(release, @"stable"), @"an unwritable staging folder fails the build");
+    chmod(stagedFolder.fileSystemRepresentation, 0755);
+    expect(!exists(unpatchableFile()) && diaUpdateFor(release) == DiaAvailable,
+           @"a staging I/O failure leaves the same Dia build eligible for another download");
+    removeTree(unpatchableFile());
+}
+
+static void testFailedPristineReplacementKeepsThePreviousDiaInstallable(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"replace-home"];
+    gCache = [dir stringByAppendingPathComponent:@"replace-cache"];
+    gApp = inHome(@"Installed.app");
+    gPristine = inHome(@"pristine/Dia.app");
+    gStaged = inHome(@"staged/Dia.app");
+    gReady = inHome(@"staged/ready");
+    gStagedTweaks = inHome(@"staged/DiaTweaks");
+    NSString *zip = inHome(@"dia.zip"), *download = inHome(@"download-fixture/Dia.app");
+    NSString *executable = [dir stringByAppendingPathComponent:@"fake-dia"];
+    BOOL prepared = makeFakeDia(gPristine, executable) && makeFakeDia(download, executable)
+        && [NSFileManager.defaultManager copyItemAtPath:@"/bin/echo" toPath:inHome(@DYLIB) error:NULL];
+    NSMutableDictionary *info = [infoOf(download) mutableCopy];
+    info[@"CFBundleVersion"] = @"2";
+    prepared = prepared && [info writeToFile:[download stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES]
+        && check(@[@"/usr/bin/ditto", @"-c", @"-k", @"--keepParent", download, zip]);
+    expect(prepared, @"both Dia build fixtures are available");
+    if (!prepared) return;
+
+    Method launch = class_getInstanceMethod([NSTask.new class], @selector(launchAndReturnError:));
+    launchFixtureTask = (void *)method_setImplementation(launch, (IMP)trustFixtureDia);
+    setenv("DIAPATCH_IDENTITY", "-", 1);
+    Release *release = [Release new];
+    release.build = @"2";
+    release.version = @"2.0";
+    release.url = [NSURL fileURLWithPath:zip].absoluteString;
+    expect(build(gPristine) && stagedReady(), @"build 1 is staged and ready before its replacement is downloaded");
+    testTemporaryBuildFailureIsNotRemembered(release);
+    NSString *pristineFolder = gPristine.stringByDeletingLastPathComponent;
+    chmod(pristineFolder.fileSystemRepresentation, 0555);
+    expect(!updateTo(release, @"stable") && [gFailure containsString:@"pristine"], @"the downloaded build cannot replace an unwritable pristine copy");
+    chmod(pristineFolder.fileSystemRepresentation, 0755);
+    expect(stagedReady() && [buildOf(gPristine) isEqual:@"1"] && apply() == ApplyInstalled && [buildOf(gApp) isEqual:@"1"],
+           @"an unwritable pristine folder leaves the previous staged Dia installable");
+    expect(updateTo(release, @"stable") && stagedReady() && [buildOf(gStaged) isEqual:@"2"] && [buildOf(gPristine) isEqual:@"2"],
+           @"a successful replacement makes the new staged and pristine Dia available together");
+    unsetenv("DIAPATCH_IDENTITY");
+    method_setImplementation(launch, (IMP)launchFixtureTask);
+}
+
 static void testLoginKeychain(NSString *dir) {
     NSString *folder = [dir stringByAppendingPathComponent:@"Keychains"];
     NSString *legacy = [folder stringByAppendingPathComponent:@"login.keychain"], *current = [folder stringByAppendingPathComponent:@"login.keychain-db"];
@@ -531,13 +596,92 @@ static void testHalfStagedApply(NSString *dir) {
     gReady = inHome(@"staged/ready");
     makeDir([gStaged stringByAppendingPathComponent:@"Contents"]);
     gFailure = nil;
-    expect(apply(), @"apply succeeds when a stopped build left an unfinished staged Dia");
+    expect(apply() == ApplyUnfinished, @"apply reports an unfinished outcome when a stopped build left an unfinished staged Dia");
     expect(!exists(gStaged) && !exists(gReady) && !exists(gApp), @"apply cleans up the unfinished staged Dia and never installs it");
     expect(!gFailure, @"cleaning up an unfinished staged Dia isn't an error");
+    expect(apply() == ApplyNothingStaged, @"apply reports when no Dia update was staged");
 
     makeDir(gStaged);
     [@"1" writeToFile:gReady atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    expect(apply() && !exists(gStaged) && !exists(gReady) && !exists(gApp), @"apply discards an old Dia a stopped apply swapped into staged/");
+    expect(apply() == ApplyUnfinished && !exists(gStaged) && !exists(gReady) && !exists(gApp), @"apply discards an old Dia a stopped apply swapped into staged/");
+}
+
+static void testLegacyRestoreSuppressesScheduledAndQuitHookApply(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"restore-marker-home"];
+    gApp = [gHome stringByAppendingPathComponent:@"Restored.app"];
+    gPristine = inHome(@"pristine/Dia.app");
+    gStaged = inHome(@"staged/Dia.app");
+    gReady = inHome(@"staged/ready");
+    gStagedTweaks = inHome(@"staged/DiaTweaks");
+    makeDir([gApp stringByAppendingPathComponent:@"Contents"]);
+    [@{@"DiaPatches": @YES} writeToFile:[gApp stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES];
+    makeDir(gStaged);
+    makeDir(gStagedTweaks);
+    NSString *diaMarker = inHome(@"staged/.ready.restore");
+    NSString *tweaksMarker = [gStagedTweaks stringByAppendingPathComponent:@".release.plist.restore"];
+    [stagedID() writeToFile:diaMarker atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [@{@"tag": @"v99.0.0", @"digest": @"sha256:fixture"} writeToFile:tweaksMarker atomically:YES];
+    [NSData.data writeToFile:inHome(@"last-check") atomically:YES];
+
+    NSString *helper = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"build/diapatch"];
+    setenv("DIAPATCH_HOME", gHome.fileSystemRepresentation, 1);
+    setenv("DIAPATCH_APP", gApp.fileSystemRepresentation, 1);
+    setenv("DIATWEAKS_DOMAIN", [gHome stringByAppendingPathComponent:@"prefs"].fileSystemRepresentation, 1);
+    NSString *output;
+    int scheduledStatus = run(@[helper, @"scheduled"], &output);
+    expect(scheduledStatus == 0 && ![output containsString:@"installed"] && exists(diaMarker) && exists(tweaksMarker),
+           @"scheduled leaves both updates parked while an older CLI restores Dia");
+    int applyStatus = run(@[helper, @"apply", @"--wait", @"2147483647", @"--dia"], &output);
+    expect(applyStatus == 0 && [output containsString:@"outcome=nothing-staged"] && exists(diaMarker) && exists(tweaksMarker),
+           @"an already queued quit-hook apply leaves both updates parked during an older CLI restore");
+    unsetenv("DIAPATCH_APP");
+    unsetenv("DIATWEAKS_DOMAIN");
+    setenv("DIAPATCH_HOME", dir.fileSystemRepresentation, 1);
+}
+
+static void testPurgeRemovesItsParkedStage(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"purge-home"];
+    gCache = [dir stringByAppendingPathComponent:@"purge-cache"];
+    makeDir(inHome(@".restore-staged/Dia.app"));
+    setenv("DIATWEAKS_LINK_DIR", gHome.fileSystemRepresentation, 1);
+    expect(purge() && !exists(gHome), @"purge removes parked updates and deletes the now-empty support directory");
+    unsetenv("DIATWEAKS_LINK_DIR");
+}
+
+static void testApplyLeavesTweaksUntouchedWhileDiaIsRunning(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"running-home"];
+    gApp = [gHome stringByAppendingPathComponent:@"Running.app"];
+    gStagedTweaks = inHome(@"staged/DiaTweaks");
+    NSString *macOS = [gApp stringByAppendingPathComponent:@"Contents/MacOS"];
+    NSString *executable = [macOS stringByAppendingPathComponent:@"Dia"];
+    NSString *installed = inHome(@"bin/diatweaks");
+    NSString *staged = [gStagedTweaks stringByAppendingPathComponent:@"diatweaks"];
+    BOOL prepared = makeDir(macOS) && makeDir(gStagedTweaks) && makeDir(installed.stringByDeletingLastPathComponent)
+        && [NSFileManager.defaultManager copyItemAtPath:@"/bin/sleep" toPath:executable error:NULL]
+        && [@"old" writeToFile:installed atomically:YES encoding:NSUTF8StringEncoding error:NULL]
+        && [@"new" writeToFile:staged atomically:YES encoding:NSUTF8StringEncoding error:NULL]
+        && [@{@"tag": @"v99.0.0"} writeToFile:[gStagedTweaks stringByAppendingPathComponent:@"release.plist"] atomically:YES]
+        && [@{@"diatweaks": inodeOf(staged)} writeToFile:[gStagedTweaks stringByAppendingPathComponent:@".applying"] atomically:YES];
+    expect(prepared, @"the running Dia fixture has a staged tools update");
+    if (!prepared) return;
+    NSTask *dia = [NSTask new];
+    dia.executableURL = [NSURL fileURLWithPath:executable];
+    dia.arguments = @[@"30"];
+    BOOL launched = [dia launchAndReturnError:NULL];
+    expect(launched && appRunning(), @"the helper can see the isolated Dia executable running");
+    if (!launched) return;
+    NSString *helper = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"build/diapatch"];
+    setenv("DIAPATCH_HOME", gHome.fileSystemRepresentation, 1);
+    setenv("DIAPATCH_APP", gApp.fileSystemRepresentation, 1);
+    NSString *output;
+    int status = run(@[helper, @"apply", @"--tweaks"], &output);
+    [dia terminate];
+    [dia waitUntilExit];
+    expect(status == 1 && [output containsString:@"Dia is running"] && exists(staged)
+           && [[NSString stringWithContentsOfFile:installed encoding:NSUTF8StringEncoding error:NULL] isEqual:@"old"],
+           @"apply leaves the installed tool and staged release intact if Dia has not quit");
+    unsetenv("DIAPATCH_APP");
+    setenv("DIAPATCH_HOME", dir.fileSystemRepresentation, 1);
 }
 
 static void testMoveDiagnosis(NSString *dir) {
@@ -612,10 +756,14 @@ int main(void) {
         testLoginKeychain(dir);
         testSafeStoragePartitions();
         testHalfStagedApply(dir);
+        testLegacyRestoreSuppressesScheduledAndQuitHookApply(dir);
+        testPurgeRemovesItsParkedStage(dir);
+        testApplyLeavesTweaksUntouchedWhileDiaIsRunning(dir);
         testMoveDiagnosis(dir);
         testShield();
         testRememberedDia(dir);
         testRegistersAfterSwap(dir);
+        testFailedPristineReplacementKeepsThePreviousDiaInstallable(dir);
         removeTree(dir);
     }
     if (!gFailures) puts("all diapatch checks passed");

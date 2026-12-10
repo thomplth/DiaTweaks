@@ -1,8 +1,6 @@
 #import "Patches/PinnedTabCloseButton/PinnedTabs.h"
 
 static char DPFolderButtonKey, DPHeaderHoverKey;
-static BOOL DPCapturingMenu;
-static NSMenu *DPCapturedMenu;
 
 @interface DPFolderCloseTarget : NSObject
 @end
@@ -123,13 +121,7 @@ static NSMenu *DPFolderMenu(NSView *cell) {
     NSPoint point = [header convertPoint:NSMakePoint(NSMidX(header.bounds), NSMidY(header.bounds)) toView:nil];
     NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:point modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
                                     windowNumber:cell.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
-    DPCapturedMenu = nil;
-    DPCapturingMenu = YES;
-    [cell rightMouseDown:click];
-    DPCapturingMenu = NO;
-    NSMenu *menu = DPCapturedMenu;
-    DPCapturedMenu = nil;
-    return menu;
+    return DPCaptureMenu(^{ [cell rightMouseDown:click]; });
 }
 
 static BOOL DPDeleteFolder(NSView *cell) {
@@ -149,18 +141,12 @@ static BOOL DPDeleteFolder(NSView *cell) {
 @end
 
 static void DPMenu_popUpContextMenu(id self, SEL _cmd, NSMenu *menu, NSEvent *event, NSView *view) {
-    if (DPCapturingMenu) {
-        DPCapturedMenu = menu;
-        return;
-    }
+    if (DPCaptureShownMenu(menu)) return;
     DPCallOriginal(DPMenu_popUpContextMenu, self, menu, event, view);
 }
 
 static BOOL DPMenu_popUpPositioning(NSMenu *self, SEL _cmd, NSMenuItem *item, NSPoint location, NSView *view) {
-    if (DPCapturingMenu) {
-        DPCapturedMenu = self;
-        return NO;
-    }
+    if (DPCaptureShownMenu(self)) return NO;
     return DPCallOriginal(DPMenu_popUpPositioning, self, item, location, view);
 }
 

@@ -2,9 +2,12 @@
 
 extern DPPatch DPCommandBar, DPCommandBarKeepText;
 
+typedef NS_ENUM(NSUInteger, DPOverlayPhase) { DPOverlayLive, DPOverlayParked, DPOverlayHandingOver, DPOverlayDismissed };
+
 @interface DPCommandBarOverlay : NSView
 @property(weak) NSView *page, *panel;
 @property(weak) NSWindow *host;
+@property DPOverlayPhase phase;
 @property(strong) NSView *shade, *windowBlur;
 @property(strong) id openedTab, returnTab, keyMonitor;
 @property(strong) NSArray *textWatch;

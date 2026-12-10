@@ -174,11 +174,29 @@ int main(int argc, const char *argv[]) {
         [toolbar insertItemWithItemIdentifier:backItem.itemIdentifier atIndex:0];
         [toolbar insertItemWithItemIdentifier:titleItem.itemIdentifier atIndex:1];
 
+        window.styleMask &= ~NSWindowStyleMaskResizable;
+        NSWindowStyleMask diaMask = window.styleMask;
+        NSSize diaMinSize = window.contentMinSize, diaMaxSize = window.contentMaxSize;
+        BOOL diaZoom = [window standardWindowButton:NSWindowZoomButton].enabled;
+        CGFloat diaHeight = window.frame.size.height;
+        [shown selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
+        expect(window.styleMask & NSWindowStyleMaskResizable, @"opening Patches lets the Settings window resize");
+        [window setFrame:NSInsetRect(window.frame, 0, -40) display:NO];
+        [shown selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        expect(window.styleMask == diaMask && NSEqualSizes(window.contentMinSize, diaMinSize) && NSEqualSizes(window.contentMaxSize, diaMaxSize)
+                   && [window standardWindowButton:NSWindowZoomButton].enabled == diaZoom && window.frame.size.height == diaHeight,
+               @"leaving Patches gives the Settings window back Dia's mask, size limits, zoom button and height");
         [shown selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
         expect([label.stringValue isEqualToString:@"Patches"], @"opening Patches titles the window Patches");
         DPPaneView *patches = [settings valueForKey:@"patches"];
         ((DPOverviewView *)patches.content).open(@"Hide Toolbar", [NSView new]);
         expect([label.stringValue isEqualToString:@"Hide Toolbar"] && backItem.enabled, @"a tweak page shows its own title and turns Back on");
+        void (*handleBack)(id, SEL) = (void *)objc_msgSend;
+        handleBack([controller new], @selector(handleBack));
+        expect(patches.showsPage && backItem.enabled, @"Back in a different Settings controller leaves the open tweak alone");
+        handleBack(owner, @selector(handleBack));
+        expect(!patches.showsPage && !backItem.enabled, @"Back in the owning Settings controller closes the tweak page");
+        ((DPOverviewView *)patches.content).open(@"Hide Toolbar", [NSView new]);
         [shown selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
         expect([label.stringValue isEqualToString:@"General"], [NSString stringWithFormat:@"leaving a tweak page gives Dia's title back: %@", label.stringValue]);
         expect(!backItem.enabled && !patches.showsPage, @"leaving a tweak page gives Dia's Back state back");
@@ -267,7 +285,7 @@ int main(int argc, const char *argv[]) {
         testPatch.apply = DPCountTestApply;
         testPatch.on = NO;
         testChild.on = NO;
-        DPSafeMode = 1;
+        DPCurrentLaunch = DPLaunchSafe;
         DPSetPatch(&testPatch, YES, YES);
         expect(testPatch.on && DPSavedOn(&testPatch) && DPTestApplies == 0, @"a switch flipped in Safe Mode saves without running apply");
         [tweakPage sync];
@@ -278,7 +296,7 @@ int main(int argc, const char *argv[]) {
                @"Safe Mode keeps switches usable while disabling live choice pickers");
         DPSetChoice(&testPatch, @"small");
         expect([DPChoice(&testPatch) isEqual:@"small"] && DPTestApplies == 0, @"Safe Mode choice saves without running apply");
-        DPSafeMode = 0;
+        DPCurrentLaunch = DPLaunchNormal;
         testPatch.apply = NULL;
         DPSetPatch(&testPatch, NO, YES);
 

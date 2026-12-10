@@ -171,11 +171,11 @@ static void DPCheckSingleApply(void) {
     void (*cornersApply)(DPPatch *) = corners->apply;
     DPSaveOn(@"windowCorners", YES);
     corners->apply = DPCountApply;
-    DPSafeMode = 0;
+    DPCurrentLaunch = DPLaunchNormal;
     gApplied = 0;
     gPatchesChanged = 0;
     DPImport(@"{\"version\": 1, \"settings\": {\"windowCornerRadius\": 9}}", NO);
-    DPSafeMode = 1;
+    DPCurrentLaunch = DPLaunchSafe;
     expectEqual(@(gApplied), @1, @"importing applies each changed tweak once");
     expectEqual(@(gPatchesChanged), @1, @"and tells the rows once");
     DPPumpNotifications(0.5);
@@ -442,13 +442,13 @@ static void DPCheckImport(NSUserDefaults *defaults) {
     void (*cornersApply)(DPPatch *) = corners->apply;
     DPSaveOn(@"windowCorners", YES);
     corners->apply = DPCountApply;
-    DPSafeMode = 0;
+    DPCurrentLaunch = DPLaunchNormal;
     gApplied = 0;
     DPImport(@"{\"version\": 1, \"settings\": {\"windowCornerRadius\": 10}}", NO);
     expectEqual(@(gApplied), @1, @"a changed number re-applies the tweak that is on");
     DPImport(@"{\"version\": 1, \"settings\": {\"windowCornerRadius\": 10}, \"tweaks\": {\"littleDia\": true}}", NO);
     expectEqual(@(gApplied), @2, @"and does so again");
-    DPSafeMode = 1;
+    DPCurrentLaunch = DPLaunchSafe;
     corners->apply = cornersApply;
     DPSaveOn(@"windowCorners", NO);
 
@@ -576,7 +576,7 @@ int main(void) {
         class_replaceMethod(NSClassFromString(@"DPPreviewView"), @selector(load), imp_implementationWithBlock(^(id self) {}), "v@:");
 
         DPLoadPatches();
-        DPSafeMode = 1;
+        DPCurrentLaunch = DPLaunchSafe;
         NSUserDefaults *defaults = DPSettingsDefaults();
         expectEqual(DPSettingsDomain(), gDomain, @"the tweaks follow DIATWEAKS_DOMAIN");
 

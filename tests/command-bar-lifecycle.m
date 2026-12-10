@@ -5,8 +5,8 @@
 #import "Patches/HideNewTabLogo/HideNewTabLogo.m"
 #import "Patches/KeepWindowsActive/KeepWindowsActive.m"
 #import "runloop.h"
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
 
 static NSString *DPTestSuiteName(void) { return [NSString stringWithFormat:@"com.diapatches.command-bar-lifecycle.%d", getpid()]; }
@@ -1126,6 +1126,10 @@ int main(void) {
         [gNotedSpares removeAllObjects];
         DPDismiss(noteOverlay, NO);
         CHECK(DPHas(gNotedSpares, @"note-bar", NO), "dismissing the bar stops noting its open bar tab");
+        NSUInteger shownAfterDismiss = gShownRows.count, sparesAfterDismiss = gNotedSpares.count;
+        DPDismiss(noteOverlay, YES);
+        CHECK(gShownRows.count == shownAfterDismiss && gNotedSpares.count == sparesAfterDismiss,
+              "a second dismissal does not touch the tab row or spare records");
         [notePage removeFromSuperview];
         gHiding = NO;
 

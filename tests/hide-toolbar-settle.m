@@ -11,8 +11,8 @@ void DPOnLaunch(void (^block)(void)) {}
 void DPApplyHides(DPPatch *patch) {}
 NSString *DPVerifyHides(DPPatch *patch) { return nil; }
 void DPInstallHides(void) {}
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 BOOL DPPauseSaved(void) { return NO; }
 BOOL DPLocalSafeModeOff(void) { return NO; }
 

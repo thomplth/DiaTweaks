@@ -179,6 +179,31 @@ fn changes_while_paused_point_at_resume_and_unpause_resumes() {
 }
 
 #[test]
+fn resume_lets_a_parked_safe_mode_try_settings_again_on_the_next_launch() {
+    let sandbox = Sandbox::new("parked");
+    let record = sandbox.path().join("safe-mode.plist");
+    let mut parked = plist::Dictionary::new();
+    parked.insert("build".into(), "B".into());
+    parked.insert("level".into(), 2.into());
+    parked.insert("steppedDown".into(), true.into());
+    parked.insert("crashes".into(), 0.into());
+    parked.insert("launching".into(), true.into());
+    parked.insert("pid".into(), 4242.into());
+    plist::Value::Dictionary(parked).to_file_xml(&record).unwrap();
+
+    let resumed = sandbox.run(&["resume"]);
+    assert!(resumed.status.success(), "{}", err(&resumed));
+    assert!(out(&resumed).contains("Settings"), "{}", out(&resumed));
+
+    let saved = plist::Value::from_file(&record).unwrap().into_dictionary().unwrap();
+    assert_eq!(saved.get("build").and_then(plist::Value::as_string), Some("B"));
+    assert_eq!(saved.get("level").and_then(plist::Value::as_signed_integer), Some(1));
+    assert_eq!(saved.get("steppedDown").and_then(plist::Value::as_boolean), Some(true));
+    assert_eq!(saved.get("launching").and_then(plist::Value::as_boolean), Some(false));
+    assert!(saved.get("pid").is_none());
+}
+
+#[test]
 fn install_points_built_in_tweaks_at_on_and_forwards_the_rest() {
     let sandbox = Sandbox::new("install");
     sandbox.diapatch(r#"echo "diapatch $*""#);
@@ -350,6 +375,66 @@ fn restore_answers_to_uninstall() {
     assert_eq!(output.status.code(), Some(1));
     assert!(err(&output).contains("Restoring asks for confirmation"));
     assert!(!out(&output).contains("should-not-run"));
+}
+
+#[test]
+fn restore_hides_both_markers_from_older_helpers_until_uninstall_finishes() {
+    let sandbox = Sandbox::new("restore-mixed-version");
+    sandbox.dia(&sandbox.path().join("Dia.app"), "1.0", "1");
+    fs::create_dir_all(sandbox.path().join("staged/DiaTweaks")).unwrap();
+    fs::write(sandbox.path().join("staged/ready"), "12345").unwrap();
+    fs::write(
+        sandbox.path().join("staged/DiaTweaks/release.plist"),
+        "release",
+    )
+    .unwrap();
+    sandbox.diapatch(
+        r#"test "$1" = uninstall || exit 2
+for marker in staged/ready staged/.ready.restore staged/DiaTweaks/release.plist staged/DiaTweaks/.release.plist.restore; do
+    if test -e "$marker"; then echo "older helper can install $marker"; exit 3; fi
+done
+echo "reached uninstall with updates hidden"
+exit 1"#,
+    );
+    let output = sandbox.run(&["restore", "--yes"]);
+    assert!(!output.status.success());
+    assert!(
+        err(&output).contains("reached uninstall with updates hidden"),
+        "{}",
+        err(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path().join("staged/ready")).unwrap(),
+        "12345"
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path().join("staged/DiaTweaks/release.plist")).unwrap(),
+        "release"
+    );
+}
+
+#[test]
+fn purging_with_an_older_helper_removes_the_parked_stage_and_empty_support() {
+    let sandbox = Sandbox::new("restore-purge");
+    let support = sandbox.path().join("support");
+    fs::create_dir_all(support.join("staged")).unwrap();
+    fs::write(support.join("staged/ready"), "12345").unwrap();
+    sandbox.diapatch(
+        r#"test "$*" = 'uninstall --purge' || exit 2
+cd "$DIAPATCH_HOME" || exit 2
+/bin/rm -f .diatweaks.lock .restore.lock diapatch.log bin/diapatch
+/bin/rmdir bin
+exit 0"#,
+    );
+    fs::rename(sandbox.path().join("bin"), support.join("bin")).unwrap();
+
+    let output = sandbox
+        .command(&["restore", "--yes", "--purge"])
+        .env("DIAPATCH_HOME", &support)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", err(&output));
+    assert!(!support.exists(), "purge removes the empty support directory");
 }
 
 const RECORDING_DIAPATCH: &str = r#"echo "$DIAPATCH_APP" >> "$DIAPATCH_HOME/seen-app"

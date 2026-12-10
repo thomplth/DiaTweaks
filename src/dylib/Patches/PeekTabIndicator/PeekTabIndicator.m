@@ -8,6 +8,8 @@
 - (NSView *)nativeView;
 @end
 
+typedef NS_ENUM(NSUInteger, DPNativePeekPhase) { DPNativePeekMounted, DPNativePeekParked, DPNativePeekDropped };
+
 // One native Peek Dia kept alive in its own TabPeekController while another tab is in front.
 @interface DPNativePeekEntry : NSObject <DPPeekBadgeOwner>
 @property (nonatomic, strong) NSView *tabBadge;
@@ -15,10 +17,13 @@
 @property (nonatomic, weak) id source, page;
 @property (nonatomic, weak) NSView *host;
 @property (nonatomic, copy) NSString *originTabID, *originContentKey;
-@property (nonatomic) BOOL closing, parked;
+@property (nonatomic) DPNativePeekPhase phase;
+@property (nonatomic, readonly) BOOL closing, parked;
 @end
 
 @implementation DPNativePeekEntry
+- (BOOL)closing { return self.phase == DPNativePeekDropped; }
+- (BOOL)parked { return self.phase == DPNativePeekParked || (self.phase == DPNativePeekMounted && !self.host); }
 // The badge machinery skips a hidden owner; a parked Peek only looks hidden, so its 👀 stays on the origin tab.
 - (BOOL)isHidden { return self.closing; }
 @end
@@ -73,7 +78,7 @@ static DPNativePeekEntry *DPPeekTabIndicatorEntryForHost(NSView *host) {
 
 static void DPPeekTabIndicatorDrop(DPNativePeekEntry *entry) {
     if (!entry) return;
-    entry.closing = YES;
+    entry.phase = DPNativePeekDropped;
     DPPeekHideTabBadge(entry);
     entry.host = nil;
     [DPPeekTabIndicatorEntries removeObjectIdenticalTo:entry];
@@ -223,6 +228,7 @@ static void DPPeekTabIndicatorAdopt(void) {
         if (!page) continue;
         NSWindow *window = host.window;
         DPNativePeekEntry *entry = DPPeekTabIndicatorEntryFor(page);
+        BOOL returning = entry.parked;
         if (!entry) {
             if (!DPPeekTabIndicatorEntries) DPPeekTabIndicatorEntries = [NSMutableArray array];
             entry = [DPNativePeekEntry new];
@@ -232,12 +238,11 @@ static void DPPeekTabIndicatorAdopt(void) {
             entry.originTabID = DPPageID(entry.source) ?: DPActiveTabID(window);
             [DPPeekTabIndicatorEntries addObject:entry];
         }
-        BOOL returning = entry.parked && entry.host != host;
         entry.host = host;
         entry.window = window;
         if (!entry.source) entry.source = DPPeekSourceWebContentsIn(window, host);
         if (!entry.originTabID) entry.originTabID = DPPageID(entry.source) ?: DPActiveTabID(window);
-        entry.parked = NO;
+        entry.phase = DPNativePeekMounted;
         DPPeekTabIndicatorShowBadge(entry);
         DPPeekRefreshTabBadge(entry);
         if (returning) DPPeekTabIndicatorRestoreFocus(host);
@@ -274,7 +279,7 @@ static void DPPeekTabIndicatorPark(NSView *host) {
     DPNativePeekEntry *entry = DPPeekTabIndicatorEntryForHost(host);
     if (!entry) return;
     entry.host = nil;
-    entry.parked = YES;
+    entry.phase = DPNativePeekParked;
     DPPeekTabIndicatorSchedule();
 }
 

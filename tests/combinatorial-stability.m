@@ -75,6 +75,8 @@ void DPSetHint(NSView *view, NSString *text) { DPSet(view, "dp_test_hint", text)
 NSString *DPHintOf(NSView *view) { return DPGet(view, "dp_test_hint"); }
 void DPShowHint(NSView *view) {}
 void DPHandOffAndQuit(NSArray<NSString *> *args) {}
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args) {}
+DPHandoff DPHandoffPhase(void) { return DPHandoffIdle; }
 void DPRunCLI(NSArray<NSString *> *args, void (^completion)(NSString *output)) { if (completion) completion(@""); }
 NSURL *DPAddressURL(NSString *typed) { return [NSURL URLWithString:typed]; }
 

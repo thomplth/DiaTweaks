@@ -45,6 +45,8 @@ NSNotificationName const DPUpdatesDidChangeNotification = @"DPUpdatesDidChange";
 
 static NSArray<NSString *> *lastHandOff, *lastCLI;
 void DPHandOffAndQuit(NSArray<NSString *> *args) { lastHandOff = args; }
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args) { lastHandOff = args; }
+DPHandoff DPHandoffPhase(void) { return DPHandoffIdle; }
 void DPRunCLI(NSArray<NSString *> *args, void (^completion)(NSString *output)) {
     lastCLI = args;
     if (completion) completion(@"");
@@ -232,7 +234,7 @@ int main(void) {
         DPPatchCount = 3;
 
         DPBeginLaunch();
-        expect(!DPPaused && !DPPausedAtLaunch, @"a launch without the pause file isn't paused");
+        expect(!DPPaused && !DPPausedAtLaunch(), @"a launch without the pause file isn't paused");
         for (NSUInteger i = 0; i < DPPatchCount; i++) {
             DPPatches[i]->on = DPEffectiveOn(DPPatches[i]);
             DPRecordChoice(DPPatches[i]);
@@ -323,16 +325,21 @@ int main(void) {
         [NSData.data writeToFile:pause atomically:YES];
         DPBeginLaunch();
         for (NSUInteger i = 0; i < DPPatchCount; i++) DPPatches[i]->on = DPEffectiveOn(DPPatches[i]);
-        expect(DPPaused && DPPausedAtLaunch && !DPStub.on && DPSavedOn(&DPStub), @"a launch while paused starts with it off");
+        expect(DPPaused && DPPausedAtLaunch() && !DPStub.on && DPSavedOn(&DPStub), @"a launch while paused starts with it off");
         [overview syncWithQuery:@""];
         [home refresh];
         expect([overviewPause.title isEqual:@"Resume and Relaunch"] && [homePause.title isEqual:@"Resume and Relaunch"], @"paused launch labels the button Resume and Relaunch");
 
         [NSFileManager.defaultManager removeItemAtPath:pause error:nil];
+        int appliedBeforeExternalResume = applied;
         DPApplySavedSettings();
         [overview syncWithQuery:@""];
         [home refresh];
-        expect(!DPPaused && DPPausedAtLaunch && [overviewPause.title isEqual:@"Relaunch"] && [homePause.title isEqual:@"Relaunch"],
+        expect(!DPStub.on && DPSavedOn(&DPStub) && !DPHooksLive() && applied == appliedBeforeExternalResume,
+               @"an external resume of a paused launch preserves the saved choice and keeps the tweak off");
+        expect(stubSwitch.state == NSControlStateValueOff && !stubSwitch.enabled,
+               @"an external resume of a paused launch shows an off switch that cannot be edited until relaunch");
+        expect(!DPPaused && DPPausedAtLaunch() && [overviewPause.title isEqual:@"Relaunch"] && [homePause.title isEqual:@"Relaunch"],
                @"external resume after paused launch prompts Relaunch");
         lastHandOff = nil;
         [overviewPause performClick:nil];
@@ -349,7 +356,7 @@ int main(void) {
         expect([lastHandOff isEqual:@[@"apply"]], @"Resume and Relaunch hands off to diapatch apply");
         expect(applied == appliedBefore, @"paused launch does not run live apply handlers");
 
-        DPSafeMode = 1;
+        DPCurrentLaunch = DPLaunchSafe;
         DPPaused = NO;
         [overview syncWithQuery:@""];
         expect(overviewPause.hiddenOrHasHiddenAncestor, @"Safe Mode hides the unpaused pause row on Patches");
@@ -359,10 +366,10 @@ int main(void) {
         lastHandOff = nil;
         [overviewPause performClick:nil];
         expect(!DPPaused && !DPPauseSaved() && !lastHandOff, @"resuming in Safe Mode clears pause without relaunching");
-        DPSafeMode = 0;
+        DPCurrentLaunch = DPLaunchNormal;
 
         setenv("DIAPATCH_HOME", support.fileSystemRepresentation, 1);
-        DPPausedAtLaunch = NO;
+        DPCurrentLaunch = DPLaunchNormal;
         DPLocalTweaks.on = YES;
         DPSetLocalSafeModeOff(YES);
         DPPageView *localPage = [[DPPageView alloc] initWithPatch:&DPLocalTweaks];
@@ -381,16 +388,31 @@ int main(void) {
         [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
         expect(!turnOn.enabled && !openFolder.enabled, @"pausing disables every Local Tweaks button");
         DPSetPaused(NO);
-        DPSafeMode = 1;
+        DPCurrentLaunch = DPLaunchSafe;
         [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
         expect(!turnOn.enabled && !openFolder.enabled, @"Safe Mode disables every Local Tweaks button");
-        DPSafeMode = 0;
+        DPCurrentLaunch = DPLaunchNormal;
         lastHandOff = nil;
         [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
         [turnOn performClick:nil];
         expect(!DPLocalSafeModeOff() && [lastHandOff isEqual:@[@"apply"]], @"Turn Local Tweaks Back On clears the flag and relaunches");
         localPage = [[DPPageView alloc] initWithPatch:&DPLocalTweaks];
         expect(findLabel(localPage, @"Safe Mode") == nil, @"the Safe Mode card goes away once Local Tweaks is back on");
+        DPLocalTweaks.on = YES;
+        DPPageView *buildingPage = [[DPPageView alloc] initWithPatch:&DPLocalTweaks], *otherPage = [[DPPageView alloc] initWithPatch:&DPLocalTweaks];
+        NSButton *(^titled)(NSView *, NSString *) = ^NSButton *(NSView *page, NSString *title) {
+            return findButton(page, ^BOOL(NSButton *b) { return [b.title isEqual:title]; });
+        };
+        method_setImplementation(class_getInstanceMethod(NSAlert.class, @selector(runModal)), imp_implementationWithBlock(^NSModalResponse(id alert) { return NSAlertSecondButtonReturn; }));
+        [titled(buildingPage, @"Rebuild All") performClick:nil];
+        expect(!titled(otherPage, @"Rebuild All").enabled && !titled(otherPage, @"Add Tweak…").enabled,
+               @"a build started from one Local Tweaks page disables Rebuild All and Add Tweak on every other page");
+        DPPageView *reopened = [[DPPageView alloc] initWithPatch:&DPLocalTweaks];
+        expect(!titled(reopened, @"Rebuild All").enabled, @"a Local Tweaks page opened during a build shows it building");
+        NSDate *buildLimit = [NSDate dateWithTimeIntervalSinceNow:10];
+        while (!titled(otherPage, @"Rebuild All").enabled && buildLimit.timeIntervalSinceNow > 0)
+            [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        expect(titled(otherPage, @"Rebuild All").enabled && titled(buildingPage, @"Rebuild All").enabled, @"every Local Tweaks page re-enables once the build ends");
         setenv("DIAPATCH_HOME", homeDir, 1);
 
         DPSetPaused(YES);

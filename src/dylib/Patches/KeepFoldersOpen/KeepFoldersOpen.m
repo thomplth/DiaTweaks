@@ -3,12 +3,19 @@
 
 extern DPPatch DPKeepFoldersOpen;
 
+typedef NS_ENUM(NSUInteger, DPFolderGesturePhase) { DPFolderIdle, DPFolderPressed, DPFolderDragging, DPFolderClicked };
+typedef struct {
+    DPFolderGesturePhase phase;
+    NSPoint point;
+    CFTimeInterval at;
+} DPFolderGesture;
+
 @interface DPFolderState : NSObject {
 @public
     uintptr_t model;
-    BOOL known, expanded, wasVisible, hasDown, dragged;
-    NSPoint down;
-    CFTimeInterval clicked, reopened;
+    BOOL known, expanded, wasVisible;
+    DPFolderGesture gesture;
+    CFTimeInterval reopened;
 }
 @end
 
@@ -94,14 +101,19 @@ static void DPCheckFolder(NSView *folder) {
     DPFolderState *state = DPStateOf(folder);
     uintptr_t model = (uintptr_t)DPObjectIvar(folder, "viewModel");
     if (model != state->model) {
-        if (model) state->known = NO;
+        if (model) {
+            state->known = NO;
+            if (state->model) state->gesture = (DPFolderGesture){0};
+        }
         state->model = model;
     }
     BOOL collapsed = state->known && state->expanded && !expanded;
     state->known = YES;
     state->expanded = expanded;
     CFTimeInterval now = CACurrentMediaTime();
-    if (!collapsed || now - state->clicked < 1) return;
+    DPFolderGesture gesture = state->gesture;
+    BOOL clicked = gesture.phase == DPFolderPressed || gesture.phase == DPFolderClicked;
+    if (!collapsed || (clicked && now - gesture.at < 1)) return;
     if (now - DPFoldedAt < 2) return;
     if (now - state->reopened < 1) return;
     state->wasVisible = window.isVisible;
@@ -130,20 +142,15 @@ static BOOL DPInFolderToggle(NSView *cell, NSEvent *event) {
 
 static void DPTrackClick(DPFolderState *state, SEL cmd, NSEvent *event, BOOL inToggle) {
     NSPoint where = event.locationInWindow;
+    DPFolderGesture gesture = state->gesture;
+    BOOL moved = hypot(where.x - gesture.point.x, where.y - gesture.point.y) > 4;
     if (cmd == @selector(mouseDown:)) {
-        state->hasDown = inToggle;
-        state->dragged = NO;
-        state->down = where;
-        state->clicked = inToggle ? CACurrentMediaTime() : 0;
+        state->gesture = inToggle ? (DPFolderGesture){ DPFolderPressed, where, CACurrentMediaTime() } : (DPFolderGesture){0};
     } else if (cmd == @selector(mouseDragged:)) {
-        if (!state->hasDown || hypot(where.x - state->down.x, where.y - state->down.y) > 4) {
-            state->dragged = YES;
-            state->clicked = 0;
-        }
+        if (gesture.phase != DPFolderPressed || moved) state->gesture = (DPFolderGesture){ .phase = DPFolderDragging };
     } else if (cmd == @selector(mouseUp:)) {
-        BOOL dragged = state->dragged || (state->hasDown && hypot(where.x - state->down.x, where.y - state->down.y) > 4);
-        state->hasDown = state->dragged = NO;
-        state->clicked = (!dragged && inToggle) ? CACurrentMediaTime() : 0;
+        BOOL dragged = gesture.phase == DPFolderDragging || (gesture.phase == DPFolderPressed && moved);
+        state->gesture = !dragged && inToggle ? (DPFolderGesture){ .phase = DPFolderClicked, .at = CACurrentMediaTime() } : (DPFolderGesture){0};
     }
 }
 
@@ -168,6 +175,9 @@ static void DPFolder_prepareForReuse(NSView *self, SEL _cmd) {
     if (!state) return;
     state->known = NO;
     state->model = 0;
+    state->gesture = (DPFolderGesture){0};
+    state->reopened = 0;
+    [DPCollapsedFolders removeObject:self];
 }
 
 static void DPApplyKeepFoldersOpen(DPPatch *patch) {

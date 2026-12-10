@@ -14,7 +14,25 @@ static NSTimer *DPEase(CGFloat from, CGFloat to, void (^step)(CGFloat value, BOO
     return timer;
 }
 
+typedef NS_ENUM(NSUInteger, DPToolbarMotionPhase) { DPToolbarHidden, DPToolbarRevealing, DPToolbarRevealed, DPToolbarHiding };
+
+typedef struct {
+    DPToolbarMotionPhase phase;
+    CGFloat progress;
+    NSTimer *timer;
+} DPToolbarMotion;
+
+static BOOL DPToolbarMotionRevealed(DPToolbarMotionPhase phase) {
+    return phase == DPToolbarRevealing || phase == DPToolbarRevealed;
+}
+
+static void DPStopToolbarMotion(DPToolbarMotion *motion) {
+    [motion->timer invalidate];
+    *motion = (DPToolbarMotion){0};
+}
+
 @implementation DPToolbarHover {
+    DPToolbarMotion _reveal, _placement;
     __weak id _lastResponder;
     __weak NSWindow *_observedWindow;
 }
@@ -41,29 +59,31 @@ static NSTimer *DPEase(CGFloat from, CGFloat to, void (^step)(CGFloat value, BOO
 }
 
 - (void)dealloc {
-    [_animation invalidate];
+    [_reveal.timer invalidate];
     [_hideTimer invalidate];
-    [_inPlaceAnimation invalidate];
+    [_placement.timer invalidate];
     if (_tracking) [_pane removeTrackingArea:_tracking];
     if (_paneTracking) [_pane removeTrackingArea:_paneTracking];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
+- (NSTimer *)animation { return _reveal.timer; }
+- (NSTimer *)inPlaceAnimation { return _placement.timer; }
+- (CGFloat)progress { return _reveal.progress; }
+- (CGFloat)inPlaceProgress { return _placement.progress; }
+- (void)setProgress:(CGFloat)progress { _reveal.progress = progress; }
+- (void)setInPlaceProgress:(CGFloat)progress { _placement.progress = progress; }
+- (BOOL)revealed { return DPToolbarMotionRevealed(_reveal.phase); }
+- (BOOL)inPlace { return DPToolbarMotionRevealed(_placement.phase); }
+
 - (void)stopReveal {
-    [self.animation invalidate];
+    DPStopToolbarMotion(&_reveal);
     [self.hideTimer invalidate];
-    self.animation = self.hideTimer = nil;
-    _revealed = NO;
-    self.progress = 0;
+    self.hideTimer = nil;
     _lastResponder = nil;
 }
 
-- (void)stopInPlace {
-    [self.inPlaceAnimation invalidate];
-    self.inPlaceAnimation = nil;
-    _inPlace = NO;
-    self.inPlaceProgress = 0;
-}
+- (void)stopInPlace { DPStopToolbarMotion(&_placement); }
 
 - (void)detach {
     [self stopReveal];
@@ -73,11 +93,12 @@ static NSTimer *DPEase(CGFloat from, CGFloat to, void (^step)(CGFloat value, BOO
     self.tracking = nil;
     if (self.paneTracking) [self.pane removeTrackingArea:self.paneTracking];
     self.paneTracking = nil;
-    if (self.pane) DPSet(self.pane, &DPHoverKey, nil);
+    if (DPGet(self.pane, &DPHoverKey) == self) DPSet(self.pane, &DPHoverKey, nil);
+    self.pane = nil;
 }
 
 - (void)reset {
-    if (!self.revealed && self.progress == 0 && !self.animation && !self.hideTimer) return;
+    if (_reveal.phase == DPToolbarHidden && !self.hideTimer) return;
     [self stopReveal];
     if (self.pane) DPApplyToolbar(self.pane);
 }
@@ -159,36 +180,30 @@ static NSTimer *DPEase(CGFloat from, CGFloat to, void (^step)(CGFloat value, BOO
     [self armHideTimer];
 }
 
-- (void)setRevealed:(BOOL)revealed {
-    if (_revealed == revealed) return;
-    _revealed = revealed;
-    [self.animation invalidate];
-    __weak DPToolbarHover *weakSelf = self;
-    self.animation = DPEase(self.progress, revealed, ^(CGFloat value, BOOL done) {
-        DPToolbarHover *me = weakSelf;
-        if (!me.pane) return;
-        me.progress = value;
-        DPApplyToolbarOpacity(me);
-        if (!done) return;
-        me.animation = nil;
-        DPApplyToolbar(me.pane);
+- (void)moveToolbarInPlace:(BOOL)placement toward:(BOOL)revealed {
+    if (!self.pane) return;
+    DPToolbarMotion *motion = placement ? &_placement : &_reveal;
+    if (DPToolbarMotionRevealed(motion->phase) == revealed) return;
+    [motion->timer invalidate];
+    motion->phase = revealed ? DPToolbarRevealing : DPToolbarHiding;
+    __weak DPToolbarHover *weak = self;
+    motion->timer = DPEase(motion->progress, revealed, ^(CGFloat value, BOOL done) {
+        DPToolbarHover *hover = weak;
+        if (!hover.pane) return;
+        DPToolbarMotion *current = placement ? &hover->_placement : &hover->_reveal;
+        current->progress = value;
+        if (done) {
+            current->phase = revealed ? DPToolbarRevealed : DPToolbarHidden;
+            current->timer = nil;
+        }
+        if (!placement) DPApplyToolbarOpacity(hover);
+        if (placement || done) DPApplyToolbar(hover.pane);
     });
-    DPApplyToolbar(self.pane);
+    if (!placement) DPApplyToolbar(self.pane);
 }
 
-- (void)setInPlace:(BOOL)inPlace {
-    if (_inPlace == inPlace) return;
-    _inPlace = inPlace;
-    [self.inPlaceAnimation invalidate];
-    __weak DPToolbarHover *weakSelf = self;
-    self.inPlaceAnimation = DPEase(self.inPlaceProgress, inPlace, ^(CGFloat value, BOOL done) {
-        DPToolbarHover *me = weakSelf;
-        if (!me.pane) return;
-        me.inPlaceProgress = value;
-        if (done) me.inPlaceAnimation = nil;
-        DPApplyToolbar(me.pane);
-    });
-}
+- (void)setRevealed:(BOOL)revealed { [self moveToolbarInPlace:NO toward:revealed]; }
+- (void)setInPlace:(BOOL)inPlace { [self moveToolbarInPlace:YES toward:inPlace]; }
 
 - (void)mouseEntered:(NSEvent *)event {
     if (!DPHideToolbar.on || !DPRevealToolbarOnHover.on || ![self containsPointer]) return;

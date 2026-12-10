@@ -1,18 +1,19 @@
 #import "Patches/Peek/Peek.h"
 #import "Patches/HideToolbar/HideToolbar.h"
+#import "Patches/HideToolbar/GlowPhase.h"
 
 static const NSTimeInterval DPGlowCycle = 2;
-static const NSTimeInterval DPGlowFinish = 0.3, DPGlowHold = 0.1, DPGlowFade = 0.15, DPGlowIdle = 0.25;
+static const NSTimeInterval DPGlowFinish = 0.3, DPGlowHold = 0.1, DPGlowFade = 0.15, DPGlowIdleInterval = 0.25;
 static const CGFloat DPGlowEase = 0.15;
 
 @interface DPPeekGlow : NSView
 @property (nonatomic, weak) id page;
 @property (nonatomic, strong) CAMetalLayer *shader;
 @property (nonatomic, strong) CALayer *line;
-@property (nonatomic, strong) NSTimer *frames;
+@property (nonatomic, strong) NSTimer *frames, *fade;
 @property (nonatomic) CGFloat fraction, shown, finishFrom;
 @property (nonatomic) CFTimeInterval finishStart;
-@property (nonatomic) BOOL loading, finishing, fading;
+@property (nonatomic) DPGlowPhase phase;
 @end
 
 @implementation DPPeekGlow
@@ -39,7 +40,7 @@ static const CGFloat DPGlowEase = 0.15;
     return self;
 }
 
-- (void)dealloc { [_frames invalidate]; }
+- (void)dealloc { [_frames invalidate]; [_fade invalidate]; }
 
 - (void)updateLayer {
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
@@ -82,7 +83,7 @@ static const CGFloat DPGlowEase = 0.15;
 // Pages don't report loading here, so an idle glow looks four times a second and draws at 60 Hz only while it shows.
 - (void)watch {
     BOOL wanted = self.window && !self.isHiddenOrHasHiddenAncestor;
-    NSTimeInterval interval = self.loading || self.finishing || self.fading ? 1.0 / 60 : DPGlowIdle;
+    NSTimeInterval interval = self.phase == DPGlowIdle ? DPGlowIdleInterval : 1.0 / 60;
     if (wanted && self.frames.valid && self.frames.timeInterval == interval) return;
     [self.frames invalidate];
     self.frames = nil;
@@ -91,7 +92,7 @@ static const CGFloat DPGlowEase = 0.15;
     self.frames = [NSTimer timerWithTimeInterval:interval repeats:YES block:^(NSTimer *timer) {
         if (weak) [weak step]; else [timer invalidate];
     }];
-    if (interval == DPGlowIdle) self.frames.tolerance = 0.05;
+    if (interval == DPGlowIdleInterval) self.frames.tolerance = 0.05;
     [NSRunLoop.mainRunLoop addTimer:self.frames forMode:NSRunLoopCommonModes];
 }
 
@@ -99,43 +100,37 @@ static const CGFloat DPGlowEase = 0.15;
     if (self.isHiddenOrHasHiddenAncestor || self.window.isMiniaturized) return;
     NSObject *page = self.page;
     BOOL loading = [DPValueForKey(page, @"isLoading") boolValue];
-    if (loading && !self.loading) {
+    if (loading && self.phase != DPGlowLoading) {
+        [self.fade invalidate];
+        self.fade = nil;
+        self.phase = DPGlowLoading;
         self.shown = self.fraction = 0;
-        self.finishing = self.fading = NO;
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = 0;
-            self.animator.alphaValue = 1;
-        }];
-    }
-    if (!loading && self.loading) {
+        self.alphaValue = 1;
+    } else if (!loading && self.phase == DPGlowLoading) {
+        self.phase = DPGlowFinishing;
         self.fraction = 1;
-        self.finishing = YES;
         self.finishFrom = self.shown;
         self.finishStart = CACurrentMediaTime();
     }
-    self.loading = loading;
     [self watch];
-    if (loading) self.fraction = MAX(self.fraction, MAX(0.1, [DPValueForKey(page, @"loadProgress") doubleValue]));
-    if (!loading && !self.finishing) return;
-    CFTimeInterval since = CACurrentMediaTime() - self.finishStart;
-    if (!self.finishing) self.shown += (self.fraction - self.shown) * DPGlowEase;
-    else {
+    if (self.phase == DPGlowLoading) {
+        self.fraction = MAX(self.fraction, MAX(0.1, [DPValueForKey(page, @"loadProgress") doubleValue]));
+        self.shown += (self.fraction - self.shown) * DPGlowEase;
+    } else if (self.phase == DPGlowFinishing) {
+        CFTimeInterval since = CACurrentMediaTime() - self.finishStart;
         CGFloat t = MIN(1, since / DPGlowFinish), eased = 1 - (1 - t) * (1 - t);
         self.shown = self.finishFrom + (1 - self.finishFrom) * eased;
-    }
-    if (self.finishing && !self.fading && since >= DPGlowFinish + DPGlowHold) {
-        self.fading = YES;
-        __weak DPPeekGlow *weak = self;
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = DPGlowFade;
-            self.animator.alphaValue = 0;
-        } completionHandler:^{
-            DPPeekGlow *glow = weak;
-            if (!glow.fading) return;
-            glow.finishing = glow.fading = NO;
-            glow.fraction = glow.shown = 0;
-        }];
-    }
+        if (since >= DPGlowFinish + DPGlowHold) {
+            self.phase = DPGlowFading;
+            self.fade = DPFadeLoadingGlow(self, DPGlowFade, ^(NSView *view) {
+                DPPeekGlow *glow = (DPPeekGlow *)view;
+                glow.fade = nil;
+                glow.phase = DPGlowIdle;
+                glow.fraction = glow.shown = 0;
+                [glow watch];
+            });
+        }
+    } else return;
     [self draw];
 }
 

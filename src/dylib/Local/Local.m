@@ -10,13 +10,49 @@
 
 extern const struct mach_header_64 __dso_handle;
 
-static NSMutableArray<NSValue *> *DPLocalTable;
-static NSMutableDictionary<NSString *, NSString *> *DPLocalRepairNotes;
-static NSMutableArray<NSDictionary *> *DPLocalStateItems;
-static DPPatch **DPLocalArray;
-static NSUInteger DPLocalArrayCount;
-static BOOL DPLocalLoaded;
+@interface DPLocalSession : NSObject
+@property (nonatomic, readonly) NSMutableArray<NSValue *> *spliced;
+@property (nonatomic) NSMutableArray<NSDictionary *> *records;
+@property (nonatomic, readonly) NSMutableDictionary<NSString *, NSString *> *repairNotes;
+@property (nonatomic, readonly) DPPatch **patches;
+@property (nonatomic, readonly) NSUInteger count;
+- (void)pack;
+@end
+
+@implementation DPLocalSession
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    _spliced = [NSMutableArray new];
+    _records = [NSMutableArray new];
+    _repairNotes = [NSMutableDictionary new];
+    return self;
+}
+
+- (void)pack {
+    free(_patches);
+    _count = _spliced.count;
+    _patches = _count ? calloc(_count, sizeof *_patches) : NULL;
+    for (NSUInteger i = 0; i < _count; i++) _patches[i] = _spliced[i].pointerValue;
+}
+
+- (void)dealloc { free(_patches); }
+@end
+
+static DPLocalSession *DPLocalLoaded;
 static NSDictionary *DPLocalSaved;
+
+static NSString *const DPLocalStatusNames[] = {
+    [DPLocalStatusFailed] = @"failed", [DPLocalStatusLoaded] = @"loaded", [DPLocalStatusReady] = @"ready", [DPLocalStatusIncompatible] = @"incompatible",
+};
+
+NSString *DPLocalStatusName(DPLocalStatus status) { return DPLocalStatusNames[status]; }
+
+DPLocalStatus DPLocalStatusOf(NSDictionary *record) {
+    id name = record[@"status"];
+    for (DPLocalStatus status = DPLocalStatusLoaded; status <= DPLocalStatusIncompatible; status++)
+        if ([name isEqual:DPLocalStatusNames[status]]) return status;
+    return DPLocalStatusFailed;
+}
 static NSSet<NSString *> *DPLocalOfficialKeys;
 
 NSString *DPLocalFolder(void) { return DPAppSupport(@"DiaPatches/local"); }
@@ -30,30 +66,17 @@ NSString *DPLocalCacheFolder(void) {
 NSString *DPLocalStatePath(void) { return DPAppSupport(@"DiaPatches/local-state.json"); }
 
 BOOL DPLocalTweaksEnabled(void) {
-    if (DPPaused || DPSafeMode >= 1 || DPLocalSafeModeOff()) return NO;
+    if (DPPaused || DPInSafeMode() || DPLocalSafeModeOff()) return NO;
     id value = [DPSettingsDefaults() objectForKey:@"localTweaks"];
     return value ? [value boolValue] : YES;
 }
 
 void DPLocalReset(void) {
-    DPLocalTable = nil;
-    free(DPLocalArray);
-    DPLocalArray = NULL;
-    DPLocalArrayCount = 0;
-    DPLocalLoaded = NO;
+    DPLocalLoaded = nil;
     DPLocalSaved = nil;
-    DPLocalRepairNotes = nil;
-    DPLocalStateItems = nil;
 }
 
-DPPatch **DPLocalPatches(void) { return DPLocalArray; }
-
-static void DPLocalPack(void) {
-    free(DPLocalArray);
-    DPLocalArrayCount = DPLocalTable.count;
-    DPLocalArray = DPLocalArrayCount ? calloc(DPLocalArrayCount, sizeof *DPLocalArray) : NULL;
-    for (NSUInteger i = 0; i < DPLocalArrayCount; i++) DPLocalArray[i] = ((NSValue *)DPLocalTable[i]).pointerValue;
-}
+DPPatch **DPLocalPatches(void) { return DPLocalLoaded.patches; }
 
 NSString *DPLocalStamp(NSString *path) {
     struct stat info;
@@ -269,7 +292,7 @@ static void DPLocalMake(NSMutableDictionary *job, NSString *pch) {
     NSString *error = nil, *output = job[@"output"];
     if (job[@"prebuilt"]) {
         NSString *dylib = DPLocalPrepareDylib(job[@"prebuilt"], job[@"id"], &error);
-        [job addEntriesFromDictionary:dylib ? @{ @"dylib" : dylib } : @{ @"status" : @"incompatible", @"error" : error }];
+        [job addEntriesFromDictionary:dylib ? @{ @"dylib" : dylib } : @{ @"status" : DPLocalStatusName(DPLocalStatusIncompatible), @"error" : error }];
         return;
     }
     if (!output) return;
@@ -285,7 +308,7 @@ static void DPLocalMake(NSMutableDictionary *job, NSString *pch) {
         return;
     }
     [NSFileManager.defaultManager removeItemAtPath:temporary error:NULL];
-    [job addEntriesFromDictionary:@{ @"status" : @"failed", @"error" : error ?: @"Couldn’t put the built tweak in place." }];
+    [job addEntriesFromDictionary:@{ @"status" : DPLocalStatusName(DPLocalStatusFailed), @"error" : error ?: @"Couldn’t put the built tweak in place." }];
 }
 
 static NSArray<NSMutableDictionary *> *DPLocalJobs(NSArray<NSDictionary *> *items, BOOL force) {
@@ -300,7 +323,7 @@ static NSArray<NSMutableDictionary *> *DPLocalJobs(NSArray<NSDictionary *> *item
     else
         for (NSMutableDictionary *job in compiles) {
             [job removeObjectForKey:@"output"];
-            [job addEntriesFromDictionary:@{ @"status" : @"failed", @"error" : error }];
+            [job addEntriesFromDictionary:@{ @"status" : DPLocalStatusName(DPLocalStatusFailed), @"error" : error }];
         }
     void (^make)(size_t) = ^(size_t i) {
         @autoreleasepool {
@@ -351,12 +374,12 @@ NSSet<NSString *> *DPLocalOfficialKeySet(void) {
     return keys;
 }
 
-static NSDictionary *DPLocalRecord(NSDictionary *job, NSArray<NSDictionary *> *patches, NSString *status, NSString *error, NSString *dylib) {
+static NSDictionary *DPLocalRecord(NSDictionary *job, NSArray<NSDictionary *> *patches, DPLocalStatus status, NSString *error, NSString *dylib) {
     NSMutableDictionary *record = [@{
         @"id" : job[@"id"],
         @"kind" : job[@"kind"],
         @"path" : job[@"path"],
-        @"status" : status,
+        @"status" : DPLocalStatusName(status),
         @"patches" : patches,
         @"uuid" : DPDylibUUID(),
     } mutableCopy];
@@ -389,7 +412,7 @@ static BOOL DPLocalUnchanged(NSDictionary *saved, NSDictionary *job) {
 }
 
 static NSDictionary *DPLocalReuse(NSDictionary *saved, NSDictionary *job, NSMutableSet<NSString *> *taken, NSUInteger *total) {
-    if (!DPLocalUnchanged(saved, job) || saved[@"error"] || ![@[ @"loaded", @"ready" ] containsObject:saved[@"status"]]) return nil;
+    if (!DPLocalUnchanged(saved, job) || saved[@"error"] || !DPLocalStatusBuilt(DPLocalStatusOf(saved))) return nil;
     if (![saved[@"kind"] isEqual:job[@"kind"]] || ![saved[@"path"] isEqual:job[@"path"]] || ![saved[@"dylib"] isEqual:job[@"dylib"]]) return nil;
     NSArray *patches = saved[@"patches"];
     if (![patches isKindOfClass:NSArray.class] || !patches.count) return nil;
@@ -400,13 +423,14 @@ static NSDictionary *DPLocalReuse(NSDictionary *saved, NSDictionary *job, NSMuta
     return saved;
 }
 
-static NSDictionary *DPLocalAccept(NSDictionary *job, NSMutableSet<NSString *> *taken, NSUInteger *total, BOOL splice, BOOL force) {
+static NSDictionary *DPLocalAccept(NSDictionary *job, DPLocalSession *session, NSMutableSet<NSString *> *taken, NSUInteger *total, BOOL force) {
+    BOOL splice = session != nil;
     NSString *dylib = job[@"dylib"], *error = nil;
-    if (!dylib) return DPLocalRecord(job, @[], job[@"status"] ?: @"failed", job[@"error"], nil);
+    if (!dylib) return DPLocalRecord(job, @[], DPLocalStatusOf(job), job[@"error"], nil);
     NSDictionary *saved = DPLocalSavedItem(job[@"id"]), *reused = splice || force ? nil : DPLocalReuse(saved, job, taken, total);
     if (reused) return reused;
     NSArray<NSValue *> *patches = DPLocalOpen(dylib, &error);
-    if (!patches) return DPLocalRecord(job, @[], @"incompatible", error, dylib);
+    if (!patches) return DPLocalRecord(job, @[], DPLocalStatusIncompatible, error, dylib);
 
     NSMutableArray<NSValue *> *accepted = [NSMutableArray new];
     NSMutableArray<NSDictionary *> *records = [NSMutableArray new];
@@ -434,21 +458,21 @@ static NSDictionary *DPLocalAccept(NSDictionary *job, NSMutableSet<NSString *> *
         [accepted addObject:value];
         [records addObject:DPLocalPatchRecord(patch)];
     }
-    if (!accepted.count) return DPLocalRecord(job, @[], @"failed", problems.firstObject ?: @"It has no tweaks in it.", dylib);
+    if (!accepted.count) return DPLocalRecord(job, @[], DPLocalStatusFailed, problems.firstObject ?: @"It has no tweaks in it.", dylib);
 
     *total += accepted.count;
     if (splice)
         for (NSValue *value in accepted) {
             DPNoteLocalPatch(value.pointerValue, job[@"id"], nil);
-            [DPLocalTable addObject:value];
+            [session.spliced addObject:value];
         }
-    NSString *status = splice || ([saved[@"status"] isEqual:@"loaded"] && DPLocalUnchanged(saved, job)) ? @"loaded" : @"ready";
+    DPLocalStatus status = splice || (DPLocalStatusOf(saved) == DPLocalStatusLoaded && DPLocalUnchanged(saved, job)) ? DPLocalStatusLoaded : DPLocalStatusReady;
     return DPLocalRecord(job, records, status, problems.count ? [problems componentsJoinedByString:@" "] : nil, dylib);
 }
 
 NSUInteger DPLocalLoad(void) {
-    if (DPLocalLoaded) return DPLocalArrayCount;
-    DPLocalLoaded = YES;
+    if (DPLocalLoaded) return DPLocalLoaded.count;
+    DPLocalSession *session = DPLocalLoaded = [DPLocalSession new];
     if (!DPLocalTweaksEnabled()) return 0;
     NSArray<NSDictionary *> *items = DPLocalScan();
     if (!items.count) {
@@ -457,20 +481,20 @@ NSUInteger DPLocalLoad(void) {
         if ([DPLocalSaved[@"items"] count] && !DPLocalUnreadable()) DPLocalSaved = DPLocalUpdateState(@[], DPLocalSaved);
         return 0;
     }
-    DPLocalTable = [NSMutableArray new];
     DPLocalSaved = DPLocalReadState();
     NSMutableSet<NSString *> *taken = [DPLocalOfficialKeySet() mutableCopy];
     NSUInteger total = 0;
     NSMutableArray<NSDictionary *> *state = [NSMutableArray new];
-    for (NSDictionary *job in DPLocalJobs(items, NO)) [state addObject:DPLocalAccept(job, taken, &total, YES, NO)];
-    DPLocalPack();
-    DPLocalStateItems = state;
+    for (NSDictionary *job in DPLocalJobs(items, NO)) [state addObject:DPLocalAccept(job, session, taken, &total, NO)];
+    [session pack];
+    session.records = state;
     DPLocalSaved = DPLocalUpdateState(state, DPLocalSaved);
-    return DPLocalArrayCount;
+    return session.count;
 }
 
 void DPLocalRepairLinks(void) {
-    for (NSValue *value in DPLocalTable) {
+    DPLocalSession *session = DPLocalLoaded;
+    for (NSValue *value in session.spliced) {
         DPPatch *patch = value.pointerValue;
         __unsafe_unretained NSString **links[] = { &patch->requires, &patch->disabledBy, &patch->coveredBy };
         for (int field = 0; field < 3; field++) {
@@ -484,20 +508,19 @@ void DPLocalRepairLinks(void) {
             *links[field] = nil;
             NSString *identifier = DPLocalIdentifier(patch);
             if (!identifier) continue;
-            if (!DPLocalRepairNotes) DPLocalRepairNotes = [NSMutableDictionary new];
-            DPLocalRepairNotes[identifier] = [NSString stringWithFormat:@"“%@” points at “%@”, which isn’t there, so the link was dropped.",
+            session.repairNotes[identifier] = [NSString stringWithFormat:@"“%@” points at “%@”, which isn’t there, so the link was dropped.",
                                                                         patch->title, key];
         }
     }
-    if (!DPLocalRepairNotes.count) return;
-    for (NSUInteger i = 0; i < DPLocalStateItems.count; i++) {
-        NSMutableDictionary *record = [DPLocalStateItems[i] mutableCopy];
-        NSString *note = DPLocalRepairNotes[record[@"id"]];
+    if (!session.repairNotes.count) return;
+    for (NSUInteger i = 0; i < session.records.count; i++) {
+        NSMutableDictionary *record = [session.records[i] mutableCopy];
+        NSString *note = session.repairNotes[record[@"id"]];
         if (!note) continue;
         record[@"error"] = record[@"error"] ? [NSString stringWithFormat:@"%@ %@", record[@"error"], note] : note;
-        DPLocalStateItems[i] = record;
+        session.records[i] = record;
     }
-    DPLocalSaved = DPLocalUpdateState(DPLocalStateItems, DPLocalSaved);
+    DPLocalSaved = DPLocalUpdateState(session.records, DPLocalSaved);
 }
 
 NSArray<NSDictionary *> *DPLocalItems(void) {
@@ -506,16 +529,12 @@ NSArray<NSDictionary *> *DPLocalItems(void) {
         if (item[@"id"]) saved[item[@"id"]] = item;
     NSMutableArray<NSDictionary *> *items = [NSMutableArray new];
     for (NSDictionary *item in DPLocalScan())
-        [items addObject:saved[item[@"id"]] ?: @{ @"id" : item[@"id"], @"kind" : item[@"kind"], @"path" : item[@"path"], @"status" : @"ready", @"patches" : @[] }];
+        [items addObject:saved[item[@"id"]] ?: @{ @"id" : item[@"id"], @"kind" : item[@"kind"], @"path" : item[@"path"], @"status" : DPLocalStatusName(DPLocalStatusReady), @"patches" : @[] }];
     return items;
 }
 
 static NSString *DPLocalDescribe(NSDictionary *record) {
-    NSString *status = record[@"status"];
-    NSString *line = @"build failed";
-    if ([status isEqual:@"loaded"]) line = @"loaded";
-    else if ([status isEqual:@"ready"]) line = @"ready — relaunch Dia";
-    else if ([status isEqual:@"incompatible"]) line = @"incompatible";
+    NSString *line = @[ @"build failed", @"loaded", @"ready — relaunch Dia", @"incompatible" ][DPLocalStatusOf(record)];
     NSMutableArray<NSString *> *keys = [NSMutableArray new];
     for (NSDictionary *patch in record[@"patches"]) if (patch[@"key"]) [keys addObject:patch[@"key"]];
     NSMutableString *text = [NSMutableString stringWithFormat:@"%@  %@  %@", record[@"id"], record[@"kind"], line];
@@ -582,9 +601,9 @@ BOOL DPLocalBuildAllForced(NSArray<NSString *> *names, BOOL force, NSString **re
             if (saved) [state addObject:saved];
             continue;
         }
-        NSDictionary *record = DPLocalAccept(jobs.nextObject, taken, &total, NO, force);
+        NSDictionary *record = DPLocalAccept(jobs.nextObject, nil, taken, &total, force);
         [state addObject:record];
-        ok &= [record[@"status"] isEqual:@"loaded"] || [record[@"status"] isEqual:@"ready"];
+        ok &= DPLocalStatusBuilt(DPLocalStatusOf(record));
         [lines addObject:DPLocalDescribe(record)];
     }
     if (!names.count) DPLocalPrune(items, state);

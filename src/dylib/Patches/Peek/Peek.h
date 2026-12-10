@@ -37,6 +37,11 @@ typedef NS_ENUM(NSInteger, DPPeekStep) { DPPeekBack, DPPeekForward, DPPeekReload
 @property (nonatomic, readonly) BOOL parked;
 @end
 
+typedef NS_ENUM(NSUInteger, DPPeekCardPhase) {
+    DPPeekCardOpening, DPPeekCardShown, DPPeekCardParked, DPPeekCardClosing, DPPeekCardExpanding,
+    DPPeekCardAwaitingAttachment, DPPeekCardHandingOver, DPPeekCardGone,
+};
+
 @interface DPPeekCard : NSView <DPPeekChatSession, DPPeekBadgeOwner>
 @property (nonatomic, strong) NSView *dim, *card, *shade, *clip, *host, *controls, *tabBadge, *toolbar, *toolbarZone;
 @property (nonatomic, strong) id<DPPeekPage> page;
@@ -48,7 +53,9 @@ typedef NS_ENUM(NSInteger, DPPeekStep) { DPPeekBack, DPPeekForward, DPPeekReload
 @property (nonatomic, strong) id paneObserver, monitor, chatBridge;
 @property (nonatomic) NSRect link;
 @property (nonatomic) CGFloat grown;
-@property (nonatomic) BOOL closing, hadSource;
+@property (nonatomic) DPPeekCardPhase phase;
+@property (nonatomic, readonly) BOOL closing, parked;
+@property (nonatomic) BOOL hadSource;
 @property (nonatomic) NSInteger paneMoves;
 - (NSRect)cardFrame;
 - (void)close:(DPPeekExit)exit;

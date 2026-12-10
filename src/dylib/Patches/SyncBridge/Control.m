@@ -1,4 +1,5 @@
 #import "SyncBridge.h"
+#import "PinProgress.h"
 #import "Patches/CommandBar/Tabs.h"
 #import "Patches/PinnedTabCloseButton/PinnedTabs.h"
 #import <objc/message.h>
@@ -19,22 +20,20 @@ extern BOOL DPBridgeWindowIsRegular(id window, NSWindow *native);
 extern BOOL DPBridgeBrowserIsRegular(id browser);
 extern BOOL DPBridgeHasRegularUserDataProfile(NSString *profileID);
 
+typedef NS_ENUM(NSInteger, DPBridgeControlPhase) { DPBridgeControlRunning, DPBridgeControlRestoring, DPBridgeControlDone };
+
 @interface DPBridgeControlState : NSObject
 @property(nonatomic) NSTimeInterval deadline;
 @property(nonatomic) uint64_t generation;
-@property(nonatomic) BOOL cancelled;
+@property(nonatomic) DPBridgeControlPhase phase;
 @property(nonatomic) BOOL mutated;
-@property(nonatomic, copy) NSString *liftedFrom;
-@property(nonatomic, copy) NSString *originalFolderID;
-@property(nonatomic) BOOL observedLift;
-@property(nonatomic) BOOL verifiedUnpin;
-@property(nonatomic) BOOL guardsPinnedClose;
+@property(nonatomic) DPBridgePinProgress *pinProgress;
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic, strong) id scriptWindow;
 @property(nonatomic, copy) NSString *revealedProfileID;
 @property(nonatomic, strong) NSMutableOrderedSet<NSString *> *revealedGroups;
 @property(nonatomic, copy) NSString *(^describeFailure)(DPBridgeControlState *, NSString *);
-@property(nonatomic, copy) DPBridgeActionReply reply;
+@property(nonatomic, copy) DPBridgeCommandDone reply;
 @end
 
 @implementation DPBridgeControlState
@@ -43,33 +42,43 @@ extern BOOL DPBridgeHasRegularUserDataProfile(NSString *profileID);
 static void DPBridgeRestoreAncestors(DPBridgeControlState *state);
 static NSMutableSet<DPBridgeControlState *> *DPBridgeActiveControls;
 
-static void DPBridgeFinish(DPBridgeControlState *state, NSString *error) {
-    DPBridgeActionReply reply = state.reply;
-    if (!reply) return;
-    state.reply = nil;
+static void DPBridgeSettle(DPBridgeControlState *state, DPBridgeOutcome outcome, NSString *error) {
+    if (state.phase != DPBridgeControlRunning) return;
+    state.phase = DPBridgeControlRestoring;
     [DPBridgeActiveControls removeObject:state];
     if (DPBridgeGeneration == state.generation) {
         if (error && state.describeFailure) error = state.describeFailure(state, error);
         if (DPBridgeWindowIsRegular(state.scriptWindow, state.window)) DPBridgeRestoreAncestors(state);
         if (state.mutated) DPBridgeMarkChanged();
     }
-    state.cancelled = YES;
-    reply(error);
+    state.phase = DPBridgeControlDone;
+    DPBridgeCommandDone reply = state.reply;
+    state.reply = nil;
+    reply(outcome, error);
+}
+
+static void DPBridgeFinish(DPBridgeControlState *state, NSString *error) {
+    DPBridgeSettle(state, error ? DPBridgeFailed : DPBridgeExecuted, error);
+}
+
+// An action stopped before it changed anything can run again under the same commandId; one stopped halfway can't.
+static void DPBridgeAbandon(DPBridgeControlState *state, NSString *error) {
+    DPBridgeSettle(state, state.mutated ? DPBridgeFailed : DPBridgeNotAttempted, error);
 }
 
 void DPBridgeCancelControls(void) {
     for (DPBridgeControlState *state in DPBridgeActiveControls.allObjects)
-        DPBridgeFinish(state, @"Sync Bridge is disabled");
+        DPBridgeAbandon(state, @"Sync Bridge is disabled");
 }
 
 static BOOL DPBridgeCanContinue(DPBridgeControlState *state) {
-    if (state.cancelled || !state.reply) return NO;
+    if (state.phase != DPBridgeControlRunning) return NO;
     if (DPBridgeGeneration != state.generation) {
-        DPBridgeFinish(state, @"Sync Bridge is disabled");
+        DPBridgeAbandon(state, @"Sync Bridge is disabled");
         return NO;
     }
     if (DPBridgeNow() < state.deadline) return YES;
-    DPBridgeFinish(state, @"Dia did not complete the action");
+    DPBridgeAbandon(state, @"Dia did not complete the action");
     return NO;
 }
 
@@ -180,11 +189,11 @@ static NSEvent *DPBridgeFolderEvent(NSView *folder, NSEventType type) {
 }
 
 static void DPBridgeClickFolder(DPBridgeControlState *state, NSView *folder) {
-    if (state.cancelled || DPBridgeGeneration != state.generation) return;
+    if (state.phase == DPBridgeControlDone || DPBridgeGeneration != state.generation) return;
     NSView *target = DPIsKind(folder, DPDiaTabGroupView) ? DPBridgeFolderHeader(folder) : folder;
     [target mouseDown:DPBridgeFolderEvent(folder, NSEventTypeLeftMouseDown)];
     // mouseDown starts AppKit's click, so finish that same gesture even if its handler runs past the deadline.
-    if (!state.cancelled && DPBridgeGeneration == state.generation && target.window)
+    if (state.phase != DPBridgeControlDone && DPBridgeGeneration == state.generation && target.window)
         [target mouseUp:DPBridgeFolderEvent(folder, NSEventTypeLeftMouseUp)];
 }
 
@@ -199,7 +208,7 @@ static void DPBridgeRestoreAncestors(DPBridgeControlState *state) {
     NSArray *revealed = state.revealedGroups.array;
     [state.revealedGroups removeAllObjects];
     for (NSString *groupID in revealed.reverseObjectEnumerator) {
-        if (state.cancelled || DPBridgeGeneration != state.generation) return;
+        if (state.phase == DPBridgeControlDone || DPBridgeGeneration != state.generation) return;
         if (!groups[groupID] || ![DPBridgeExpandedGroups(window) containsObject:groupID]) continue;
         NSView *folder = DPBridgeFolderRow(window, groupID);
         if (folder) DPBridgeClickFolder(state, folder);
@@ -226,22 +235,13 @@ static void DPBridgeRevealGroupAncestor(DPBridgeControlState *state, NSWindow *w
     }
 }
 
-static BOOL DPBridgeCapturingFolderMenu;
-static NSMenu *DPBridgeCapturedMenu;
-
 static void DPBridgePopUpContextMenu(id self, SEL _cmd, NSMenu *menu, NSEvent *event, NSView *view) {
-    if (NSThread.isMainThread && DPBridgeCapturingFolderMenu) {
-        DPBridgeCapturedMenu = menu;
-        return;
-    }
+    if (DPCaptureShownMenu(menu)) return;
     DPCallOriginal(DPBridgePopUpContextMenu, self, menu, event, view);
 }
 
 static BOOL DPBridgePopUpMenu(NSMenu *self, SEL _cmd, NSMenuItem *item, NSPoint point, NSView *view) {
-    if (NSThread.isMainThread && DPBridgeCapturingFolderMenu) {
-        DPBridgeCapturedMenu = self;
-        return NO;
-    }
+    if (DPCaptureShownMenu(self)) return NO;
     return DPCallOriginal(DPBridgePopUpMenu, self, item, point, view);
 }
 
@@ -252,12 +252,7 @@ void DPBridgeInstallControls(void) {
 
 static NSMenu *DPBridgeFolderMenu(NSView *folder) {
     NSView *target = DPIsKind(folder, DPDiaTabGroupView) ? DPBridgeFolderHeader(folder) : folder;
-    DPBridgeCapturingFolderMenu = YES;
-    [target rightMouseDown:DPBridgeFolderEvent(folder, NSEventTypeRightMouseDown)];
-    DPBridgeCapturingFolderMenu = NO;
-    NSMenu *menu = DPBridgeCapturedMenu;
-    DPBridgeCapturedMenu = nil;
-    return menu;
+    return DPCaptureMenu(^{ [target rightMouseDown:DPBridgeFolderEvent(folder, NSEventTypeRightMouseDown)]; });
 }
 
 static NSMenuItem *DPBridgeFindMenuItem(NSMenu *menu, NSString *title, BOOL enabledOnly) {
@@ -383,10 +378,10 @@ static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, 
     NSNumber *confirmedPin = DPBridgeConfirmedPinState(tab, metadata, tabID);
     if (!confirmedPin || !metadata) return done(DPBridgePinStateUnknown);
     NSString *parent = metadata[@"parents"][tabID.lowercaseString];
-    if (state.originalFolderID && ![parent isEqual:state.originalFolderID]) state.observedLift = YES;
+    if (metadata[@"parents"]) [state.pinProgress observeParent:parent];
     BOOL pinned = confirmedPin.boolValue;
     NSString *url = pin ? DPBridgeText(tab, @selector(URL)) : nil;
-    if (state.guardsPinnedClose && !pinned) return done(DPBridgePinChangedBeforeClose);
+    if (state.pinProgress.phase == DPBridgePinAwaitingPinnedClose && !pinned) return done(DPBridgePinChangedBeforeClose);
     if (expectedURL && ![expectedURL isEqual:url])
         return done(pinned ? @"Dia kept the tab pinned but its current URL changed before the pinned URL was verified" :
                     @"The tab's URL changed on Mac — tab was not pinned");
@@ -397,7 +392,7 @@ static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, 
     if (DPBridgeNow() >= deadline) return done(@"Dia did not change the tab's pin state");
     NSView *row = DPBridgeTabRow(window, tabID);
     NSMenu *menu = row ? DPTabContextMenu(row) : nil;
-    if (![parent isEqual:state.liftedFrom] && DPBridgeRunMenuItem(state, menu, pin ? @"Pin as Tab" : @"Unpin")) {
+    if (![parent isEqual:state.pinProgress.requestedLiftFrom] && DPBridgeRunMenuItem(state, menu, pin ? @"Pin as Tab" : @"Unpin")) {
         return DPBridgeVerify(state, deadline, ^BOOL{
             id current = DPBridgeFindTab(windowID, tabID);
             NSDictionary *live = DPBridgeModel()[@"profiles"][profileID];
@@ -413,10 +408,9 @@ static void DPBridgeSetTabPinned(DPBridgeControlState *state, NSWindow *window, 
         selected = YES;
     } else if (!row) {
         DPBridgeRevealGroupAncestor(state, window, profileID, metadata, tabID.lowercaseString);
-    } else if (!pin && parent && ![parent isEqual:state.liftedFrom] && DPBridgeMenuItem(menu, @"Edit Pinned Page") &&
+    } else if (!pin && parent && ![parent isEqual:state.pinProgress.requestedLiftFrom] && DPBridgeMenuItem(menu, @"Edit Pinned Page") &&
                DPBridgeSameID(DPActiveTabID(window), tabID) && window.isKeyWindow && DPBridgeLiftTab(state)) {
-        if (!state.originalFolderID) state.originalFolderID = parent;
-        state.liftedFrom = parent;
+        [state.pinProgress requestLiftFrom:parent];
     }
     DPBridgeRetry(state, ^{
         DPBridgeSetTabPinned(state, window, windowID, tabID, profileID, expectedURL, pin, selected, deadline, done);
@@ -427,33 +421,22 @@ static void DPBridgeChangeTabPin(DPBridgeControlState *state, DPBridgeAction act
                                  NSString *tabID, NSString *profileID, NSString *expectedURL) {
     if (!DPBridgeCanContinue(state)) return;
     if (action != DPBridgePinTab) {
-        state.originalFolderID = DPBridgeModel()[@"profiles"][profileID][@"parents"][tabID.lowercaseString];
+        if (!state.pinProgress) state.pinProgress = [DPBridgePinProgress new];
+        state.pinProgress.originalFolder = DPBridgeModel()[@"profiles"][profileID][@"parents"][tabID.lowercaseString];
         state.describeFailure = ^NSString *(DPBridgeControlState *currentState, NSString *error) {
             if ([error isEqual:DPBridgePinChangedBeforeClose] || [error isEqual:DPBridgePinStateUnknown]) return error;
             id tab = DPBridgeFindTab(windowID, tabID);
             if (!tab) return error;
             NSDictionary *live = DPBridgeModel()[@"profiles"][profileID];
-            BOOL lifted = live ? currentState.originalFolderID &&
-                ![live[@"parents"][tabID.lowercaseString] isEqual:currentState.originalFolderID] : currentState.observedLift;
-            if (action == DPBridgeCloseTab) {
-                BOOL unpinned = live ? !DPBridgeTabIsPinned(tab, live, tabID) : currentState.verifiedUnpin;
-                if (unpinned) {
-                    return lifted ? @"Tab was unpinned from its folder before close failed — still open as unpinned" :
-                        @"Tab was unpinned before close failed — still open";
-                }
-                if (lifted) return live ? @"Tab was moved out of its folder before close failed — still open as pinned" :
-                    @"Tab was moved out of its folder before close failed — still open";
-            } else if (lifted) {
-                return @"Tab was moved out of its folder before unpinning failed";
-            }
-            return error;
+            return [currentState.pinProgress describeFailure:error currentParent:live[@"parents"][tabID.lowercaseString]
+                                                 confirmedPin:DPBridgeConfirmedPinState(tab, live, tabID) hasParentMap:live[@"parents"] != nil];
         };
     }
     NSString *previousTabID = DPActiveTabID(window);
     DPBridgeSetTabPinned(state, window, windowID, tabID, profileID, expectedURL, action == DPBridgePinTab,
                          NO, DPBridgeNow() + 2, ^(NSString *error) {
         if (!DPBridgeCanContinue(state)) return;
-        if (action == DPBridgeCloseTab && !error) state.verifiedUnpin = YES;
+        if (action == DPBridgeCloseTab && !error) state.pinProgress.phase = DPBridgePinClosingAfterUnpin;
         if (previousTabID && !DPBridgeSameID(previousTabID, tabID) && DPBridgeSameID(DPActiveTabID(window), tabID)) {
             DPBridgeRestoreAncestors(state);
             id previous = DPBridgeFindTab(windowID, previousTabID);
@@ -532,7 +515,8 @@ static void DPBridgeControlTab(DPBridgeControlState *state, DPBridgeAction actio
         BOOL pinned = pin.boolValue;
         if (pinned != [expectedPin isEqual:@"1"]) return DPBridgeFinish(state, DPBridgePinChangedBeforeClose);
         if (pinned) {
-            state.guardsPinnedClose = YES;
+            state.pinProgress = [DPBridgePinProgress new];
+            state.pinProgress.phase = DPBridgePinAwaitingPinnedClose;
             return DPBridgeClosePinnedTab(state, window, windowID, tabID, targetProfile, profileID, DPBridgeNow() + 1.5);
         }
         return DPBridgeCloseTabs(state, @[tab], windowID, profileID, ^(NSString *error) { DPBridgeFinish(state, error); });
@@ -800,101 +784,6 @@ static void DPBridgeControlGroup(DPBridgeControlState *state, DPBridgeAction act
     DPBridgeFinish(state, @"Dia could not read groups in this profile");
 }
 
-static NSMutableDictionary<NSString *, NSDictionary *> *DPBridgeCommandResults;
-static NSMutableDictionary<NSString *, NSMutableArray<DPBridgeActionReply> *> *DPBridgePendingCommands;
-
-static NSString *DPBridgeCommandResultsPath(void) {
-    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/DiaPatches/command-outcomes.json"];
-}
-
-static BOOL DPBridgeSaveCommandResults(void) {
-    NSError *error = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:DPBridgeCommandResults options:0 error:&error];
-    if (data && [data writeToFile:DPBridgeCommandResultsPath() options:NSDataWritingAtomic error:&error]) return YES;
-    NSLog(@"DiaPatches: could not save bridge command outcomes: %@", error.localizedDescription);
-    return NO;
-}
-
-static BOOL DPBridgePruneCommandResults(void) {
-    NSTimeInterval cutoff = NSDate.date.timeIntervalSince1970 - 900;
-    NSUInteger count = DPBridgeCommandResults.count;
-    for (NSString *commandID in DPBridgeCommandResults.allKeys) {
-        NSDictionary *result = DPBridgeCommandResults[commandID];
-        if (!DPBridgePendingCommands[commandID] && [result[@"timestamp"] doubleValue] < cutoff)
-            [DPBridgeCommandResults removeObjectForKey:commandID];
-    }
-    return count != DPBridgeCommandResults.count;
-}
-
-void DPBridgeLoadCommandResults(void) {
-    if (DPBridgeCommandResults) return;
-    DPBridgeCommandResults = [NSMutableDictionary new];
-    DPBridgePendingCommands = [NSMutableDictionary new];
-    NSData *data = [NSData dataWithContentsOfFile:DPBridgeCommandResultsPath()];
-    id stored = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (![stored isKindOfClass:NSDictionary.class]) return;
-    for (NSString *commandID in stored) {
-        id entry = stored[commandID];
-        if (!commandID.length || ![entry isKindOfClass:NSDictionary.class] || ![entry[@"timestamp"] isKindOfClass:NSNumber.class]) continue;
-        if ([@[@"executed", @"in_progress"] containsObject:entry[@"status"] ?: @""]) {
-            DPBridgeCommandResults[commandID] = @{@"status": entry[@"status"], @"timestamp": entry[@"timestamp"]};
-        } else if ([entry[@"status"] isEqual:@"failed"] && [entry[@"error"] isKindOfClass:NSString.class]) {
-            DPBridgeCommandResults[commandID] = @{@"status": @"failed", @"error": entry[@"error"], @"timestamp": entry[@"timestamp"]};
-        }
-    }
-    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
-}
-
-void DPBridgeReadCommandStatus(NSString *commandID, DPBridgeReply reply) {
-    DPBridgeLoadCommandResults();
-    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
-    NSDictionary *result = DPBridgeCommandResults[commandID];
-    NSMutableDictionary *status = [@{@"state": result[@"status"] ?: @"unknown"} mutableCopy];
-    status[@"error"] = result[@"error"];
-    if ([result[@"status"] isEqual:@"in_progress"]) status[@"isRunning"] = @((BOOL)(DPBridgePendingCommands[commandID] != nil));
-    reply(status);
-}
-
-static void DPBridgeRunJournaledCommand(NSString *commandID, BOOL canRetryInterrupted,
-                                          void (^run)(DPBridgeActionReply), DPBridgeActionReply reply) {
-    if (!commandID.length) return run(reply);
-    DPBridgeLoadCommandResults();
-    if (DPBridgePruneCommandResults()) DPBridgeSaveCommandResults();
-    NSDictionary *result = DPBridgeCommandResults[commandID];
-    NSMutableArray *replies = DPBridgePendingCommands[commandID];
-    if (replies) {
-        [replies addObject:[reply copy]];
-        return;
-    }
-    if (result && ![result[@"status"] isEqual:@"in_progress"]) return reply(result[@"error"]);
-    if (result && !canRetryInterrupted) return reply(@"retryable: command outcome pending");
-    DPBridgeCommandResults[commandID] = @{@"status": @"in_progress", @"timestamp": @(NSDate.date.timeIntervalSince1970)};
-    if (!DPBridgeSaveCommandResults()) {
-        DPBridgeCommandResults[commandID] = result;
-        return reply(@"retryable: command journal unavailable");
-    }
-    replies = [NSMutableArray arrayWithObject:[reply copy]];
-    DPBridgePendingCommands[commandID] = replies;
-    run(^(NSString *error) {
-        [DPBridgePendingCommands removeObjectForKey:commandID];
-        if ([error hasPrefix:@"retryable: "]) {
-            DPBridgeCommandResults[commandID] = result;
-        } else {
-            NSMutableDictionary *completed = [@{@"status": error ? @"failed" : @"executed",
-                                                @"timestamp": @(NSDate.date.timeIntervalSince1970)} mutableCopy];
-            completed[@"error"] = error;
-            DPBridgeCommandResults[commandID] = completed;
-        }
-        DPBridgePruneCommandResults();
-        DPBridgeSaveCommandResults();
-        for (DPBridgeActionReply send in replies) send(error);
-    });
-}
-
-void DPBridgeRunCommand(NSString *commandID, void (^run)(DPBridgeActionReply), DPBridgeActionReply reply) {
-    DPBridgeRunJournaledCommand(commandID, NO, run, reply);
-}
-
 static __weak id DPBridgeArcApplication;
 
 static NSInteger DPBridgeInitializeArcApplication(id self, SEL _cmd, id configuration) {
@@ -925,12 +814,10 @@ id DPBridgeProfileContext(NSString *profileID) {
     }
     SEL load = @selector(loadBrowserContext:type:completion:);
     if (![application respondsToSelector:load]) return nil;
-    static NSMutableSet<NSString *> *loading;
-    if (!loading) loading = [NSMutableSet new];
-    if ([loading containsObject:profileID]) return nil;
-    [loading addObject:profileID];
+    DPBridgeProfileLoad *pending = DPBridgeBeginProfileLoad(profileID, DPBridgeNow());
+    if (!pending) return nil;
     void (^loaded)(id) = ^(id loadedContext) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [loading removeObject:profileID]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ DPBridgeEndProfileLoad(pending); });
     };
     ((void (*)(id, SEL, NSString *, NSUInteger, void (^)(id)))objc_msgSend)(application, load, profileID, regularContext, loaded);
     return nil;
@@ -1025,7 +912,9 @@ static void DPBridgeAddBookmark(NSDictionary<NSString *, NSString *> *params, DP
 
 BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *params, DPBridgeActionReply reply) {
     if ([method isEqualToString:@"addBookmark"]) {
-        DPBridgeRunJournaledCommand(params[@"commandId"], YES, ^(DPBridgeActionReply done) { DPBridgeAddBookmark(params, done); }, reply);
+        DPBridgeRunJournaledCommand(params[@"commandId"], YES, ^(DPBridgeCommandDone done) {
+            DPBridgeAddBookmark(params, ^(NSString *error) { done(DPBridgeOutcomeOf(error), error); });
+        }, reply);
         return YES;
     }
     static NSArray *methods;
@@ -1033,12 +922,12 @@ BOOL DPBridgeControl(NSString *method, NSDictionary<NSString *, NSString *> *par
     NSUInteger action = [methods indexOfObject:method];
     if (action == NSNotFound) return NO;
     uint64_t startGen = DPBridgeGeneration;
-    DPBridgeRunCommand(params[@"commandId"], ^(DPBridgeActionReply done) {
+    DPBridgeRunJournaledCommand(params[@"commandId"], NO, ^(DPBridgeCommandDone done) {
         NSString *windowID = params[@"windowId"];
-        if (!windowID.length) return done(@"windowId is required");
+        if (!windowID.length) return done(DPBridgeFailed, @"windowId is required");
         id scriptWindow = DPBridgeScriptWindow(windowID);
         NSWindow *window = DPBridgeWindow(windowID);
-        if (!scriptWindow || !DPBridgeWindowIsRegular(scriptWindow, window)) return done(@"Dia window not found");
+        if (!scriptWindow || !DPBridgeWindowIsRegular(scriptWindow, window)) return done(DPBridgeFailed, @"Dia window not found");
         DPBridgeControlState *state = [DPBridgeControlState new];
         state.generation = startGen;
         state.deadline = DPBridgeNow() + 5;

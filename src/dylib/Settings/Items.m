@@ -90,7 +90,7 @@ NSURL *DPWikiURL(DPPatch *patch) {
 }
 
 NSArray<NSString *> *DPRelaunchingOnPause(void) {
-    if (DPSafeMode || DPPausedAtLaunch) return @[];
+    if (!DPHooksInstalled()) return @[];
     NSMutableArray<NSString *> *waiting = [NSMutableArray new];
     for (NSUInteger i = 0; i < DPPatchCount; i++) {
         DPPatch *patch = DPPatches[i];
@@ -101,9 +101,7 @@ NSArray<NSString *> *DPRelaunchingOnPause(void) {
     return waiting;
 }
 
-static BOOL DPResumingHandoff;
-
-static BOOL DPNeedsRelaunchToResume(void) { return !DPPaused && DPPausedAtLaunch && !DPSafeMode; }
+static BOOL DPNeedsRelaunchToResume(void) { return !DPPaused && DPPausedAtLaunch(); }
 
 void DPSyncPauseRow(NSTextField *label, NSButton *button) {
     if (DPNeedsRelaunchToResume()) {
@@ -114,30 +112,23 @@ void DPSyncPauseRow(NSTextField *label, NSButton *button) {
     label.stringValue = DPPaused ? @"Tweaks are paused, so none of them are running. Your settings are kept."
                                  : @"Pause every tweak and keep their settings.";
     if (!DPPaused) button.title = @"Pause Tweaks";
-    else if (DPPausedAtLaunch && !DPSafeMode) button.title = @"Resume and Relaunch";
+    else if (DPPausedAtLaunch()) button.title = @"Resume and Relaunch";
     else button.title = @"Resume Tweaks";
 }
 
 static void DPRelaunchToResume(void) {
-    if (DPResumingHandoff) return;
-    DPResumingHandoff = YES;
     DPPatch *icon = DPPatchNamed(@"appIcon");
     BOOL catalog = [NSBundle.mainBundle.infoDictionary[@"CFBundleIconName"] isEqual:@"DiaChosenIcon"];
-    if (icon && DPSavedOn(icon))
-        return DPRunCLI(@[catalog ? @"set-icon" : @"build"], ^(NSString *output) {
-            DPResumingHandoff = NO;
-            DPHandOffAndQuit(@[@"apply"]);
-        });
-    DPResumingHandoff = NO;
+    if (icon && DPSavedOn(icon)) return DPHandOffAfter(@[catalog ? @"set-icon" : @"build"], @[@"apply"]);
     DPHandOffAndQuit(@[@"apply"]);
 }
 
 void DPSetTweaksPaused(BOOL paused, NSWindow *window) {
     if (DPNeedsRelaunchToResume()) return DPRelaunchToResume();
-    if (DPPaused == paused || DPResumingHandoff) return;
+    if (DPPaused == paused || DPHandoffPhase() != DPHandoffIdle) return;
     NSArray<NSString *> *waiting = paused ? DPRelaunchingOnPause() : @[];
     DPSetPaused(paused);
-    if (!paused && DPPausedAtLaunch && !DPSafeMode) return DPRelaunchToResume();
+    if (!paused && DPPausedAtLaunch()) return DPRelaunchToResume();
     DPApplySavedSettings();
     if (!waiting.count || DPTesting) return;
     NSAlert *alert = [NSAlert new];
@@ -187,7 +178,7 @@ void DPSetTweaksPaused(BOOL paused, NSWindow *window) {
 
 - (void)sync {
     self.state = DPShownOn(self.patch) ? NSControlStateValueOn : NSControlStateValueOff;
-    self.enabled = !DPWhyDisabled(self.patch) && !DPPaused;
+    self.enabled = !DPWhyDisabled(self.patch) && !DPPaused && !DPPausedAtLaunch();
     NSString *hint = DPWhyHidden(self.patch);
     DPSetHint(self.hiddenIcon, hint);
     self.hiddenIcon.hidden = !hint;

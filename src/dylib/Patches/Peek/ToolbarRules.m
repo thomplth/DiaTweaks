@@ -4,10 +4,13 @@
 static const CGFloat DPPeekHotEdge = 8;
 static const NSTimeInterval DPPeekHideDelay = 0.4, DPPeekSlide = 0.2;
 
+typedef NS_ENUM(NSUInteger, DPPeekBarPhase) { DPPeekBarHidden, DPPeekBarRevealing, DPPeekBarShown, DPPeekBarHiding };
+
 @interface DPPeekBarZone : NSView
 @property (nonatomic, weak) DPPeekCard *peek;
 @property (nonatomic) CGFloat reveal;
-@property (nonatomic) BOOL revealed, pinned, hovering;
+@property (nonatomic) BOOL revealed, pinned;
+@property (nonatomic) DPPeekBarPhase phase;
 @property (nonatomic, strong) NSTimer *ease, *hide, *watch;
 @property (nonatomic, strong) id patches;
 @end
@@ -26,6 +29,25 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
         options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil]];
 }
 
+- (BOOL)revealed { return self.phase == DPPeekBarRevealing || self.phase == DPPeekBarShown; }
+
+- (BOOL)pointerIsInside {
+    NSWindow *window = self.window;
+    if (!window.isKeyWindow || self.isHiddenOrHasHiddenAncestor) return NO;
+    NSPoint point = [self convertPoint:window.mouseLocationOutsideOfEventStream fromView:nil];
+    return NSMouseInRect(point, self.bounds, self.isFlipped);
+}
+
+- (void)settleSlide {
+    BOOL shown = self.revealed;
+    [self.ease invalidate];
+    [self.hide invalidate];
+    self.ease = self.hide = nil;
+    self.phase = shown ? DPPeekBarShown : DPPeekBarHidden;
+    self.reveal = shown ? 1 : 0;
+    self.peek.needsLayout = YES;
+}
+
 - (void)slideTo:(CGFloat)target {
     [self.ease invalidate];
     CGFloat from = self.reveal;
@@ -34,7 +56,8 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
     self.ease = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer *timer) {
         DPPeekBarZone *zone = weak;
         CGFloat t = MIN(1, (CACurrentMediaTime() - start) / DPPeekSlide);
-        if (!zone || t == 1) [timer invalidate];
+        if (!zone) return [timer invalidate];
+        if (t == 1) return [zone settleSlide];
         zone.reveal = from + (target - from) * t * t * (3 - 2 * t);
         zone.peek.needsLayout = YES;
     }];
@@ -44,24 +67,23 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
 - (void)setRevealed:(BOOL)revealed {
     [self.hide invalidate];
     self.hide = nil;
-    if (_revealed == revealed) return;
-    _revealed = revealed;
-    [self slideTo:revealed ? 1 : 0];
+    if (self.revealed == revealed) return;
+    self.phase = revealed ? DPPeekBarRevealing : DPPeekBarHiding;
+    if (self.window) [self slideTo:revealed ? 1 : 0];
+    else [self settleSlide];
 }
 
 - (void)mouseEntered:(NSEvent *)event {
-    self.hovering = YES;
     if (DPPeekCanReveal(self)) self.revealed = YES;
 }
 
 - (void)mouseExited:(NSEvent *)event {
-    self.hovering = NO;
     if (!self.revealed || self.hide) return;
     __weak DPPeekBarZone *weak = self;
     self.hide = [NSTimer scheduledTimerWithTimeInterval:DPPeekHideDelay repeats:NO block:^(NSTimer *timer) {
         DPPeekBarZone *zone = weak;
         zone.hide = nil;
-        if (!DPPeekEditing(zone)) zone.revealed = NO;
+        if (![zone pointerIsInside] && !DPPeekEditing(zone)) zone.revealed = NO;
     }];
 }
 
@@ -76,8 +98,10 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
     BOOL canReveal = DPPeekCanReveal(self);
     if (self.hidden != (!canReveal || peek.grown > 0)) peek.needsLayout = YES;
     BOOL editing = DPPeekEditing(self);
-    if (editing && !pinned) self.revealed = YES;
-    else if (self.revealed && !editing && (!canReveal || !self.hovering) && !self.hide) self.revealed = NO;
+    BOOL pointed = canReveal && [self pointerIsInside];
+    if ((editing && !pinned) || pointed) {
+        if (!self.revealed || self.hide) self.revealed = YES;
+    } else if (self.revealed && !self.hide) self.revealed = NO;
     id page = peek.page;
     BOOL outOfSight = !pinned && self.reveal == 0 && DPHideToolbar.progress == 1;
     if (!DPShowLoadingProgress.on || !outOfSight || peek.closing || !page) DPRemoveProgressLine(peek.clip);
@@ -110,6 +134,7 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
 
 - (void)viewDidHide {
     [super viewDidHide];
+    [self settleSlide];
     [self watchIfNeeded];
 }
 
@@ -122,9 +147,8 @@ static BOOL DPPeekCanReveal(DPPeekBarZone *zone) { return DPHideToolbar.on && DP
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
     [self.watch invalidate];
-    [self.ease invalidate];
-    [self.hide invalidate];
-    self.watch = self.ease = self.hide = nil;
+    self.watch = nil;
+    [self settleSlide];
     if (self.patches) [NSNotificationCenter.defaultCenter removeObserver:self.patches];
     self.patches = nil;
     if (!self.window) return;

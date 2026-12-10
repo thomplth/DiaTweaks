@@ -18,7 +18,7 @@ static BOOL gOfferedRelaunch, gAppliedTurnOffAI;
 
 BOOL DPChatModelNeedsRelaunch(DPPatch *patch) {
     return patch->on && DPSavedOn(patch) && !DPTurnOffAI.on && DPAgentTransportInstalled() &&
-        !DPAgentRelayRunning() && DPAgentServerRunning();
+        DPUnrelayedAgentServerRunning();
 }
 
 BOOL DPChatModelTakeRelaunchOffer(DPPatch *patch) {

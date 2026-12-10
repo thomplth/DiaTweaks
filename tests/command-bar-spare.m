@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 
+static BOOL gApplyRealHideTransitions;
 static CFTimeInterval gIdleSeconds = 10, gClockAhead;
 #define CGEventSourceSecondsSinceLastEventType(state, type) (gIdleSeconds)
 #import <QuartzCore/QuartzCore.h>
@@ -121,7 +122,11 @@ void DPCloseBarTab(NSWindow *window, id tab) { [gClosedBarTabs addObject:DPTabID
 void DPShowHiddenBars(void) {}
 BOOL DPHasStrip(NSWindow *window) { return NO; }
 NSView *DPBlankPage(NSWindow *window) { return nil; }
-void DPMakeBlank(NSView *page, NSString *tab, NSString *closing) { if (page.window && tab) [DPBlanks(page.window) addObject:tab]; }
+void DPMakeBlank(NSView *page, NSString *tab, NSString *closing) {
+    if (!page.window || !tab) return;
+    [DPBlanks(page.window) addObject:tab];
+    if (gApplyRealHideTransitions) DPHideBlank(tab, YES, page.window);
+}
 void DPHoldAutoPip(void) {}
 void DPOnLaunch(void (^block)(void)) {}
 
@@ -144,6 +149,7 @@ NSMenuItem *DPMenuItemTitled(NSMenu *menu, NSString *title) {
 
 id DPDismiss(DPCommandBarOverlay *overlay, BOOL closing) {
     [gDismissedHiddenStates addObject:@(overlay.hidden)];
+    if (gApplyRealHideTransitions) DPShowTabRow(DPTabID(overlay.openedTab), closing);
     if (overlay.openedTab) DPStandInForTab(overlay.host, DPTabID(overlay.openedTab));
     if (DPGet(overlay.host, &DPOverlayKey) == overlay) DPSet(overlay.host, &DPOverlayKey, nil);
     overlay.host = nil;
@@ -252,9 +258,7 @@ int main(void) {
         [mainMenu addItem:fileRoot];
         NSApp.mainMenu = mainMenu;
 
-        DPHidden = [NSMutableSet set];
-        DPParked = [NSMutableSet set];
-        DPOwner = [NSMapTable strongToWeakObjectsMapTable];
+        DPTabHides = [NSMutableDictionary new];
         DPCommandBar.on = YES;
         DPCommandBarHideTab.on = YES;
         DPCommandBarHideTab.unavailable = NO;
@@ -341,6 +345,21 @@ int main(void) {
         CHECK(spareA3.closed && [gClosedBarTabs containsObject:@"spare-A3"], "adopt timer closes an unused empty spare in a multi-tab space as a bar tab");
         [profA.appleScriptTabs removeObject:spareA2];
         [profA.appleScriptTabs removeObject:spareA3];
+        swA.activeTab = pageA;
+
+        DPFakeTab *adoptedLast = DPAddHiddenTab(winA, profA, @"adopted-last");
+        CHECK(DPParkSpare(DPMakeOverlay(winA, adoptedLast, pageA)), "parks the spare while its return tab still exists");
+        NSArray *savedTabs = [profA.appleScriptTabs copy];
+        profA.appleScriptTabs = [NSMutableArray arrayWithObject:adoptedLast];
+        swA.activeTab = adoptedLast;
+        gApplyRealHideTransitions = YES;
+        CHECK(DPAdoptSpare(winA, pageView), "the last tab can adopt its own spare as a blank");
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.15]];
+        CHECK(DPHiddenTab(@"adopted-last"), "a close timer cannot reveal an adopted spare that is now the last blank tab");
+        gApplyRealHideTransitions = NO;
+        DPShowTabRow(@"adopted-last", NO);
+        profA.appleScriptTabs = savedTabs.mutableCopy;
+        [profA.appleScriptTabs removeObject:adoptedLast];
         swA.activeTab = pageA;
 
         RenderWidgetHostViewCocoa *webA = [[RenderWidgetHostViewCocoa alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
@@ -454,7 +473,7 @@ int main(void) {
         DPFakeTab *hidTab = DPAddHiddenTab(winA, profA, @"hid-tab");
         DPCommandBarHideTab.on = NO;
         DPApplyHideTab(&DPCommandBarHideTab);
-        CHECK(DPSpareTimer == nil && !DPHidden.count && !DPParked.count && !DPOwner.count,
+        CHECK(DPSpareTimer == nil && !DPTabHides.count,
               "turning HideTab off stops spare timer and clears hidden/parked tables");
         (void)hidTab;
 
@@ -620,7 +639,7 @@ int main(void) {
         CHECK(!DPMakingSpareIn(winA), "the spare's wait lapses once Dia has had five seconds to open it");
         gClockAhead = 0;
         [DPSpareAttempts removeAllObjects];
-        [DPHidden removeObject:@"open-before"];
+        DPShowTabRow(@"open-before", NO);
 
         DPFakeTab *pinnedLast = DPMakeTab(@"pinned-last", @"http://127.0.0.1/p"), *firstPage = DPMakeTab(@"first-page", @"http://127.0.0.1/1"),
                   *secondPage = DPMakeTab(@"second-page", @"http://127.0.0.1/2");

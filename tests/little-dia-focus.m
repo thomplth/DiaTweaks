@@ -60,6 +60,8 @@ void DPOnLaunch(void (^block)(void)) {}
 @end
 
 static void DPApp_activate(NSApplication *self, SEL _cmd, BOOL flag) {}
+static NSEventModifierFlags DPTestModifiers;
+static NSEventModifierFlags DPTestModifierFlags(id self, SEL _cmd) { return DPTestModifiers; }
 
 static FakeRoutePage *DPCreatedPage(NSString *address) {
     static _TtC3ADK15ChromiumBrowser *delegate;
@@ -95,6 +97,7 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         DPHookClass(NSApp.class, @selector(activateIgnoringOtherApps:), (IMP)DPApp_activate);
+        DPHookClass(object_getClass(NSEvent.class), @selector(modifierFlags), (IMP)DPTestModifierFlags);
         DPLittleDia.on = YES;
         DPInstallLittleDiaWindows();
 
@@ -215,7 +218,13 @@ int main(void) {
         _TtC5Popup19PlatformPopupWindow *wa = DPNewPopup();
         becomeKey(wa);
         CHECK(DPIsLittleDiaWindow(wa) && DPLittleDiaPage(wa) == pageA && NSEqualRects(wa.frame, frameA), "the request's own page and frame go to the window that follows");
-        CHECK(DPStaysInLittleDia(pageA, DPForegroundTab) && !DPStaysInLittleDia(oauth, DPForegroundTab), "DPStaysInLittleDia matches the claimed Little Dia page in O(1)");
+        CHECK(DPStaysInLittleDia(pageA, DPForegroundTab) && !DPStaysInLittleDia(oauth, DPForegroundTab),
+              "an unmodified foreground link stays in Little Dia only for its claimed page");
+        DPTestModifiers = NSEventModifierFlagCommand;
+        CHECK(!DPStaysInLittleDia(pageA, DPForegroundTab), "a Command-clicked link leaves the Little Dia page");
+        DPTestModifiers = NSEventModifierFlagShift;
+        CHECK(!DPStaysInLittleDia(pageA, DPForegroundTab), "a Shift-clicked link leaves the Little Dia page");
+        DPTestModifiers = 0;
         CHECK(!DPExpected.count && !DPPendingPages.count && DPLittleDiaPage(foreign) != oauth, "the unrelated page is dropped with the last request");
 
         expecting(frameA, @"https://a.example/x");
@@ -249,6 +258,17 @@ int main(void) {
         becomeKey(wb);
         CHECK(DPLittleDiaPage(wa) == known && DPLittleDiaPage(wb) == loading, "a page without an address, or a request without one, still pairs in order");
         CHECK(!DPExpected.count && !DPPendingPages.count && !DPWindowsAwaitingPage.count, "nothing is left pending after the claiming tests");
+
+        expecting(frameA, @"https://a.example/x");
+        NSWindow *closedWhileWaiting = DPNewPopup();
+        becomeKey(closedWhileWaiting);
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowWillCloseNotification object:closedWhileWaiting];
+        expecting(frameB, @"https://a.example/x");
+        wb = DPNewPopup();
+        becomeKey(wb);
+        FakeRoutePage *afterClose = DPCreatedPage(@"https://a.example/x");
+        CHECK(!DPLittleDiaPage(closedWhileWaiting) && DPLittleDiaPage(wb) == afterClose,
+              "a Little Dia window closed before its page arrives cannot claim a later window's page");
 
         BOOL survived = YES;
         @try {

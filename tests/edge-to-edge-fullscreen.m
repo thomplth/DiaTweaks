@@ -2,10 +2,12 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import "StdPatch/StdPatch.h"
+#import "SafeMode/SafeMode.h"
 #import "Patches/EdgeToEdge/EdgeToEdge.h"
 
 BOOL DPTesting = YES;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 DPPatch DPWindowCorners;
 CGFloat DPWindowCornerGrowth(NSWindow *window) { return 0; }
 BOOL DPAnimating(void) { return NO; }

@@ -24,9 +24,12 @@ void DPSetAllGroupsCollapsed(BOOL collapsed) {}
 void DPUngroupDomain(void) {}
 void DPUngroupAllDomains(void) {}
 id DPCommandBrowser(void) { return nil; }
-id DPGroupingDelegate(id browser) { return nil; }
-NSArray *DPTrackedContents(id browser) { return @[]; }
-long long DPSessionOf(id contents) { return 0; }
+static id tidyBrowser, tidyDelegate;
+static NSArray *tidyContents;
+id DPBrowserOfWindow(NSWindow *window) { return tidyBrowser; }
+id DPGroupingDelegate(id browser) { return tidyDelegate; }
+NSArray *DPTrackedContents(id browser) { return tidyContents ?: @[]; }
+long long DPSessionOf(id contents) { return [[contents valueForKey:@"session"] longLongValue]; }
 void DPInstallGroupTabs(void) {}
 NSDictionary *DPDefaultGroupTabsShortcut(void) { return @{}; }
 BOOL DPShortcutRecording(void) { return NO; }
@@ -67,9 +70,23 @@ static DPFakeWindow *fakeWindow(void) {
     return [[DPFakeWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
 }
 
+@interface ArcTabGroupProperties : NSObject
+@end
+@implementation ArcTabGroupProperties
+@end
+
+@interface DPFakeTidyTab : NSObject
+@property NSString *url;
+@property NSNumber *session;
+@end
+@implementation DPFakeTidyTab
+@end
+
 @interface DPFakeDelegate : NSObject
 @property NSMutableArray<NSArray *> *calls;
 @property id groups;
+@property BOOL holdCreate;
+@property (copy) void (^createReply)(id);
 @end
 @implementation DPFakeDelegate
 - (instancetype)init {
@@ -78,7 +95,8 @@ static DPFakeWindow *fakeWindow(void) {
 }
 - (void)browser:(id)browser createTabGroupWithSessionIds:(NSArray *)ids properties:(id)properties completion:(void (^)(id))completion {
     [_calls addObject:@[ @"create", ids ?: NSNull.null ]];
-    completion(nil);
+    if (self.holdCreate) self.createReply = completion;
+    else completion(nil);
 }
 - (void)browser:(id)browser addTabsToGroupWithId:(NSString *)group sessionIds:(NSArray *)ids completion:(void (^)(id))completion {
     [_calls addObject:@[ @"add", group ?: NSNull.null, ids ?: NSNull.null ]];
@@ -92,6 +110,23 @@ static DPFakeWindow *fakeWindow(void) {
     completion(_groups);
 }
 @end
+
+static dispatch_block_t tidyTimeout;
+static void (^tidyModelReply)(NSArray *, NSString *);
+void DPTidyAskModel(NSArray *tabs, void (^done)(NSArray *, NSString *)) { tidyModelReply = done; }
+void DPTidyBusyChanged(void) {}
+NSDictionary *DPTidyLooseTabs(NSWindow *window) {
+    NSMutableDictionary *titles = [NSMutableDictionary new];
+    for (DPFakeTidyTab *tab in tidyContents) titles[tab.url] = tab.url;
+    return titles;
+}
+NSString *DPTidyAddress(NSString *url, NSString *host) { return host; }
+static void captureTidyTimeout(dispatch_time_t when, dispatch_queue_t queue, dispatch_block_t timeout) { tidyTimeout = timeout; }
+
+#import "Patches/TidyTabs/Run.m"
+#define dispatch_after captureTidyTimeout
+#import "Patches/TidyTabs/Action.m"
+#undef dispatch_after
 
 @interface DPCountingMenu : NSMenu
 @property int reads;
@@ -167,6 +202,41 @@ static long long scannedID(NSString *text) {
     NSScanner *scanner = [NSScanner scannerWithString:text];
     long long number = 0;
     return [scanner scanLongLong:&number] && scanner.atEnd ? number : 0;
+}
+
+static void testTimedOutTidyStopsDispatchingGroupsAndStillOffersUndo(void) {
+    DPForgetGroupingUndo();
+    tidyBrowser = [NSObject new];
+    DPFakeDelegate *delegate = [DPFakeDelegate new];
+    delegate.holdCreate = YES;
+    tidyDelegate = delegate;
+    NSMutableArray *tabs = [NSMutableArray new];
+    for (NSUInteger i = 1; i <= 4; i++) {
+        DPFakeTidyTab *tab = [DPFakeTidyTab new];
+        tab.url = [NSString stringWithFormat:@"https://example.test/%lu", (unsigned long)i];
+        tab.session = @(i);
+        [tabs addObject:tab];
+    }
+    tidyContents = tabs;
+    DPTidyTabsNow(nil);
+    settle(^BOOL{ return tidyModelReply != nil; });
+    expect(tidyModelReply != nil && tidyTimeout != nil, @"tidying asks the model and arms a timeout");
+    if (!tidyModelReply || !tidyTimeout) return;
+    tidyModelReply(@[@[@1, @2], @[@3, @4]], nil);
+    expect(delegate.createReply != nil && delegate.calls.count == 1, @"the first grouping is in flight");
+    tidyTimeout();
+    expect(!DPTidyIsBusy() && DPCanUndoGrouping(), @"a timed-out tidy offers undo for the group Dia already received");
+    if (delegate.createReply) delegate.createReply([DPFakeGroup new]);
+    settle(^BOOL{ return delegate.calls.count > 1; });
+    expectEqual(delegate.calls, (@[@[@"create", @[@1, @2]]]), @"a late reply cannot dispatch another group after timeout");
+    DPUndoKey(key(@"z", NSEventModifierFlagCommand));
+    expectEqual(delegate.calls, (@[@[@"create", @[@1, @2]], @[@"remove", @[@1, @2]]]),
+                @"undo removes only the groups sent before the timeout");
+    tidyContents = nil;
+    tidyDelegate = nil;
+    tidyBrowser = nil;
+    tidyTimeout = nil;
+    tidyModelReply = nil;
 }
 
 int main(void) {
@@ -269,7 +339,7 @@ int main(void) {
         __block BOOL finished = NO;
         DPRunOps(delegate, browser, @[ @{@"op": @"add", @"group": @"g", @"ids": @[]}, @{@"op": @"add", @"group": @"g"}, @{@"op": @"add", @"ids": @[ @3 ]},
                                        @{@"op": @"add", @"group": @"g", @"ids": @[ @1, @2 ]}, @{@"op": @"create", @"title": @"T", @"ids": @[]} ],
-                 0, ^{ finished = YES; });
+                 nil, ^{ finished = YES; });
         settle(^BOOL{ return finished; });
         expect(finished, @"a run of ops with empty or missing ids still finishes");
         expectEqual(delegate.calls, (@[ @[ @"add", @"g", (@[ @1, @2 ]) ] ]), @"ops without ids or a group never reach Dia");
@@ -289,21 +359,24 @@ int main(void) {
 
         DPGroupTabs.on = YES;
         DPFakeDelegate *undoer = [DPFakeDelegate new];
+        DPArmUndo(nil);
+        expect(!DPCanUndoGrouping() && !DPUndoGrouping.monitor, @"an empty undo leaves the keyboard unwatched");
         DPOfferUndo(undoer, browser, @[ @4, @5 ], nil);
-        expect(DPUndoMonitor != nil, @"an offered undo watches the keyboard");
-        expect(DPUndoKey(key(@"a", 0)) != nil && !DPCanUndoGrouping() && !DPUndoMonitor, @"any other key lets the undo go and stops watching");
+        expect(DPUndoGrouping.monitor != nil, @"an offered undo watches the keyboard");
+        expect(DPUndoKey(key(@"a", 0)) != nil && !DPCanUndoGrouping() && !DPUndoGrouping.monitor, @"any other key lets the undo go and stops watching");
         DPOfferUndo(undoer, browser, @[ @4, @5 ], nil);
         expect(DPUndoKey(key(@"z", NSEventModifierFlagCommand | NSEventModifierFlagShift)) != nil && !DPCanUndoGrouping(), @"Shift-Command-Z isn't the undo");
         DPOfferUndo(undoer, browser, @[ @4, @5 ], nil);
         expect(DPUndoKey(key(@"z", NSEventModifierFlagCommand)) == nil, @"Command-Z is swallowed");
         settle(^BOOL{ return undoer.calls.count > 0; });
         expectEqual(undoer.calls, (@[ @[ @"remove", (@[ @4, @5 ]) ] ]), @"and takes the tabs back out of their groups");
-        expect(!DPCanUndoGrouping() && !DPUndoMonitor, @"after which nothing is left to undo or watch");
+        expect(!DPCanUndoGrouping() && !DPUndoGrouping.monitor, @"after which nothing is left to undo or watch");
         DPOfferUndo(undoer, browser, @[ @6 ], nil);
         DPGroupTabs.on = NO;
         DPApplyGroupTabs(&DPGroupTabs);
-        expect(!DPCanUndoGrouping() && !DPUndoMonitor, @"turning the tweak off drops the undo and stops watching");
+        expect(!DPCanUndoGrouping() && !DPUndoGrouping.monitor, @"turning the tweak off drops the undo and stops watching");
         DPGroupTabs.on = YES;
+        testTimedOutTidyStopsDispatchingGroupsAndStillOffersUndo();
 
         NSMutableArray *now = [(NSArray *)@[ @"a", NSNull.null ] mutableCopy];
         expectEqual(DPPlanMoves((NSArray *)@[ NSNull.null, @"a" ], now, @{@"a": @1}, 0), (@[ @[ @1, @1 ] ]), @"a tab Dia lists without an ID is planned around, not compared as a string");

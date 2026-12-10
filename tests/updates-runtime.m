@@ -25,8 +25,8 @@ DPPatch *DPRequired(DPPatch *patch) { return nil; }
 DPPatch *DPPatchNamed(NSString *key) { return nil; }
 DPPatch *const *DPPatches;
 NSUInteger DPPatchCount;
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 
 @interface NSApplication (DPTestTerminate)
 - (void)dp_testTerminate:(id)sender;
@@ -138,6 +138,7 @@ int main(void) {
             @"  printf '{\"dia\":{\"installed\":\"1.58.0 (100)\",\"latest\":\"1.60.0 (201)\",\"size\":100,\"staged\":null,\"available\":true,\"unpatchable\":null,\"error\":null},\"tweaks\":{\"installed\":\"v1.1.9\",\"latest\":\"v1.1.9\",\"size\":0,\"staged\":null,\"available\":false,\"error\":null}}'\n"
             @"  exit 0\n"
             @"fi\n"
+            @"case \"$*\" in *--wait*) sleep 0.5;; esac\n"
             @"exit 0\n", logFile, flagFile, gateFile, gateFile, unpatchFile, flagFile]);
 
         __block BOOL gotNoisy = NO;
@@ -186,7 +187,6 @@ int main(void) {
         NSString *stagedReady = DPSupport(@"staged/ready");
         [NSFileManager.defaultManager createDirectoryAtPath:stagedDia withIntermediateDirectories:YES attributes:nil error:nil];
         [@"" writeToFile:logFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        DPHandedOff = NO;
         DPInstallOnQuit();
         usleep(100000);
         NSString *logAfterUnready = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
@@ -202,14 +202,19 @@ int main(void) {
 
         [@"" writeToFile:logFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
         DPHandOffAndQuit(@[@"uninstall"]);
-        expect(DPTerminateCount == 1 && DPHandedOff, @"DPHandOffAndQuit marks handoff and terminates");
+        expect(DPTerminateCount == 1 && DPHandoffPhase() == DPHandoffRequested, @"DPHandOffAndQuit marks handoff and terminates");
         DPHandOffAndQuit(@[@"apply"]);
         expect(DPTerminateCount == 1, @"second DPHandOffAndQuit is deduplicated and does not double-terminate");
         DPInstallOnQuit();
         usleep(150000);
+        pumpUntil(^BOOL { return NO; }, 0.05);
         NSString *logAfterHandoff = [NSString stringWithContentsOfFile:logFile encoding:NSUTF8StringEncoding error:nil];
         expect([logAfterHandoff containsString:@"uninstall --wait"] && ![logAfterHandoff containsString:@"apply --wait"],
                @"DPInstallOnQuit and duplicate handoff do not spawn racing apply after DPHandOffAndQuit uninstall");
+        pumpUntil(^BOOL { return DPHandoffPhase() == DPHandoffIdle; }, 3);
+        DPHandOffAndQuit(@[@"apply"]);
+        expect(DPTerminateCount == 2, @"a handoff whose quit was cancelled doesn't swallow the next DPHandOffAndQuit once its diapatch gives up");
+        pumpUntil(^BOOL { return DPHandoffPhase() == DPHandoffIdle; }, 3);
 
         writeStubCLI(cli, @"#!/bin/sh\nprintf '{\"dia\":null,\"tweaks\":{\"installed\":\"v1.1.9\",\"latest\":\"v1.2.0\",\"size\":10,\"staged\":null,\"available\":true,\"releaseNotes\":\"\",\"error\":null}}'\n");
         checked = NO;
@@ -256,6 +261,52 @@ int main(void) {
         [updates check:^{ manualChecked = YES; }];
         pumpUntil(^BOOL { return manualChecked; }, 5);
         expect(countInvocations(logFile, @"check --json") == 2, @"Check Now is never throttled");
+
+        NSString *missFile = [temp stringByAppendingPathComponent:@"miss.flag"];
+        [NSFileManager.defaultManager removeItemAtPath:flagFile error:nil];
+        writeStubCLI(cli, [NSString stringWithFormat:
+            @"#!/bin/sh\n"
+            @"echo \"$*\" >> \"%@\"\n"
+            @"if [ \"$1\" = \"update\" ]; then touch \"%@\"; echo staged; exit 0; fi\n"
+            @"sleep 0.4\n"
+            @"if [ -f \"%@\" ] && [ ! -f \"%@\" ]; then\n"
+            @"  printf '{\"dia\":{\"installed\":\"1.58.0 (100)\",\"latest\":\"1.59.0 (200)\",\"size\":100,\"staged\":\"1.59.0 (200)\",\"available\":false,\"unpatchable\":null,\"error\":null},\"tweaks\":null}'\n"
+            @"else\n"
+            @"  printf '{\"dia\":{\"installed\":\"1.58.0 (100)\",\"latest\":\"1.59.0 (200)\",\"size\":100,\"staged\":null,\"available\":true,\"unpatchable\":null,\"error\":null},\"tweaks\":null}'\n"
+            @"fi\n", logFile, flagFile, flagFile, missFile]);
+        checked = NO;
+        [updates check:^{ checked = YES; }];
+        pumpUntil(^BOOL { return checked; }, 5);
+        [@"" writeToFile:logFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        __block BOOL verified = NO;
+        [updates download:DPDia then:^{ verified = YES; }];
+        pumpUntil(^BOOL { return countInvocations(logFile, @"check --json") > 0; }, 5);
+        DPSoftwareUpdateView *verifyingView = [[DPSoftwareUpdateView alloc] initWithFrame:NSMakeRect(0, 0, 560, 400)];
+        NSView *downloadButton = DPFindView(verifyingView, ^BOOL(NSView *v) {
+            return [v isKindOfClass:NSButton.class] && ([((NSButton *)v).title isEqual:@"Download"] || [((NSButton *)v).title isEqual:@"Update Now"]);
+        });
+        expect(!verified && [updates downloading:DPDia] && !downloadButton,
+               @"a downloaded update stays downloading, with no Download button, until the check after it sees it staged");
+        pumpUntil(^BOOL { return verified; }, 5);
+        expect([updates staged:DPDia] && ![updates downloading:DPDia] && ![updates failed:DPDia], @"the check after a download ends with the part staged");
+
+        [NSFileManager.defaultManager removeItemAtPath:flagFile error:nil];
+        [NSData.data writeToFile:missFile atomically:YES];
+        checked = NO;
+        [updates check:^{ checked = YES; }];
+        pumpUntil(^BOOL { return checked; }, 5);
+        verified = NO;
+        [updates download:DPDia then:^{ verified = YES; }];
+        pumpUntil(^BOOL { return verified; }, 5);
+        expect(![updates staged:DPDia] && [updates failed:DPDia] && [updates failure:DPDia].length,
+               @"a download the next check doesn't find staged is reported as failed");
+        [NSFileManager.defaultManager removeItemAtPath:missFile error:nil];
+
+        [updates pretend:DPTweaks];
+        __block BOOL pretendHeard = NO;
+        [updates download:DPTweaks then:^{ pretendHeard = YES; }];
+        [updates stopPretending];
+        expect(pretendHeard, @"stopPretending tells a pretend download's waiters it ended");
 
         for (NSString *garbage in @[ @"[1,2,3]", @"not json at all", @"", @"7", @"null", @"{\"dia\":\"text\",\"tweaks\":[1]}", @"{\"dia\":{\"latest\":[1],\"available\":\"yes\",\"staged\":7,\"size\":\"big\",\"error\":3}}" ]) {
             writeStubCLI(cli, [NSString stringWithFormat:@"#!/bin/sh\nprintf '%%s' '%@'\n", garbage]);

@@ -12,8 +12,12 @@ static const NSTimeInterval DPExistingGroupsRecordingSeconds = 30;
 static const int64_t DPLastRecordingPassAfter = 25 * NSEC_PER_SEC;
 
 static NSUserDefaults *DPDefaults;
-static BOOL DPPassScheduled, DPPassRunning, DPPassWanted;
-static NSUInteger DPCurrentPass;
+typedef NS_ENUM(NSUInteger, DPPassPhase) { DPPassIdle, DPPassScheduled, DPPassRunning, DPPassRunningAgain };
+static struct { DPPassPhase phase; NSUInteger generation; } DPPass;
+
+static BOOL DPIsCurrentPass(NSUInteger pass) {
+    return DPPass.generation == pass && (DPPass.phase == DPPassRunning || DPPass.phase == DPPassRunningAgain);
+}
 
 static void DPRunPass(void);
 static void DPSchedulePass(void);
@@ -46,11 +50,10 @@ static long DPColorOf(id info) {
 }
 
 static void DPFinishPass(NSUInteger pass) {
-    if (!DPPassRunning || pass != DPCurrentPass) return;
-    DPPassRunning = NO;
-    if (!DPPassWanted) return;
-    DPPassWanted = NO;
-    DPRunPass();
+    if (!DPIsCurrentPass(pass)) return;
+    BOOL again = DPPass.phase == DPPassRunningAgain;
+    DPPass.phase = DPPassIdle;
+    if (again) DPRunPass();
 }
 
 static void DPSetGroupColor(id browser, NSString *groupID, long color, dispatch_group_t updates) {
@@ -65,13 +68,19 @@ static void DPSetGroupColor(id browser, NSString *groupID, long color, dispatch_
 
 // Dia lists no groups until it has restored them, so one early read can't stand for the groups a profile already has.
 static BOOL DPStillRecordingExistingGroups(NSString *profile, BOOL everSeen) {
-    static NSMutableDictionary<NSString *, NSDate *> *recordingEnds;
-    if (!recordingEnds) recordingEnds = [NSMutableDictionary dictionary];
-    if (!everSeen && !recordingEnds[profile]) {
-        recordingEnds[profile] = [NSDate dateWithTimeIntervalSinceNow:DPExistingGroupsRecordingSeconds];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, DPLastRecordingPassAfter), dispatch_get_main_queue(), ^{ DPSchedulePass(); });
+    static NSMutableDictionary<NSString *, NSNumber *> *recordingEnds;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSNumber *deadline = recordingEnds[profile];
+    if (deadline) {
+        if (now < deadline.doubleValue) return YES;
+        [recordingEnds removeObjectForKey:profile];
+        return NO;
     }
-    return recordingEnds[profile] && recordingEnds[profile].timeIntervalSinceNow > 0;
+    if (everSeen) return NO;
+    if (!recordingEnds) recordingEnds = [NSMutableDictionary new];
+    recordingEnds[profile] = @(now + DPExistingGroupsRecordingSeconds);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, DPLastRecordingPassAfter), dispatch_get_main_queue(), ^{ DPSchedulePass(); });
+    return YES;
 }
 
 // `profiles` maps a profile to its groups, each {color, browser} by group ID.
@@ -98,12 +107,8 @@ static void DPColorNewGroups(NSDictionary<NSString *, NSDictionary *> *profiles,
 
 // Runs while the patch is off too, only recording groups, so turning it on doesn't colour groups made in the meantime.
 static void DPRunPass(void) {
-    if (DPPassRunning) {
-        DPPassWanted = YES;
-        return;
-    }
-    DPPassRunning = YES;
-    NSUInteger pass = ++DPCurrentPass;
+    DPPass.phase = DPPassRunning;
+    NSUInteger pass = ++DPPass.generation;
     // A browser closing as it's asked may never call back, which mustn't stop every later pass.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, DPPassTimeout), dispatch_get_main_queue(), ^{ DPFinishPass(pass); });
 
@@ -127,17 +132,22 @@ static void DPRunPass(void) {
         });
     }
     dispatch_group_notify(reads, dispatch_get_main_queue(), ^{
-        if (pass == DPCurrentPass && DPPassRunning) DPColorNewGroups(profiles, pass);
+        if (DPIsCurrentPass(pass)) DPColorNewGroups(profiles, pass);
     });
 }
 
 static void DPSchedulePass(void) {
-    if (DPPassScheduled) return;
-    DPPassScheduled = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        DPPassScheduled = NO;
-        DPRunPass();
-    });
+    switch (DPPass.phase) {
+        case DPPassScheduled:
+        case DPPassRunningAgain:
+            return;
+        case DPPassRunning:
+            DPPass.phase = DPPassRunningAgain;
+            return;
+        case DPPassIdle:
+            DPPass.phase = DPPassScheduled;
+            dispatch_async(dispatch_get_main_queue(), ^{ DPRunPass(); });
+    }
 }
 
 static void DPGroupView_movedToWindow(NSView *self, SEL _cmd) {

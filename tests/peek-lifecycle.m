@@ -153,6 +153,25 @@ CAMetalLayer *DPProgressShaderLayer(void) { return nil; }
 void DPProgressColors(NSView *pane, NSString *choice, simd_float3 *primary, simd_float3 *secondary) {}
 void DPDrawProgressShader(CAMetalLayer *layer, CGFloat progress, CGFloat cycle, simd_float3 primary, simd_float3 secondary) {}
 
+DPPatch DPHideToolbar, DPRevealToolbarOnHover;
+NSNotificationName const DPPatchesDidChangeNotification = @"DPPeekTestPatchesChanged";
+BOOL DPKeptInPlace(NSView *pane) { return NO; }
+BOOL DPPeekEditingAddress(NSView *address) { return NO; }
+NSView *DPPeekToolbarAddress(NSView *toolbar) { return nil; }
+NSView *DPPeekToolbarFor(id page) { return [NSView new]; }
+void DPPeekEditAddress(NSView *address) {}
+const CGFloat DPPeekToolbarHeight = 30;
+#define DPPeekAddToolbar DPTestRealAddToolbar
+#define DPPeekToolbarInset DPTestRealToolbarInset
+#define DPPeekPlaceToolbar DPTestRealPlaceToolbar
+#define DPPeekEditToolbarAddress DPTestRealEditToolbarAddress
+#import "Patches/Peek/ToolbarRules.m"
+#undef DPPeekAddToolbar
+#undef DPPeekToolbarInset
+#undef DPPeekPlaceToolbar
+#undef DPPeekEditToolbarAddress
+NSString *DPChoice(DPPatch *patch) { return nil; }
+#import "Patches/HideToolbar/ProgressLine.m"
 #import "Patches/Peek/Glow.m"
 #import "Patches/Peek/Tab.m"
 #import "Patches/Peek/Selection.m"
@@ -217,6 +236,46 @@ int main(void) {
         DPPeekTestWindow *window = [[DPPeekTestWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
                                                                        styleMask:NSWindowStyleMaskTitled
                                                                          backing:NSBackingStoreBuffered defer:NO];
+        DPPeekBarZone *zone = [DPPeekBarZone new];
+        [window.contentView addSubview:zone];
+        zone.revealed = YES;
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
+        CHECK(zone.reveal > 0 && zone.reveal < 1, "a toolbar that is sliding has a fractional reveal");
+        [zone removeFromSuperview];
+        [window.contentView addSubview:zone];
+        zone.revealed = YES;
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+        CHECK(zone.reveal == 1, "a toolbar detached while sliding finishes at its reveal target");
+        [zone removeFromSuperview];
+
+        NSView *loadingPane = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 80)];
+        [window.contentView addSubview:loadingPane];
+        DPShowProgressLine(loadingPane, 0.7);
+        DPFinishProgressLine(loadingPane);
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.17]];
+        DPShowProgressLine(loadingPane, 0.05);
+        DPProgressLineView *line = DPLineIn(loadingPane);
+        CHECK(line.alphaValue == 1 && line.fraction == 0.05, "a new load during a fade shows only the new progress");
+        DPFinishProgressLine(loadingPane);
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.18]];
+        CHECK(DPLineIn(loadingPane) == line && line.alphaValue > 0, "an earlier fade cannot remove the current load's progress line");
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+        CHECK(!DPLineIn(loadingPane), "the current progress line goes away when its own fade finishes");
+        [loadingPane removeFromSuperview];
+
+        DPPeekCard *warping = [[DPPeekCard alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+        warping.card = [[NSView alloc] initWithFrame:NSMakeRect(20, 20, 360, 260)];
+        warping.clip = [NSView new];
+        warping.shade = [NSView new];
+        warping.dim = [NSView new];
+        warping.card.wantsLayer = warping.clip.wantsLayer = warping.shade.wantsLayer = warping.dim.wantsLayer = YES;
+        warping.clip.layer.cornerRadius = 12;
+        warping.link = NSMakeRect(25, 20, 30, 14);
+        DPPeekTravel(warping, YES);
+        [warping animateOut:nil];
+        CAKeyframeAnimation *reverse = (CAKeyframeAnimation *)[warping.clip.layer animationForKey:@"peek"];
+        CHECK([reverse.values.firstObject doubleValue] > 20, "closing during the opening warp starts near the link instead of the fully open card");
+
         DPFakePeekPage *glowPage = [DPFakePeekPage new];
         DPPeekGlow *glow = (DPPeekGlow *)DPPeekGlowFor(glowPage);
         glow.frame = NSMakeRect(0, 0, 200, 24);
@@ -235,18 +294,18 @@ int main(void) {
         window.fakeMiniaturized = YES;
         glow.shown = 0;
         [glow step];
-        CHECK(!glow.loading && glow.shown == 0, "DPPeekGlow skips 60fps step work while window is miniaturized");
+        CHECK(glow.phase == DPGlowIdle && glow.shown == 0, "DPPeekGlow skips 60fps step work while window is miniaturized");
         window.fakeMiniaturized = NO;
         glowPage.isLoading = NO;
         [glow step];
         CHECK(glow.frames.valid && glow.frames.timeInterval >= 0.2, "an idle glow only looks a few times a second");
         glowPage.isLoading = YES;
         [glow step];
-        CHECK(glow.loading && glow.frames.timeInterval < 0.02, "a loading page's glow draws at 60 Hz");
+        CHECK(glow.phase == DPGlowLoading && glow.frames.timeInterval < 0.02, "a loading page's glow draws at 60 Hz");
         glowPage.isLoading = NO;
         [glow step];
-        CHECK(glow.finishing && glow.frames.timeInterval < 0.02, "the glow keeps drawing while it finishes");
-        glow.finishing = glow.fading = NO;
+        CHECK(glow.phase == DPGlowFinishing && glow.frames.timeInterval < 0.02, "the glow keeps drawing while it finishes");
+        glow.phase = DPGlowIdle;
         [glow step];
         CHECK(glow.frames.timeInterval >= 0.2, "a settled glow goes back to idling");
         glow.hidden = YES;
@@ -272,7 +331,7 @@ int main(void) {
         DPPeekWarm(window, source, [NSURL URLWithString:@"https://example.com/warm"]);
         CHECK([DPPeekWarmSlots objectForKey:window].view.superview != nil, "warm page attached before close-all");
         DPShowZone(window, NSMakePoint(100, 100), nil);
-        CHECK(DPZonePanel != nil && DPZoneRelease.valid, "drag zone shown before close-all");
+        CHECK(DPCurrentZone.panel != nil && DPCurrentZone.releaseTimer.valid, "drag zone shown before close-all");
 
         pane.postsFrameChangedNotifications = NO;
         DPFakePeekPage *cardPage = [DPFakePeekPage new];
@@ -280,6 +339,19 @@ int main(void) {
         DPPeekCard *card = DPPeekShowCard(window, cardPage, nil, NSMakeRect(10, 10, 40, 20));
         card.originTabID = @"tab-1";
         card.source = source;
+        cardPage.isReadyToDisplay = YES;
+        NSDate *openingDeadline = [NSDate dateWithTimeIntervalSinceNow:1];
+        while (card.card.alphaValue == 0 && openingDeadline.timeIntervalSinceNow > 0)
+            [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:openingDeadline];
+        CHECK(card.phase == DPPeekCardOpening && card.card.alphaValue == 1 && card.controls.alphaValue == 0,
+              "the card is visible while its opening animation still hides the controls");
+        gActiveID = @"tab-2";
+        DPPeekSyncTabs(window);
+        CHECK(card.phase == DPPeekCardParked, "changing tabs parks the opening Peek");
+        gActiveID = @"tab-1";
+        DPPeekSyncTabs(window);
+        CHECK(card.phase == DPPeekCardShown && !card.hidden && card.controls.alphaValue == 1,
+              "returning to a Peek parked while opening reveals its controls");
         CHECK(card && DPPeekCardIn(window) == card && card.monitor != nil && card.paneObserver != nil && DPPeekSyncTimer.valid,
               "card opens with monitor, observer, and sync timer");
         gActiveID = @"tab-2";
@@ -300,7 +372,7 @@ int main(void) {
         CHECK(!pane.postsFrameChangedNotifications, "closing every card turns the pane's frame notifications back off");
         CHECK(DPPeekSyncTimer == nil, "DPPeekCloseAll invalidates selection sync timer");
         CHECK([DPPeekWarmSlots objectForKey:window] == nil, "DPPeekCloseAll cools pre-warmed page");
-        CHECK(DPZonePanel == nil && DPZoneRelease == nil, "DPPeekCloseAll hides drag zone and stops timer");
+        CHECK(DPCurrentZone.phase == DPDragZoneFading && DPCurrentZone.releaseTimer == nil, "DPPeekCloseAll hides drag zone and stops timer");
         gActiveID = @"tab-1";
 
         DPPeek.on = YES;
@@ -478,21 +550,21 @@ int main(void) {
         };
         DPPeekDragZoneFade = 0.03;
         DPShowZone(dragWindow, NSMakePoint(100, 100), nil);
-        NSPanel *firstZone = DPZonePanel;
+        NSPanel *firstZone = DPCurrentZone.panel;
         DPPeekHideDragZone();
         DPShowZone(dragWindow, NSMakePoint(160, 120), nil);
-        CHECK(DPZonePanel == firstZone && zones(dragWindow) == 1, "a drag begun while the last zone fades out takes over its panel");
-        [DPZoneRelease invalidate];  // The pointer is still down in the drag, which the release timer would otherwise see as let go.
+        CHECK(DPCurrentZone.panel == firstZone && zones(dragWindow) == 1, "a drag begun while the last zone fades out takes over its panel");
+        [DPCurrentZone.releaseTimer invalidate];  // The pointer is still down in the drag, which the release timer would otherwise see as let go.
         DPDrainMainQueue(0.08);
-        CHECK(DPZonePanel == firstZone && firstZone.parentWindow == dragWindow && zones(dragWindow) == 1,
+        CHECK(DPCurrentZone.panel == firstZone && firstZone.parentWindow == dragWindow && zones(dragWindow) == 1,
               "the fade-out's pending removal leaves the reused panel in place");
         DPPeekHideDragZone();
         CHECK(DPPumpUntil(^BOOL { return zones(dragWindow) == 0 && firstZone.parentWindow == nil; }),
               "a hidden zone is taken off its window once the fade-out ends");
         DPShowZone(dragWindow, NSMakePoint(100, 100), nil);
-        CHECK(DPZonePanel != firstZone && zones(dragWindow) == 1, "a drag after the fade-out gets a fresh panel");
+        CHECK(DPCurrentZone.panel != firstZone && zones(dragWindow) == 1, "a drag after the fade-out gets a fresh panel");
         DPPeekHideDragZone();
-        CHECK(DPPumpUntil(^BOOL { return zones(dragWindow) == 0 && DPZoneLeaving == nil; }), "the last hidden zone leaves its window too");
+        CHECK(DPPumpUntil(^BOOL { return zones(dragWindow) == 0 && DPCurrentZone == nil; }), "the last hidden zone leaves its window too");
         DPPeekDragZoneFade = 0.35;
         [dragWindow close];
 

@@ -196,7 +196,7 @@ static int fetch(NSString *url, int seconds, NSString *file, NSString **output) 
 // codesign --strict rejects the extended attributes Finder copies carry.
 static BOOL clone(NSString *from, NSString *to) {
     BOOL copied = clonefile(from.fileSystemRepresentation, to.fileSystemRepresentation, 0) == 0
-        || ((errno == EXDEV || errno == ENOTSUP) ? check(@[ @"/usr/bin/ditto", from, to ]) : fail(@"cannot clone %@: %s", from, strerror(errno)));
+        || ((errno == EXDEV || errno == ENOTSUP) ? check(@[ @"/usr/bin/ditto", from, to ]) : fail(@"cannot clone %@ to %@: %s", from, to, strerror(errno)));
     return copied && check(@[ @"/usr/bin/xattr", @"-cr", to ]);
 }
 
@@ -266,12 +266,40 @@ static BOOL claimsOfficial(NSString *app) {
     return run(@[ @"/usr/bin/codesign", @"-dv", app ], &details) == 0 && [details containsString:[NSString stringWithFormat:@"\nTeamIdentifier=%@\n", kTeam]];
 }
 
-static BOOL verifyOfficial(NSString *app) {
+typedef NS_ENUM(NSUInteger, DPDiaBuildResult) { DiaBuildReady, DiaBuildRetryable, DiaBuildRejected };
+
+static DPDiaBuildResult signatureFailure(NSString *app, NSString *requirement) {
+    SecStaticCodeRef code = NULL;
+    SecRequirementRef required = NULL;
+    OSStatus status = SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:app], kSecCSDefaultFlags, &code);
+    if (status == errSecSuccess) {
+        status = SecRequirementCreateWithString((__bridge CFStringRef)requirement, kSecCSDefaultFlags, &required);
+        if (status == errSecSuccess)
+            status = SecStaticCodeCheckValidity(code, kSecCSStrictValidate | kSecCSCheckNestedCode, required);
+        if (required) CFRelease(required);
+    }
+    if (code) CFRelease(code);
+    switch (status) {
+        case errSecCSUnsigned:
+        case errSecCSUnsignedNestedCode:
+        case errSecCSSignatureFailed:
+        case errSecCSSignatureInvalid:
+        case errSecCSReqFailed:
+            return DiaBuildRejected;
+        default:
+            return DiaBuildRetryable;
+    }
+}
+
+static DPDiaBuildResult verifyOfficial(NSString *app, NSDictionary *info) {
     note(@"verifying %@", app);
-    return ([infoOf(app)[@"CFBundleIdentifier"] isEqual:@"company.thebrowser.dia"] || fail(@"%@ is not Dia", app))
-        && check(@[ @"/usr/bin/codesign", @"--verify", @"--deep", @"--strict", @"-R",
-                    [NSString stringWithFormat:@"=anchor apple generic and certificate leaf[subject.OU] = \"%@\"", kTeam], app ])
-        && check(@[ @"/usr/sbin/spctl", @"--assess", @"--type", @"execute", app ]);
+    if (!info) return fail(@"cannot read %@/Contents/Info.plist", app), DiaBuildRetryable;
+    if (![info[@"CFBundleIdentifier"] isEqual:@"company.thebrowser.dia"])
+        return fail(@"%@ is not Dia", app), DiaBuildRejected;
+    NSString *requirement = [NSString stringWithFormat:@"anchor apple generic and certificate leaf[subject.OU] = \"%@\"", kTeam];
+    if (!check(@[ @"/usr/bin/codesign", @"--verify", @"--deep", @"--strict", @"-R", [@"=" stringByAppendingString:requirement], app ]))
+        return signatureFailure(app, requirement);
+    return check(@[ @"/usr/sbin/spctl", @"--assess", @"--type", @"execute", app ]) ? DiaBuildReady : DiaBuildRetryable;
 }
 
 static BOOL appRunning(void) {
@@ -301,17 +329,21 @@ static void waitForQuit(pid_t pid) {
     for (int i = 0; i < 240 && ((pid > 0 && kill(pid, 0) == 0) || appRunning()); i++) usleep(250000);
 }
 
-static BOOL malformed(NSString *path) { return fail(@"%@ has malformed load commands", path); }
+static DPDiaBuildResult malformed(NSString *path) {
+    fail(@"%@ has malformed load commands", path);
+    return DiaBuildRejected;
+}
 
 static int writeAt(int fd, const void *bytes, size_t size, off_t offset) {
     ssize_t written = pwrite(fd, bytes, size, offset);
     return written == (ssize_t)size ? 0 : written < 0 ? errno : EIO;
 }
 
-static BOOL addLoadCommand(NSString *path, NSString *dylib) {
+static DPDiaBuildResult addLoadCommand(NSString *path, NSString *dylib) {
     struct stat st;
-    if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode))
-        return fail(@"%@ is not a regular file", path);
+    if (lstat(path.fileSystemRepresentation, &st) != 0)
+        return fail(@"cannot inspect %@: %s", path, strerror(errno)), DiaBuildRetryable;
+    if (!S_ISREG(st.st_mode)) return fail(@"%@ is not a regular file", path), DiaBuildRejected;
     const char *name = dylib.fileSystemRepresentation;
     size_t nameLen = strlen(name);
     uint32_t size = (uint32_t)(sizeof(struct dylib_command) + nameLen + 8) & ~7u;
@@ -319,11 +351,13 @@ static BOOL addLoadCommand(NSString *path, NSString *dylib) {
     uint32_t counts[2] = { 0, 0 };
     BOOL alreadyLoaded = NO;
     @autoreleasepool {
-        NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+        NSError *error;
+        NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:&error];
+        if (!data) return fail(@"cannot read %@: %@", path, error.localizedDescription), DiaBuildRetryable;
         const uint8_t *bytes = data.bytes;
         const struct mach_header_64 *header = data.bytes;
         if (data.length < sizeof *header || header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64)
-            return fail(@"DiaTweaks requires Apple Silicon (arm64 Dia.app), and %@ isn't a thin arm64 executable", path);
+            return fail(@"DiaTweaks requires Apple Silicon (arm64 Dia.app), and %@ isn't a thin arm64 executable", path), DiaBuildRejected;
         end = sizeof *header + (uint64_t)header->sizeofcmds;
         uint64_t firstSection = data.length;
         if (end > data.length) return malformed(path);
@@ -357,10 +391,10 @@ static BOOL addLoadCommand(NSString *path, NSString *dylib) {
             }
             offset += lc->cmdsize;
         }
-        if (alreadyLoaded) return YES;
+        if (alreadyLoaded) return DiaBuildReady;
         BOOL room = header->ncmds < UINT32_MAX && header->sizeofcmds <= UINT32_MAX - size && end + size <= firstSection;
         for (uint64_t i = end; room && i < end + size; i++) room = !bytes[i];
-        if (!room) return fail(@"%@ has no room for another load command", path);
+        if (!room) return fail(@"%@ has no room for another load command", path), DiaBuildRejected;
         counts[0] = header->ncmds + 1;
         counts[1] = header->sizeofcmds + size;
     }
@@ -377,15 +411,15 @@ static BOOL addLoadCommand(NSString *path, NSString *dylib) {
     unlink(dst);
     BOOL copied = clonefile(src, dst, 0) == 0
         || ((errno == EXDEV || errno == ENOTSUP) && [NSFileManager.defaultManager copyItemAtPath:path toPath:tmp error:NULL]);
-    if (!copied) return fail(@"cannot copy %@: %s", path, strerror(errno));
+    if (!copied) return fail(@"cannot copy %@: %s", path, strerror(errno)), DiaBuildRetryable;
     int fd = open(dst, O_WRONLY | O_CLOEXEC);
     int error = fd < 0 ? errno : writeAt(fd, command.bytes, size, (off_t)end);
     if (!error) error = writeAt(fd, counts, sizeof counts, offsetof(struct mach_header_64, ncmds));
     if (fd >= 0 && close(fd) != 0 && !error) error = errno;
     if (!error && rename(dst, src) != 0) error = errno;
-    if (!error) return YES;
+    if (!error) return DiaBuildReady;
     unlink(dst);
-    return fail(@"cannot write %@: %s", path, strerror(error));
+    return fail(@"cannot write %@: %s", path, strerror(error)), DiaBuildRetryable;
 }
 
 static BOOL configureInfo(NSString *app) {
@@ -533,11 +567,28 @@ static NSString *stagedID(void) {
     return lstat(gStaged.fileSystemRepresentation, &info) == 0 ? @(info.st_ino).stringValue : nil;
 }
 
-static BOOL stagedReady(void) {
-    return [[NSString stringWithContentsOfFile:gReady encoding:NSUTF8StringEncoding error:NULL] isEqualToString:stagedID()];
+typedef NS_ENUM(NSUInteger, DPDiaStage) { DiaStageAbsent, DiaStageIncomplete, DiaStageReady };
+
+static NSString *stashedDiaMarker(void) { return inHome(@"staged/.ready.restore"); }
+
+static BOOL restoreHasParkedUpdates(void) {
+    return exists(inHome(@".restore-staged")) || exists(stashedDiaMarker())
+        || exists(inHome(@"staged/DiaTweaks/.release.plist.restore"));
 }
 
-static BOOL unstage(void) { return discard(gStaged) && removeTree(gReady); }
+static DPDiaStage diaStage(void) {
+    NSString *inode = stagedID();
+    if (!inode) return DiaStageAbsent;
+    NSString *recorded = [NSString stringWithContentsOfFile:gReady encoding:NSUTF8StringEncoding error:NULL];
+    return [[recorded stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:inode]
+        ? DiaStageReady : DiaStageIncomplete;
+}
+
+static BOOL stagedReady(void) { return diaStage() == DiaStageReady; }
+
+static BOOL clearDiaMarkers(void) { return removeTree(gReady) && removeTree(stashedDiaMarker()); }
+
+static BOOL unstage(void) { return discard(gStaged) && clearDiaMarkers(); }
 
 static BOOL switchIcon(void) {
     NSString *problem = DPSwitchIcon(gApp, gHome);
@@ -550,21 +601,45 @@ static BOOL noteIcon(NSString *outcome) {
     return YES;
 }
 
-static BOOL build(NSString *source) {
-    NSString *executable = infoOf(source)[@"CFBundleExecutable"], *dylib = inHome(@DYLIB);
-    if (!executable) return fail(@"no official Dia at %@; reinstall Dia from https://www.diabrowser.com", source);
-    if (!exists(dylib)) return fail(@"%@ is missing; %@ to put it back", dylib, repairHint());
-    NSData *dylibHash = cdhashOf(dylib);
-    if (!dylibHash) return fail(@"%@ isn't validly signed; %@ to put it back", dylib, repairHint());
-    note(@"building patched Dia %@", versionOf(source));
-    NSString *work = [gStaged stringByAppendingString:@".building"], *contents = [work stringByAppendingPathComponent:@"Contents"];
-    BOOL ok = removeTree(work) && makeDir(gStaged.stringByDeletingLastPathComponent) && clone(source, work)
-        && addLoadCommand([contents stringByAppendingPathComponent:[@"MacOS" stringByAppendingPathComponent:executable]], dylib)
-        && configureInfo(work) && removeTree([contents stringByAppendingPathComponent:@"embedded.provisionprofile"])
-        && noteIcon(DPPrepareIcons(work, gApp, gHome)) && noteIcon(DPPrepareBriefLanguage(work, gHome)) && sign(work, source, dylibHash) && moveBundle(work, gStaged) && (DPForgetApp(gStaged), YES)
+static NSString *buildingDia(void) { return [gStaged stringByAppendingString:@".building"]; }
+
+static BOOL writeStagedReady(void) {
+    return removeTree(stashedDiaMarker())
         && ([stagedID() writeToFile:gReady atomically:YES encoding:NSUTF8StringEncoding error:NULL] || fail(@"cannot write %@", gReady));
-    if (!ok) removeTree(work);
-    return ok;
+}
+
+static DPDiaBuildResult buildCandidate(NSString *source, NSString *work) {
+    NSDictionary *info = infoOf(source);
+    NSString *executable = info[@"CFBundleExecutable"], *dylib = inHome(@DYLIB);
+    if (!info)
+        return fail(@"no official Dia at %@; reinstall Dia from https://www.diabrowser.com", source), DiaBuildRetryable;
+    if (![executable isKindOfClass:NSString.class] || !executable.length)
+        return fail(@"Dia at %@ has no executable in Info.plist", source), DiaBuildRejected;
+    if (!exists(dylib))
+        return fail(@"%@ is missing; %@ to put it back", dylib, repairHint()), DiaBuildRetryable;
+    NSData *dylibHash = cdhashOf(dylib);
+    if (!dylibHash)
+        return fail(@"%@ isn't validly signed; %@ to put it back", dylib, repairHint()), DiaBuildRetryable;
+    note(@"building patched Dia %@", versionOf(source));
+    NSString *contents = [work stringByAppendingPathComponent:@"Contents"];
+    if (!(removeTree(work) && makeDir(gStaged.stringByDeletingLastPathComponent) && clone(source, work)))
+        return DiaBuildRetryable;
+    DPDiaBuildResult patched = addLoadCommand([contents stringByAppendingPathComponent:[@"MacOS" stringByAppendingPathComponent:executable]], dylib);
+    if (patched != DiaBuildReady) return patched;
+    BOOL signedBundle = configureInfo(work) && removeTree([contents stringByAppendingPathComponent:@"embedded.provisionprofile"])
+        && noteIcon(DPPrepareIcons(work, gApp, gHome)) && noteIcon(DPPrepareBriefLanguage(work, gHome)) && sign(work, source, dylibHash);
+    return signedBundle ? DiaBuildReady : DiaBuildRetryable;
+}
+
+static BOOL build(NSString *source) {
+    NSString *work = buildingDia();
+    BOOL ok = buildCandidate(source, work) == DiaBuildReady && moveBundle(work, gStaged);
+    if (!ok) {
+        removeTree(work);
+        return NO;
+    }
+    DPForgetApp(gStaged);
+    return writeStagedReady();
 }
 
 @interface Release : NSObject
@@ -683,9 +758,35 @@ static Release *latest(int seconds, NSString **channel, NSString **problem) {
 static NSString *gStagedTweaks;
 
 static NSDictionary *installedRelease(void) { return [NSDictionary dictionaryWithContentsOfFile:inHome(@"release.plist")]; }
-static NSDictionary *stagedRelease(void) {
-    return [NSDictionary dictionaryWithContentsOfFile:[gStagedTweaks stringByAppendingPathComponent:@"release.plist"]];
+typedef NS_ENUM(NSUInteger, DPTweaksStagePhase) {
+    TweaksStageAbsent, TweaksStageBuilding, TweaksStageReady, TweaksStageApplying, TweaksStageFinished, TweaksStageIncomplete,
+};
+
+typedef struct {
+    DPTweaksStagePhase phase;
+    NSString *releasePath;
+    NSDictionary *release;
+    NSDictionary<NSString *, NSNumber *> *inodes;
+} DPTweaksStage;
+
+static DPTweaksStage readTweaksStage(void) {
+    NSString *marker = [gStagedTweaks stringByAppendingPathComponent:@"release.plist"];
+    NSString *applying = [gStagedTweaks stringByAppendingPathComponent:@".applying"];
+    if (exists(marker)) {
+        NSDictionary *release = [NSDictionary dictionaryWithContentsOfFile:marker];
+        NSString *tag = release[@"tag"];
+        if (exists(applying))
+            return (DPTweaksStage){ TweaksStageApplying, marker, release, [NSDictionary dictionaryWithContentsOfFile:applying] };
+        if ([tag isKindOfClass:NSString.class] && tag.length)
+            return (DPTweaksStage){ .phase = TweaksStageReady, .releasePath = marker, .release = release };
+        return (DPTweaksStage){ .phase = TweaksStageIncomplete };
+    }
+    if (exists(applying)) return (DPTweaksStage){ .phase = TweaksStageFinished };
+    if (exists([gStagedTweaks stringByAppendingString:@".building"])) return (DPTweaksStage){ .phase = TweaksStageBuilding };
+    return (DPTweaksStage){ .phase = exists(gStagedTweaks) ? TweaksStageIncomplete : TweaksStageAbsent };
 }
+
+static NSDictionary *stagedRelease(void) { return readTweaksStage().release; }
 
 static NSDictionary<NSString *, NSString *> *tweaksTargets(void) {
     return @{ @"diapatch" : inHome(@"bin/diapatch"), @"diatweaks" : inHome(@"bin/diatweaks"), @DYLIB : inHome(@DYLIB),
@@ -795,10 +896,15 @@ static BOOL unquarantine(NSString *path) { return check(@[ @"/usr/bin/xattr", @"
 static NSString *versionNumber(NSString *tag) { return [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag; }
 
 static BOOL stageTweaks(void) {
+    DPTweaksStage stage = readTweaksStage();
+    if (stage.phase == TweaksStageApplying) {
+        NSString *tag = stage.release[@"tag"];
+        return tag ? say(@"DiaTweaks %@ is ready to finish installing", tag) : fail(@"cannot read the staged DiaTweaks release");
+    }
     NSString *problem, *output;
     NSDictionary *latest = latestTweaks(30, &problem);
     if (!latest) return fail(@"%@", problem);
-    if ([stagedRelease()[@"digest"] isEqual:latest[@"digest"]]) return say(@"DiaTweaks %@ is ready to install", latest[@"tag"]);
+    if ([stage.release[@"digest"] isEqual:latest[@"digest"]]) return say(@"DiaTweaks %@ is ready to install", latest[@"tag"]);
     if (!tweaksDiffer(latest)) return say(@"DiaTweaks %@ is up to date", latest[@"tag"]);
     NSString *source = sourceNotOlder(latest);
     if (source) return say(@"DiaTweaks %@ is older than the source build %@ installed, so it isn't offered", latest[@"tag"], source);
@@ -873,19 +979,25 @@ static BOOL rebuildLocalTweaks(void) {
 }
 
 static BOOL applyTweaks(void) {
-    NSString *problem;
-    NSDictionary *latest = stagedRelease() ? latestTweaks(15, &problem) : nil;
-    if (latest && tweaksInstalled(latest)) removeTree(gStagedTweaks);
-    else if (tweaksAvailable(latest)) stageTweaks();
-    NSString *tag = stagedRelease()[@"tag"];
+    DPTweaksStage stage = readTweaksStage();
+    if (stage.phase == TweaksStageReady) {
+        NSString *problem;
+        NSDictionary *latest = latestTweaks(15, &problem);
+        if (latest && tweaksInstalled(latest)) return removeTree(gStagedTweaks);
+        if (tweaksAvailable(latest)) {
+            stageTweaks();
+            stage = readTweaksStage();
+        }
+    }
+    BOOL resumed = stage.phase == TweaksStageApplying;
+    NSString *tag = stage.release[@"tag"];
+    if (resumed && (![tag isKindOfClass:NSString.class] || !tag.length || !stage.inodes))
+        return fail(@"cannot read the staged DiaTweaks install record");
     if (!tag) return removeTree(gStagedTweaks);
     NSDictionary<NSString *, NSString *> *targets = tweaksTargets();
     removeRelay();
     BOOL ok = makeDir(inHome(@"bin")) && unquarantine(gStagedTweaks);
-    // Records each staged item's inode so a resumed apply never swaps an old swapped-out item back.
     NSString *started = [gStagedTweaks stringByAppendingPathComponent:@".applying"];
-    BOOL resumed = exists(started);
-    NSDictionary *manifest = resumed ? [NSDictionary dictionaryWithContentsOfFile:started] : nil;
     NSMutableDictionary<NSString *, NSNumber *> *inodes = [NSMutableDictionary dictionary];
     for (NSString *name in targets) {
         NSNumber *inode = inodeOf([gStagedTweaks stringByAppendingPathComponent:name]);
@@ -898,11 +1010,11 @@ static BOOL applyTweaks(void) {
         NSString *from = [gStagedTweaks stringByAppendingPathComponent:name];
         NSNumber *actual = inodeOf(from);
         if (!actual) continue;
-        NSNumber *expected = [manifest isKindOfClass:NSDictionary.class] ? manifest[name] : nil;
-        if (expected && ![actual isEqual:expected]) ok = ok && discard(from);
+        NSNumber *expected = stage.inodes[name];
+        if (resumed && ![actual isEqual:expected]) ok = ok && discard(from);
         else ok = ok && moveBundle(from, targets[name]);
     }
-    ok = ok && moveBundle([gStagedTweaks stringByAppendingPathComponent:@"release.plist"], inHome(@"release.plist"));
+    ok = ok && moveBundle(stage.releasePath, inHome(@"release.plist"));
     sigprocmask(SIG_SETMASK, &previous, NULL);
     if (ok) rebuildLocalTweaks();
     return ok && removeTree(gStagedTweaks) && say(@"installed DiaTweaks %@", tag);
@@ -1037,28 +1149,58 @@ static void allowKeychainForApp(NSString *app) {
     else say(@"warning: couldn't allow Dia Safe Storage for %@ (%d)", entry, status);
 }
 
-static BOOL apply(void) {
-    if (!exists(gStaged)) return YES;
-    if (!stagedReady()) return unstage() && say(@"cleaned up an unfinished staged Dia update; run `diatweaks update` to stage it again");
-    if (appRunning()) return fail(@"Dia is running; quit Dia, then run `diatweaks update-dia`");
-    if (claimsOfficial(gApp) && ![buildOf(gApp) isEqual:buildOf(gPristine)])
-        return unstage() && say(@"kept the official Dia %@ at %@; run `diapatch install` to patch it", versionOf(gApp), gApp);
+typedef NS_ENUM(NSUInteger, DPApplyOutcome) {
+    ApplyFailed, ApplyInstalled, ApplyNothingStaged, ApplyUnfinished, ApplyKeptOfficial,
+};
+
+static DPApplyOutcome apply(void) {
+    DPDiaStage stage = diaStage();
+    if (stage == DiaStageAbsent) return ApplyNothingStaged;
+    if (stage == DiaStageIncomplete) {
+        if (!unstage()) return ApplyFailed;
+        say(@"cleaned up an unfinished staged Dia update; run `diatweaks update` to stage it again");
+        return ApplyUnfinished;
+    }
+    if (appRunning()) {
+        fail(@"Dia is running; quit Dia, then run `diatweaks update-dia`");
+        return ApplyFailed;
+    }
+    if (claimsOfficial(gApp) && ![buildOf(gApp) isEqual:buildOf(gPristine)]) {
+        if (!unstage()) return ApplyFailed;
+        say(@"kept the official Dia %@ at %@; run `diapatch install` to patch it", versionOf(gApp), gApp);
+        return ApplyKeptOfficial;
+    }
     NSString *signature = signatureOf(gApp);
-    if (!(moveBundle(gStaged, gApp) && removeTree(gReady))) return NO;
+    if (!(moveBundle(gStaged, gApp) && clearDiaMarkers())) return ApplyFailed;
     DPRegisterApp(gApp);
     if (!env("DIAPATCH_HOME")) DPMigratePrefs();
     forgetScreenRecordingIfResigned(signature);
     allowKeychainForApp(gApp);
-    return say(@"installed patched Dia %@ at %@", versionOf(gApp), gApp);
+    say(@"installed patched Dia %@ at %@", versionOf(gApp), gApp);
+    return ApplyInstalled;
 }
 
-// The patched Dia only loads the dylib it was signed with, so a new dylib means signing Dia again.
-static BOOL applyChosen(BOOL dia, BOOL tweaks) {
+static DPApplyOutcome applyChosen(BOOL dia, BOOL tweaks) {
+    if (restoreHasParkedUpdates()) return ApplyNothingStaged;
+    if (appRunning()) {
+        fail(@"Dia is running; quit Dia, then run `diatweaks update-dia`");
+        return ApplyFailed;
+    }
     if (!dia && !tweaks) dia = YES, tweaks = installedRelease()[@"tag"] != nil;
     BOOL newDylib = tweaks && stagedRelease()[@"tag"];
-    if (tweaks && !applyTweaks()) return NO;
-    if (newDylib) return build(gPristine) && apply();
-    return !dia || apply();
+    if (tweaks && !applyTweaks()) return ApplyFailed;
+    if (newDylib && !build(gPristine)) return ApplyFailed;
+    return (newDylib || dia) ? apply() : ApplyNothingStaged;
+}
+
+static BOOL reportApply(DPApplyOutcome outcome) {
+    switch (outcome) {
+        case ApplyFailed: return NO;
+        case ApplyInstalled: return say(@"outcome=installed");
+        case ApplyNothingStaged: return say(@"outcome=nothing-staged");
+        case ApplyUnfinished: return say(@"outcome=unfinished");
+        case ApplyKeptOfficial: return say(@"outcome=kept-official");
+    }
 }
 
 static BOOL appMovable(void) {
@@ -1077,7 +1219,7 @@ static BOOL install(BOOL relaunch) {
     if (claimsOfficial(gApp) && ![buildOf(gApp) isEqual:buildOf(gPristine)]) {
         NSString *copy = [gPristine stringByAppendingString:@".new"];
         BOOL adopted = removeTree(copy) && makeDir(gPristine.stringByDeletingLastPathComponent) && clone(gApp, copy)
-            && verifyOfficial(copy) && moveBundle(copy, gPristine);
+            && verifyOfficial(copy, infoOf(copy)) == DiaBuildReady && moveBundle(copy, gPristine);
         if (!adopted) {
             removeTree(copy);
             return NO;
@@ -1090,7 +1232,7 @@ static BOOL install(BOOL relaunch) {
         run(@[ @"/usr/bin/osascript", @"-e", @"tell application id \"company.thebrowser.dia\" to quit" ], NULL);
         waitForQuit(0);
     }
-    if (!appRunning()) return apply() && rebuildLocalTweaks();
+    if (!appRunning()) return apply() != ApplyFailed && rebuildLocalTweaks();
     if (isPatched(gApp)) return say(@"patched Dia %@ is staged and replaces Dia when it quits", versionOf(gStaged));
     return say(@"patched Dia %@ is staged: quit Dia, then run \"%@\" apply (or install --relaunch to do both)", versionOf(gStaged),
                inHome(@"bin/diapatch"));
@@ -1113,14 +1255,54 @@ static NSString *unpatchableReason(Release *release) {
     return release && [saved[@"build"] isEqual:release.build] && [saved[@"diapatch"] isEqual:ownDigest()] && [reason isKindOfClass:NSString.class] ? reason : nil;
 }
 
-static BOOL update(void) {
-    NSString *channel, *problem, *output;
-    Release *release = latest(60, &channel, &problem);
-    if (!release) return fail(@"%@", problem);
-    if (!newer(release.build, buildOf(gPristine))) {
-        if (stagedReady()) return say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", versionOf(gStaged));
-        return say(@"Dia %@ is up to date", release.version);
+typedef NS_ENUM(NSInteger, DiaUpdate) { DiaUpToDate, DiaStaged, DiaAvailable, DiaUnpatchable };
+
+static DiaUpdate diaUpdateFor(Release *release) {
+    if (!newer(release.build, buildOf(gPristine))) return stagedReady() ? DiaStaged : DiaUpToDate;
+    return unpatchableReason(release) ? DiaUnpatchable : DiaAvailable;
+}
+
+typedef NS_ENUM(NSUInteger, DPBundlePlacement) { BundleUnchanged, BundlePlaced, BundleExchanged };
+
+static DPBundlePlacement placeUpdateBundle(NSString *candidate, NSString *path) {
+    if (renamex_np(candidate.fileSystemRepresentation, path.fileSystemRepresentation, RENAME_SWAP) == 0) return BundleExchanged;
+    if (errno == ENOENT && renamex_np(candidate.fileSystemRepresentation, path.fileSystemRepresentation, RENAME_EXCL) == 0) return BundlePlaced;
+    fail(@"%@", moveProblem(candidate, path, errno));
+    return BundleUnchanged;
+}
+
+static BOOL reverseUpdatePlacement(DPBundlePlacement placement, NSString *candidate, NSString *path) {
+    if (placement == BundleUnchanged) return YES;
+    unsigned int flags = placement == BundleExchanged ? RENAME_SWAP : RENAME_EXCL;
+    return renamex_np(path.fileSystemRepresentation, candidate.fileSystemRepresentation, flags) == 0
+        || fail(@"cannot restore the previous %@: %s (other bundle kept at %@)", path, strerror(errno), candidate);
+}
+
+static BOOL publishDiaUpdate(NSString *official, NSString *patched) {
+    NSString *pristine = [gPristine stringByAppendingString:@".incoming"];
+    BOOL prepared = makeDir(gPristine.stringByDeletingLastPathComponent) && removeTree(pristine) && clone(official, pristine);
+    sigset_t previous = shield();
+    DPBundlePlacement officialPlacement = prepared ? placeUpdateBundle(pristine, gPristine) : BundleUnchanged;
+    DPBundlePlacement patchedPlacement = officialPlacement ? placeUpdateBundle(patched, gStaged) : BundleUnchanged;
+    BOOL ok = patchedPlacement && writeStagedReady();
+    if (ok || reverseUpdatePlacement(patchedPlacement, patched, gStaged)) removeTree(patched);
+    if (ok || reverseUpdatePlacement(officialPlacement, pristine, gPristine)) removeTree(pristine);
+    if (ok) {
+        DPForgetApp(gPristine);
+        DPForgetApp(gStaged);
     }
+    sigprocmask(SIG_SETMASK, &previous, NULL);
+    return ok;
+}
+
+static BOOL updateTo(Release *release, NSString *channel) {
+    switch (diaUpdateFor(release)) {
+        case DiaStaged: return say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", versionOf(gStaged));
+        case DiaUpToDate: return say(@"Dia %@ is up to date", release.version);
+        case DiaUnpatchable:
+        case DiaAvailable: break;
+    }
+    NSString *output;
     NSString *work = [gCache stringByAppendingPathComponent:@"download"];
     NSString *zip = [work stringByAppendingPathComponent:@"Dia.zip"], *app = [work stringByAppendingPathComponent:@"Dia.app"];
     if (!removeTree(work) || !makeDir(work)) return NO;
@@ -1131,14 +1313,31 @@ static BOOL update(void) {
     }
     gFailure = nil;
     BOOL unpacked = check(@[ @"/usr/bin/ditto", @"-x", @"-k", zip, work ]) && check(@[ @"/usr/bin/xattr", @"-cr", work ]);
-    BOOL official = unpacked && ([buildOf(app) isEqual:release.build] || fail(@"the download holds build %@, not %@", buildOf(app), release.build))
-        && verifyOfficial(app);
-    BOOL built = official && build(app);
-    if (unpacked && !built) rememberUnpatchable(release, official ? @"patch" : @"verify");
-    BOOL ok = built && makeDir(gPristine.stringByDeletingLastPathComponent) && moveBundle(app, gPristine) && (DPForgetApp(gPristine), YES);
+    DPDiaBuildResult verified = DiaBuildRetryable;
+    if (unpacked) {
+        NSDictionary *info = infoOf(app);
+        if (info && ![info[@"CFBundleVersion"] isEqual:release.build]) {
+            fail(@"the download holds build %@, not %@", info[@"CFBundleVersion"], release.build);
+            verified = DiaBuildRejected;
+        } else {
+            verified = verifyOfficial(app, info);
+        }
+    }
+    NSString *candidate = buildingDia();
+    DPDiaBuildResult built = verified == DiaBuildReady ? buildCandidate(app, candidate) : DiaBuildRetryable;
+    if (verified == DiaBuildRejected) rememberUnpatchable(release, @"verify");
+    if (built == DiaBuildRejected) rememberUnpatchable(release, @"patch");
+    BOOL ok = built == DiaBuildReady && publishDiaUpdate(app, candidate);
+    if (verified == DiaBuildReady && built != DiaBuildReady) removeTree(candidate);
     removeTree(work);
     if (ok) removeTree(unpatchableFile());
     return ok && say(@"Dia %@ is staged; relaunch Dia or run `diapatch apply` to install it", release.version);
+}
+
+static BOOL update(void) {
+    NSString *channel, *problem;
+    Release *release = latest(60, &channel, &problem);
+    return release ? updateTo(release, channel) : fail(@"%@", problem);
 }
 
 #pragma mark - Background updates
@@ -1182,19 +1381,20 @@ static const NSTimeInterval kCheckEvery = 3600;
 
 // Runs every 15 minutes: checks the feeds at most hourly, and installs what's staged as soon as Dia isn't open.
 static BOOL scheduled(void) {
-    if (!isPatched(gApp)) return YES;
+    if (restoreHasParkedUpdates() || !isPatched(gApp)) return YES;
     AutoLevel dia = autoLevel(@"autoUpdateDia"), tweaks = autoLevel(@"autoUpdateTweaks");
     NSString *stamp = inHome(@"last-check"), *channel, *problem;
     NSDate *checked = [NSFileManager.defaultManager attributesOfItemAtPath:stamp error:NULL].fileModificationDate;
+    Release *release = nil;
     if ((dia >= AutoDownload || tweaks >= AutoDownload) && (!checked || -checked.timeIntervalSinceNow >= kCheckEvery)
-        && latest(60, &channel, &problem)) {
+        && (release = latest(60, &channel, &problem))) {
         [NSData.data writeToFile:stamp atomically:YES];
-        if (dia >= AutoDownload) update();
+        if (dia >= AutoDownload && diaUpdateFor(release) == DiaAvailable) updateTo(release, channel);
         if (tweaks >= AutoDownload) stageTweaks();
     }
     BOOL installDia = dia == AutoInstall && stagedReady(), installTweaks = tweaks == AutoInstall && stagedRelease()[@"tag"];
     if (appRunning() || !(installDia || installTweaks)) return YES;
-    return applyChosen(installDia, installTweaks);
+    return applyChosen(installDia, installTweaks) != ApplyFailed;
 }
 
 static void restoreHost(NSString *kept, NSString *path) {
@@ -1237,7 +1437,7 @@ static BOOL purge(void) {
         say(@"deleted %@", link);
     }
     for (NSString *name in @[ @"bin", @DYLIB, @"patches.json", @"release.plist", @"pristine", @"staged", @"identity", @"diapatch.log", @"diapatch.old.log", @"safe-mode.plist", @"paused",
-                              @".diatweaks.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch",
+                              @".diatweaks.lock", @".restore.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch",
                               @"passkey-helper", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"last-check", @"unpatchable.plist",
                               @"methods.txt", @"views.txt", @"layout-loops.txt", @"source-dir", @"dia-app", @"keychain-password" ])
         if (!discard(inHome(name))) return NO;
@@ -1247,6 +1447,7 @@ static BOOL purge(void) {
     for (NSString *name in @[ @"download", @"release", @"previews" ])
         if (!removeTree([gCache stringByAppendingPathComponent:name])) return NO;
     rmdir(gCache.fileSystemRepresentation);
+    if (!discard(inHome(@".restore-staged"))) return NO;
     BOOL keptLocal = exists(inHome(@"local"));
     if (rmdir(gHome.fileSystemRepresentation) == 0) return say(@"deleted %@", gHome);
     if (keptLocal) say(@"kept your local tweaks in %@", inHome(@"local"));
@@ -1272,7 +1473,7 @@ static BOOL uninstall(BOOL purgeFiles) {
     }
     forgetScreenRecordingIfResigned(signature);
     say(@"%@ is the official Dia %@", gApp, versionOf(gApp));
-    return unstage() && (!purgeFiles || purge());
+    return unstage() && removeTree(gStagedTweaks) && (!purgeFiles || purge());
 }
 
 static BOOL localCommand(int argc, const char *argv[]) {
@@ -1324,6 +1525,7 @@ static BOOL checkUpdates(void) {
     dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
     BOOL ready = stagedReady();
     BOOL diaStaged = ready && [buildOf(gStaged) isEqual:dia.build];
+    DiaUpdate diaUpdate = dia ? diaUpdateFor(dia) : DiaUpToDate;
     NSDictionary *result = @{
         @"dia" : @{
             @"installed" : versionOf(gPristine) ?: NSNull.null,
@@ -1331,8 +1533,8 @@ static BOOL checkUpdates(void) {
             @"size" : @(dia.size),
             @"releaseNotes" : kDiaReleaseNotes,
             @"staged" : (ready ? versionOf(gStaged) : nil) ?: NSNull.null,
-            @"available" : @((BOOL)(dia && newer(dia.build, buildOf(gPristine)) && !diaStaged)),
-            @"unpatchable" : unpatchableReason(dia) ?: NSNull.null,
+            @"available" : @((BOOL)((diaUpdate == DiaAvailable || diaUpdate == DiaUnpatchable) && !diaStaged)),
+            @"unpatchable" : diaUpdate == DiaUnpatchable ? unpatchableReason(dia) : NSNull.null,
             @"error" : dia ? NSNull.null : problem,
         },
         @"tweaks" : @{
@@ -1398,6 +1600,16 @@ static void capLog(void) {
     ftruncate(fileno(gLog), 0);
 }
 
+static int lockOutRestore(BOOL *restoring) {
+    NSString *path = inHome(@".restore.lock");
+    int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    if (!flock(fd, LOCK_SH | LOCK_NB)) return fd;
+    *restoring = errno == EWOULDBLOCK;
+    close(fd);
+    return -1;
+}
+
 static BOOL runCommand(NSString *command, NSSet<NSString *> *flags) {
     if ([command isEqualToString:@"install"]) return install([flags containsObject:@"--relaunch"]) && installAgent();
     if ([command isEqualToString:@"set-icon"]) return switchIcon();
@@ -1405,7 +1617,7 @@ static BOOL runCommand(NSString *command, NSSet<NSString *> *flags) {
     if ([command isEqualToString:@"update"]) return update();
     if ([command isEqualToString:@"self-update"]) return stageTweaks();
     if ([command isEqualToString:@"scheduled"]) return scheduled();
-    if ([command isEqualToString:@"apply"]) return applyChosen([flags containsObject:@"--dia"], [flags containsObject:@"--tweaks"]);
+    if ([command isEqualToString:@"apply"]) return reportApply(applyChosen([flags containsObject:@"--dia"], [flags containsObject:@"--tweaks"]));
     return uninstall([flags containsObject:@"--purge"]);
 }
 
@@ -1465,6 +1677,19 @@ int main(int argc, const char *argv[]) {
         }
         setvbuf(gLog, NULL, _IOLBF, 0);
         if (pid) waitForQuit(pid);
+        int restoreGuard = -1;
+        if ([command isEqualToString:@"scheduled"] || [command isEqualToString:@"apply"]) {
+            BOOL restoring = NO;
+            restoreGuard = lockOutRestore(&restoring);
+            if (restoreGuard < 0) {
+                if (restoring) {
+                    if ([command isEqualToString:@"apply"]) reportApply(ApplyNothingStaged);
+                    return 0;
+                }
+                fail(@"cannot lock staged updates in %@", gHome);
+                return 1;
+            }
+        }
         if (flock(fileno(gLog), LOCK_EX | LOCK_NB) != 0) {  // the log doubles as the lock: one run at a time
             int busy = errno;
             if ([command isEqualToString:@"scheduled"]) return 0;
@@ -1475,8 +1700,9 @@ int main(int argc, const char *argv[]) {
         removeSetAside();
         emptyTrash();
         BOOL ok = runCommand(command, flags);
+        if (restoreGuard >= 0) close(restoreGuard);
         // open sometimes fails with -600 right after Dia quits itself.
-        if ([flags containsObject:@"--relaunch"] && exists(gApp)) {
+        if ((ok || ![command isEqualToString:@"apply"]) && [flags containsObject:@"--relaunch"] && exists(gApp)) {
             NSString *relaunchOut = nil;
             int relaunchStatus = -1;
             for (int i = 0; i < 20; i++) {

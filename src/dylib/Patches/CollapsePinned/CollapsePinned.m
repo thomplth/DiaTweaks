@@ -26,9 +26,16 @@ static NSImage *DPSmallSymbol(NSString *name) {
     return [[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil] imageWithSymbolConfiguration:small];
 }
 
+typedef NS_ENUM(NSUInteger, DPPinnedFoldPhase) {
+    DPPinnedExpanded, DPPinnedCollapsed, DPPinnedAnimatingExpanded, DPPinnedAnimatingCollapsed,
+};
+
 @interface DPPinnedHeader : NSView
 @property (nonatomic, copy) NSString *space;
-@property (nonatomic) BOOL shown, collapsed, hovered, folding;
+@property (nonatomic, readonly) BOOL shown;
+@property (nonatomic) BOOL collapsed, hovered;
+@property (nonatomic) DPPinnedFoldPhase foldPhase;
+@property (nonatomic) NSObject *fold;
 @property (nonatomic, strong) NSDate *springSince;
 @property (nonatomic) NSInteger rows;
 @property (nonatomic) CGFloat top, end, below, row;
@@ -57,6 +64,7 @@ static void DPFold(NSString *space, BOOL collapsed);
     self.accessibilityElement = YES;
     self.accessibilityRole = NSAccessibilityDisclosureTriangleRole;
     self.accessibilityLabel = @"Pinned";
+    self.hidden = YES;
     self.collapsed = NO;
     return self;
 }
@@ -101,10 +109,19 @@ static void DPFold(NSString *space, BOOL collapsed);
     [layer addAnimation:turn forKey:@"turn"];
 }
 
+- (BOOL)shown { return !self.hidden; }
+
+- (BOOL)collapsed { return self.foldPhase == DPPinnedCollapsed || self.foldPhase == DPPinnedAnimatingCollapsed; }
+
 - (void)setCollapsed:(BOOL)collapsed {
-    if (_collapsed == collapsed && self.chevron.image) return;
+    BOOL changed = collapsed != self.collapsed;
+    if (self.fold)
+        self.foldPhase = collapsed ? DPPinnedAnimatingCollapsed : DPPinnedAnimatingExpanded;
+    else
+        self.foldPhase = collapsed ? DPPinnedCollapsed : DPPinnedExpanded;
+    if (!collapsed) self.springSince = nil;
+    if (!changed && self.chevron.image) return;
     BOOL turns = self.chevron.image != nil;
-    _collapsed = collapsed;
     self.chevron.image = DPSmallSymbol(collapsed ? @"chevron.right" : @"chevron.down");
     if (turns) [self turnChevronFrom:collapsed ? M_PI_2 : -M_PI_2];
     DPWithoutAnimation(^{ self.line.opacity = collapsed ? 0 : 1; });
@@ -122,8 +139,10 @@ static void DPFold(NSString *space, BOOL collapsed);
 @end
 
 static void DPHideHeader(DPPinnedHeader *header) {
-    header.shown = NO;
     header.hidden = YES;
+    header.fold = nil;
+    header.collapsed = header.collapsed;
+    header.springSince = nil;
 }
 
 typedef NSCollectionViewLayoutAttributes *(*DPItemIMP)(id, SEL, NSIndexPath *);
@@ -178,7 +197,6 @@ static void DPMeasure(NSCollectionViewLayout *layout) {
     NSString *space = DPSpaceOf(list);
     if (space) header.space = space;
     header.collapsed = DPIsCollapsed(header.space);
-    header.shown = YES;
     header.hidden = NO;
     header.rows = rows;
     header.top = NSMinY(first);
@@ -247,7 +265,7 @@ static NSCollectionViewLayoutAttributes *DPMoved(DPPinnedHeader *header, NSColle
     DPMarkShift(attributes, shift);
     if (pinned && header.collapsed) {
         attributes.alpha = 0;
-        attributes.hidden = !header.folding;
+        attributes.hidden = header.foldPhase != DPPinnedAnimatingCollapsed;
     }
     return attributes;
 }
@@ -422,9 +440,10 @@ static NSArray<NSCollectionView *> *DPListsOf(NSString *space) {
 static void DPFold(NSString *space, BOOL collapsed) {
     if (!space) return;
     NSArray<NSCollectionView *> *lists = DPListsOf(space);
-    // The folded rows get views first, unseen where they fold to, so they can animate out from there.
     for (NSCollectionView *list in lists) {
-        [DPGet(list, &DPHeaderKey) setFolding:YES];
+        DPPinnedHeader *header = DPGet(list, &DPHeaderKey);
+        header.fold = [NSObject new];
+        header.collapsed = header.collapsed;
         [list.collectionViewLayout invalidateLayout];
         [list layoutSubtreeIfNeeded];
     }
@@ -432,15 +451,27 @@ static void DPFold(NSString *space, BOOL collapsed) {
     [folded removeObject:space];
     if (collapsed) [folded addObject:space];
     [DPSettingsDefaults() setObject:folded forKey:DPCollapsedKey];
-    for (NSCollectionView *list in lists)
+    for (NSCollectionView *list in lists) {
+        DPPinnedHeader *header = DPGet(list, &DPHeaderKey);
+        NSObject *fold = header.fold;
+        __weak NSCollectionView *weakList = list;
+        void (^finish)(void) = ^{
+            NSCollectionView *currentList = weakList;
+            DPPinnedHeader *currentHeader = DPGet(currentList, &DPHeaderKey);
+            if (!currentHeader || currentHeader.fold != fold) return;
+            currentHeader.fold = nil;
+            currentHeader.collapsed = currentHeader.collapsed;
+            [currentList.collectionViewLayout invalidateLayout];
+        };
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
             context.duration = 0.25;
             context.allowsImplicitAnimation = YES;
             [list.animator performBatchUpdates:^{ [list.collectionViewLayout invalidateLayout]; } completionHandler:^(BOOL _) {
-                [DPGet(list, &DPHeaderKey) setFolding:NO];
-                [list.collectionViewLayout invalidateLayout];
+                finish();
             }];
         }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), finish);
+    }
 }
 
 static void DPApplyCollapsePinned(DPPatch *patch) {

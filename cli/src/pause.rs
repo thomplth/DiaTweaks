@@ -15,6 +15,13 @@ use crate::{
 pub fn set(env: &Env, ui: &Ui, paused: bool) -> Result<()> {
     let manifest = Manifest::load(env)?;
     let _lock = lock::acquire(env, ui)?;
+    if !paused && dia::retry_parked_safe_mode(&env.support)? {
+        ui.success("Safe mode will try again: the next time Dia opens, it brings Settings back with tweaks off.");
+        ui.done("Turn them back on in Dia → Settings → Patches.");
+        if !dia::is_paused(&env.support) {
+            return Ok(());
+        }
+    }
     if dia::is_paused(&env.support) == paused {
         ui.done(if paused {
             "Tweaks are already paused."

@@ -341,7 +341,7 @@ DPConfigImport *DPImportConfigData(NSData *data, BOOL replace, NSError **error) 
     DPApplySavedSettings();
     for (NSValue *value in tuned) {
         DPPatch *patch = value.pointerValue;
-        if (patch->on && patch->apply && !patch->relaunch && !DPSafeMode && !DPPausedAtLaunch) patch->apply(patch);
+        if (patch->on && patch->apply && !patch->relaunch && DPHooksInstalled()) patch->apply(patch);
     }
     // No notify_post here: our own DPWatchSavedSettings would run the whole apply loop again.
 

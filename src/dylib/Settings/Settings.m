@@ -3,7 +3,7 @@
 
 extern const uintptr_t objc_debug_isa_class_mask;
 
-static char DPSettingsKey, DPSearchItemKey;
+static char DPSettingsKey, DPShownSettingsKey, DPSearchItemKey;
 
 // Dia's cell lookup traps past its own rows, so it never sees our indexes.
 typedef NS_ENUM(NSInteger, DPSidebarRow) { DPDiaRow = -1, DPDividerRow, DPHomeRow, DPPatchesRow, DPOurRowCount };
@@ -59,6 +59,37 @@ static void DPRemoveDiaPaneItems(NSToolbar *toolbar) {
         if ([identifiers containsObject:toolbar.items[i].itemIdentifier]) [toolbar removeItemAtIndex:i];
 }
 
+@interface DPWindowSnapshot : NSObject
+@property (nonatomic) NSWindowStyleMask mask;
+@property (nonatomic) NSWindowCollectionBehavior behavior;
+@property (nonatomic) NSSize minSize, maxSize;
+@property (nonatomic) CGFloat height;
+@property (nonatomic) BOOL zoomEnabled;
+@end
+
+@implementation DPWindowSnapshot
++ (instancetype)of:(NSWindow *)window {
+    DPWindowSnapshot *snapshot = [self new];
+    snapshot.mask = window.styleMask;
+    snapshot.behavior = window.collectionBehavior;
+    snapshot.minSize = window.contentMinSize;
+    snapshot.maxSize = window.contentMaxSize;
+    snapshot.height = window.frame.size.height;
+    snapshot.zoomEnabled = [window standardWindowButton:NSWindowZoomButton].enabled;
+    return snapshot;
+}
+
+- (void)restore:(NSWindow *)window {
+    NSRect frame = window.frame;
+    window.styleMask = self.mask;
+    window.collectionBehavior = self.behavior;
+    window.contentMinSize = self.minSize;
+    window.contentMaxSize = self.maxSize;
+    [window standardWindowButton:NSWindowZoomButton].enabled = self.zoomEnabled;
+    [window setFrame:NSMakeRect(frame.origin.x, NSMaxY(frame) - self.height, frame.size.width, self.height) display:YES];
+}
+@end
+
 @interface DPSettings : NSObject
 @property (nonatomic, weak) NSTableView *table;
 @property (nonatomic, weak) NSClipView *watchedClip;
@@ -66,16 +97,12 @@ static void DPRemoveDiaPaneItems(NSToolbar *toolbar) {
 @property (nonatomic, copy) NSString *originalTitle, *shownTitle;
 @property (nonatomic, strong) DPPaneView *home, *patches;
 @property (nonatomic, weak) DPPaneView *shown;
-@property (nonatomic) NSWindowStyleMask mask;
-@property (nonatomic) NSWindowCollectionBehavior behavior;
-@property (nonatomic) NSSize minSize, maxSize;
-@property (nonatomic) CGFloat fixedHeight, dividerHeight;
-@property (nonatomic) BOOL backWasEnabled, backBorrowed, zoomWasEnabled;
+@property (nonatomic) DPWindowSnapshot *beforeResizing;
+@property (nonatomic) NSNumber *backEnabledBeforeBorrowing;
+@property (nonatomic) CGFloat dividerHeight;
 @end
 
 static CGFloat const DPDividerMinHeight = 17;
-
-static __weak DPPaneView *DPShownPane;
 
 @implementation DPSettings
 
@@ -148,7 +175,8 @@ static __weak DPPaneView *DPShownPane;
     [self closeShownPane];
     pane.hidden = NO;
     if ([pane.content respondsToSelector:@selector(refresh)]) [pane.content refresh];
-    self.shown = DPShownPane = pane;
+    self.shown = pane;
+    DPSet(window, &DPShownSettingsKey, self);
     __weak DPSettings *weakSelf = self;
     pane.titleChanged = ^(NSString *title, BOOL canGoBack) {
         if (title) weakSelf.title.stringValue = weakSelf.shownTitle = title;
@@ -194,16 +222,25 @@ static __weak DPPaneView *DPShownPane;
     pane.titleChanged = nil;
     [self borrowBack:NO];
     [pane reset];
-    self.shown = DPShownPane = nil;
+    self.shown = nil;
+    NSWindow *window = self.table.window;
+    if (DPGet(window, &DPShownSettingsKey) == self) DPSet(window, &DPShownSettingsKey, nil);
     if (restoreTitle) self.title.stringValue = self.originalTitle;
+    self.title = nil;
+    self.originalTitle = nil;
+    self.shownTitle = nil;
 }
 
 - (void)borrowBack:(BOOL)borrow {
-    if (borrow == self.backBorrowed) return;
+    if (borrow == (self.backEnabledBeforeBorrowing != nil)) return;
     NSToolbarItem *back = [self backItem];
-    if (borrow) self.backWasEnabled = back.enabled;
-    self.backBorrowed = borrow;
-    back.enabled = borrow || self.backWasEnabled;
+    if (borrow) {
+        self.backEnabledBeforeBorrowing = @(back.enabled);
+        back.enabled = YES;
+        return;
+    }
+    back.enabled = self.backEnabledBeforeBorrowing.boolValue;
+    self.backEnabledBeforeBorrowing = nil;
 }
 
 - (NSToolbarItem *)backItem {
@@ -214,14 +251,9 @@ static __weak DPPaneView *DPShownPane;
 
 - (void)allowResizing:(BOOL)allow {
     NSWindow *window = self.table.window;
-    if (!window || allow == (self.fixedHeight > 0)) return;
+    if (!window || allow == (self.beforeResizing != nil)) return;
     if (allow) {
-        self.mask = window.styleMask;
-        self.behavior = window.collectionBehavior;
-        self.minSize = window.contentMinSize;
-        self.maxSize = window.contentMaxSize;
-        self.fixedHeight = window.frame.size.height;
-        self.zoomWasEnabled = [window standardWindowButton:NSWindowZoomButton].enabled;
+        self.beforeResizing = [DPWindowSnapshot of:window];
         CGFloat width = window.contentLayoutRect.size.width;
         window.styleMask |= NSWindowStyleMaskResizable;
         window.collectionBehavior = (window.collectionBehavior & ~NSWindowCollectionBehaviorFullScreenPrimary) | NSWindowCollectionBehaviorFullScreenNone;
@@ -230,14 +262,8 @@ static __weak DPPaneView *DPShownPane;
         window.contentMaxSize = NSMakeSize(width, CGFLOAT_MAX);
         return;
     }
-    NSRect frame = window.frame;
-    window.styleMask = self.mask;
-    window.collectionBehavior = self.behavior;
-    window.contentMinSize = self.minSize;
-    window.contentMaxSize = self.maxSize;
-    [window standardWindowButton:NSWindowZoomButton].enabled = self.zoomWasEnabled;
-    [window setFrame:NSMakeRect(frame.origin.x, NSMaxY(frame) - self.fixedHeight, frame.size.width, self.fixedHeight) display:YES];
-    self.fixedHeight = 0;
+    [self.beforeResizing restore:window];
+    self.beforeResizing = nil;
 }
 @end
 
@@ -328,12 +354,17 @@ static NSToolbarItem *DPSettings_toolbarItem(id self, SEL _cmd, NSToolbar *toolb
 }
 
 static void DPSettings_handleBack(id self, SEL _cmd) {
-    if (DPShownPane.showsPage) return [DPShownPane goBack];
+    for (NSWindow *window in NSApp.windows) {
+        if (window.toolbar.delegate != self && window.contentViewController != self) continue;
+        DPSettings *settings = DPGet(window, &DPShownSettingsKey);
+        if (settings.shown.showsPage) return [settings.shown goBack];
+    }
     DPCallOriginal(DPSettings_handleBack, self);
 }
 
 static NSEvent *DPSettings_findKey(NSEvent *event) {
-    DPPaneView *pane = DPShownPane;
+    DPSettings *settings = DPGet(event.window, &DPShownSettingsKey);
+    DPPaneView *pane = settings.shown;
     NSSearchToolbarItem *item = pane.searchItem;
     if (!item || pane.hidden || event.window != pane.window || !event.window.isKeyWindow || DPShortcutRecording()) return event;
     NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~(NSEventModifierFlagCapsLock | NSEventModifierFlagNumericPad);

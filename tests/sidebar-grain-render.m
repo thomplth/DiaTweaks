@@ -1,12 +1,13 @@
 #import "sidebar-grain-render.h"
+#import "SafeMode/SafeMode.h"
 
 extern DPPatch DPKeepWindowsActive;
 @interface NSWindow (DPTestAppearance)
 - (BOOL)_hasActiveAppearance;
 @end
 
-NSInteger DPSafeMode;
-BOOL DPPaused, DPPausedAtLaunch;
+DPLaunchMode DPCurrentLaunch;
+BOOL DPPaused;
 NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
 
 __attribute__((objc_runtime_name(DPDiaSettingsController)))
@@ -53,8 +54,8 @@ static void DPTestFocus(NSWindow *settings, BOOL key) {
 static void DPTestSettingsPreview(NSAppearance *appearance) {
     DPPatch *patch = &DPKeepWindowsActive;
     BOOL savedOn = patch->on;
-    NSInteger savedSafeMode = DPSafeMode;
-    BOOL savedPaused = DPPaused, savedPausedAtLaunch = DPPausedAtLaunch;
+    DPLaunchMode savedLaunch = DPCurrentLaunch;
+    BOOL savedPaused = DPPaused;
     Method method = class_getInstanceMethod(NSApplication.class, @selector(keyWindow));
     IMP original = method_setImplementation(method, (IMP)DPTestApp_keyWindow);
     __attribute__((objc_precise_lifetime)) DPTestSettingsController *controller = [DPTestSettingsController new];
@@ -76,9 +77,8 @@ static void DPTestSettingsPreview(NSAppearance *appearance) {
         browser.shown = NO;
         [grain removeFromSuperview];
         patch->on = savedOn;
-        DPSafeMode = savedSafeMode;
+        DPCurrentLaunch = savedLaunch;
         DPPaused = savedPaused;
-        DPPausedAtLaunch = savedPausedAtLaunch;
         DPTestKeyWindow = nil;
         method_setImplementation(method, original);
         patch->apply(patch);
@@ -90,7 +90,7 @@ static void DPTestSettingsPreview(NSAppearance *appearance) {
     };
     BOOL (^grainShown)(void) = ^BOOL { return [[grain valueForKey:@"grainOpacity"] doubleValue] > 0; };
 
-    DPSafeMode = 0; DPPaused = NO; DPPausedAtLaunch = NO;
+    DPCurrentLaunch = DPLaunchNormal; DPPaused = NO;
     patch->on = NO;
     DPKeepWindowsActive.install();
     DPKeepWindowsActive.install();
@@ -145,14 +145,14 @@ static void DPTestSettingsPreview(NSAppearance *appearance) {
     assert(!lookActive());
     refreshes = browser.refreshes;
     for (int blocked = 0; blocked < 3; blocked++) {
-        DPSafeMode = blocked == 0; DPPaused = blocked == 1; DPPausedAtLaunch = blocked == 2;
+        DPCurrentLaunch = blocked == 0 ? DPLaunchSafe : blocked == 2 ? DPLaunchPaused : DPLaunchNormal; DPPaused = blocked == 1;
         DPTestFocus(settings, YES);
         DPTestSettle();
         assert(!lookActive() && !grainShown() && browser.refreshes == refreshes);
         DPTestFocus(settings, NO);
         DPTestSettle();
     }
-    DPSafeMode = 0; DPPaused = NO; DPPausedAtLaunch = NO;
+    DPCurrentLaunch = DPLaunchNormal; DPPaused = NO;
 
     // Switched on, the windows are active whatever Settings does and its focus changes cost nothing.
     patch->on = YES;

@@ -6,12 +6,18 @@ extern DPPatch DPPeekAnimation;
 @property (nonatomic) NSInteger fades;
 @end
 
+typedef NS_ENUM(NSUInteger, DPPeekWarpPhase) { DPPeekWarpClosed, DPPeekWarpOpen, DPPeekWarpOpening, DPPeekWarpClosing };
+typedef NS_ENUM(NSUInteger, DPPeekHandoffPhase) { DPPeekHandoffIdle, DPPeekHandoffRecentlyHidden, DPPeekHandedOff };
+
 @interface DPPeekState : NSObject {
   @public
     CFTimeInterval rowResponses[3];
     CGFloat startAway[3];
 }
-@property (nonatomic) BOOL opening, known, handedOff, active;
+@property (nonatomic) DPPeekWarpPhase warp;
+@property (nonatomic) DPPeekHandoffPhase handoff;
+@property (nonatomic, readonly) BOOL opening, active, flying, handedOff;
+@property (nonatomic) BOOL geometryConfirmed;
 @property (nonatomic) CGFloat radius, shadow;
 @property (nonatomic) CFTimeInterval duration, hiddenAt, startedAt;
 @property (nonatomic) uint64_t handled;

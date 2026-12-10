@@ -2,7 +2,31 @@
 #import "Commands/GroupTabs/GroupTabs.h"
 #import <objc/message.h>
 
-static char DPLittleKey, DPNotLittleKey, DPPageKey, DPChromeKey, DPSourceKey, DPPromotedKey, DPClosedKey, DPOpenedKey, DPProfileKey, DPAwaitedKey;
+typedef NS_ENUM(NSUInteger, DPLittleWindowPhase) {
+    DPLittleUnclassified, DPLittleOrdinary, DPLittleAwaitingPage, DPLittleActive, DPLittlePromoted, DPLittleClosed,
+};
+
+@interface DPLittleWindow : NSObject
+@property (nonatomic) DPLittleWindowPhase phase;
+@property (nonatomic) id page;
+@property (nonatomic, copy) NSString *awaitedAddress;
+@property (nonatomic) pid_t source;
+@property (nonatomic) NSValue *openedFrame;
+@end
+
+@implementation DPLittleWindow
+@end
+
+static char DPLittleWindowKey, DPChromeKey, DPProfileKey;
+
+static DPLittleWindow *DPLittleState(NSWindow *window) { return DPGet(window, &DPLittleWindowKey); }
+
+static DPLittleWindow *DPLittleClassify(NSWindow *window, DPLittleWindowPhase phase) {
+    DPLittleWindow *state = [DPLittleWindow new];
+    state.phase = phase;
+    DPSet(window, &DPLittleWindowKey, state);
+    return state;
+}
 
 static NSMutableArray<NSDictionary *> *DPExpected;
 static NSMutableArray *DPPendingPages;
@@ -10,7 +34,10 @@ static NSPointerArray *DPWindowsAwaitingPage;
 static NSMapTable *DPLittleWindowsByPage;
 
 static void DPSetLittlePage(NSWindow *window, id page) {
-    DPSet(window, &DPPageKey, page);
+    DPLittleWindow *state = DPLittleState(window);
+    state.page = page;
+    state.awaitedAddress = nil;
+    state.phase = DPLittleActive;
     if (!page) return;
     if (!DPLittleWindowsByPage) DPLittleWindowsByPage = [NSMapTable weakToWeakObjectsMapTable];
     [DPLittleWindowsByPage setObject:window forKey:page];
@@ -49,16 +76,16 @@ void DPExpectLittleDiaWindow(NSRect frame, NSDictionary *noted, void (^missed)(v
     });
 }
 
-BOOL DPIsLittleDiaWindow(NSWindow *window) { return window && [DPGet(window, &DPLittleKey) boolValue]; }
+BOOL DPIsLittleDiaWindow(NSWindow *window) { return DPLittleState(window).phase >= DPLittleAwaitingPage; }
 
 id DPLittleDiaPage(NSWindow *window) {
-    id page = DPGet(window, &DPPageKey);
+    id page = DPLittleState(window).page;
     BOOL usable = [page respondsToSelector:@selector(url)] && [page respondsToSelector:@selector(title)]
         && [page respondsToSelector:@selector(canGoBack)] && [page respondsToSelector:@selector(canGoForward)];
     return usable ? page : nil;
 }
 
-NSString *DPLittleDiaProfileName(NSWindow *window) { return DPGet(DPGet(window, &DPPageKey), &DPProfileKey); }
+NSString *DPLittleDiaProfileName(NSWindow *window) { return DPGet(DPLittleState(window).page, &DPProfileKey); }
 
 static NSString *DPProfileNameOf(id browser) {
     id context = [browser respondsToSelector:@selector(context)] ? DPMsg(browser, @selector(context)) : nil;
@@ -89,7 +116,8 @@ static void DPSetChrome(NSWindow *window, BOOL little) {
 
 // DPClaim makes the window key before Chromium adds its page view, so focus it explicitly.
 static void DPFocusPage(NSWindow *window) {
-    if (!DPLittleDia.on || !DPIsLittleDiaWindow(window) || DPGet(window, &DPPromotedKey) || !window.isKeyWindow) return;
+    DPLittleWindowPhase phase = DPLittleState(window).phase;
+    if (!DPLittleDia.on || (phase != DPLittleAwaitingPage && phase != DPLittleActive) || !window.isKeyWindow) return;
     if (window.firstResponder && window.firstResponder != window) return;
     NSView *page = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaRenderWidget) && !view.isHiddenOrHasHiddenAncestor; });
     if (page) [window makeFirstResponder:page];
@@ -114,27 +142,27 @@ static BOOL DPPairRequest(NSUInteger *request, NSUInteger *page) {
 }
 
 static void DPClaim(NSWindow *window) {
-    if (!window || !DPIsKind(window, DPDiaPopupWindow) || DPGet(window, &DPLittleKey) || DPGet(window, &DPNotLittleKey) || !DPExpected.count) return;
+    if (!window || !DPIsKind(window, DPDiaPopupWindow) || DPLittleState(window).phase != DPLittleUnclassified || !DPExpected.count) return;
     NSUInteger at = 0, pageAt = NSNotFound;
     if (DPPendingPages.count && !DPPairRequest(&at, &pageAt)) {
-        DPSet(window, &DPNotLittleKey, @YES);
+        DPLittleClassify(window, DPLittleOrdinary);
         return;
     }
     NSDictionary *link = DPExpected[at], *noted = link[@"noted"];
     [DPExpected removeObjectAtIndex:at];
-    DPSet(window, &DPLittleKey, @YES);
-    if ([noted[@"source"] intValue]) DPSet(window, &DPSourceKey, noted[@"source"]);
+    DPLittleWindow *state = DPLittleClassify(window, DPLittleAwaitingPage);
+    state.source = [noted[@"source"] intValue];
     if (pageAt != NSNotFound) {
         DPSetLittlePage(window, DPPendingPages[pageAt]);
         [DPPendingPages removeObjectAtIndex:pageAt];
     } else {
-        DPSet(window, &DPAwaitedKey, link[@"key"]);
+        state.awaitedAddress = link[@"key"];
         [DPWindowsAwaitingPage addPointer:(__bridge void *)window];
     }
     // Discard unmatched pending pages so later popups don't inherit a non-Little-Dia page.
     if (!DPExpected.count) [DPPendingPages removeAllObjects];
     NSRect frame = [link[@"frame"] rectValue];
-    DPSet(window, &DPOpenedKey, link[@"frame"]);
+    state.openedFrame = link[@"frame"];
     [window setFrame:frame display:YES];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -143,7 +171,7 @@ static void DPClaim(NSWindow *window) {
     __weak NSWindow *weakWindow = window;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         NSWindow *w = weakWindow;
-        if (!DPLittleDia.on || !w || w.miniaturized || DPGet(w, &DPPromotedKey) || DPGet(w, &DPClosedKey)) return;
+        if (!DPLittleDia.on || !w || w.miniaturized || DPLittleState(w).phase >= DPLittlePromoted) return;
         [w setFrame:frame display:YES];
         DPRestoreStack(w, noted);
         DPFocusPage(w);
@@ -163,7 +191,8 @@ static void DPBrowser_didCreate(id self, SEL _cmd, id browser, id page, BOOL act
     NSString *found = DPPageAddress(page);
     for (NSUInteger i = 0; i < DPWindowsAwaitingPage.count; i++) {
         NSWindow *window = (__bridge NSWindow *)[DPWindowsAwaitingPage pointerAtIndex:i];
-        if (!DPCouldBe(DPGet(window, &DPAwaitedKey), found)) continue;
+        DPLittleWindow *state = DPLittleState(window);
+        if (state.phase != DPLittleAwaitingPage || !DPCouldBe(state.awaitedAddress, found)) continue;
         [DPWindowsAwaitingPage removePointerAtIndex:i];
         DPSetLittlePage(window, page);
         return DPRefreshLittleDiaWindows();
@@ -175,7 +204,7 @@ static void DPPopupBar_viewDidMoveToWindow(NSView *self, SEL _cmd) {
     DPCallOriginal(DPPopupBar_viewDidMoveToWindow, self);
     if (!self.window) return;
     if (DPLittleDia.on && DPExpected.count) DPClaim(self.window);
-    else if (!DPGet(self.window, &DPLittleKey)) DPSet(self.window, &DPNotLittleKey, @YES);
+    else if (DPLittleState(self.window).phase == DPLittleUnclassified) DPLittleClassify(self.window, DPLittleOrdinary);
 }
 
 static void DPPage_viewDidMoveToWindow(NSView *self, SEL _cmd) {
@@ -190,7 +219,7 @@ static void DPPage_viewDidMoveToWindow(NSView *self, SEL _cmd) {
 static BOOL DPStaysInLittleDia(id page, NSInteger disposition) {
     if (!page || disposition != DPForegroundTab || (NSEvent.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift))) return NO;
     NSWindow *window = [DPLittleWindowsByPage objectForKey:page];
-    return DPIsLittleDiaWindow(window) && DPLittleDiaPage(window) == page;
+    return DPLittleState(window).phase == DPLittleActive && DPLittleDiaPage(window) == page;
 }
 
 @interface DPStayingLink : NSProxy
@@ -214,7 +243,10 @@ static NSInteger DPPage_decidePolicy(id self, SEL _cmd, id page, id action) {
     return DPCallOriginal(DPPage_decidePolicy, self, page, staying);
 }
 
-void DPPromoteLittleDiaWindow(NSWindow *window) { DPSet(window, &DPPromotedKey, @YES); }
+void DPPromoteLittleDiaWindow(NSWindow *window) {
+    DPLittleWindow *state = DPLittleState(window);
+    if (state.phase == DPLittleAwaitingPage || state.phase == DPLittleActive) state.phase = DPLittlePromoted;
+}
 
 static void DPShowMainWindow(void) {
     for (NSWindow *window in NSApp.orderedWindows)
@@ -232,18 +264,25 @@ void DPRefreshLittleDiaWindows(void) {
 }
 
 static void DPRememberFrame(NSWindow *window) {
-    NSValue *opened = DPGet(window, &DPOpenedKey);
+    NSValue *opened = DPLittleState(window).openedFrame;
     if (!opened || NSEqualRects(window.frame, opened.rectValue) || (window.styleMask & NSWindowStyleMaskFullScreen)) return;
     DPSaveLittleDiaFrame(window.frame);
 }
 
 static void DPWindowWillClose(NSWindow *window) {
-    if (!DPIsLittleDiaWindow(window)) return;
-    DPSet(window, &DPClosedKey, @YES);
+    DPLittleWindow *state = DPLittleState(window);
+    if (state.phase < DPLittleAwaitingPage || state.phase == DPLittleClosed) return;
+    BOOL promoted = state.phase == DPLittlePromoted;
+    state.phase = DPLittleClosed;
+    for (NSUInteger i = 0; i < DPWindowsAwaitingPage.count; i++) {
+        if ([DPWindowsAwaitingPage pointerAtIndex:i] != (__bridge void *)window) continue;
+        [DPWindowsAwaitingPage removePointerAtIndex:i];
+        break;
+    }
     if (!DPLittleDia.on) return;
     if (DPLittleDiaRemember.on) DPRememberFrame(window);
-    pid_t source = [DPGet(window, &DPSourceKey) intValue];
-    BOOL key = window.isKeyWindow, promoted = [DPGet(window, &DPPromotedKey) boolValue];
+    pid_t source = state.source;
+    BOOL key = window.isKeyWindow;
     NSArray<NSDictionary *> *stack = DPWindowStack();
     dispatch_async(dispatch_get_main_queue(), ^{
         if (promoted) {
@@ -267,7 +306,8 @@ void DPInstallLittleDiaWindows(void) {
     [center addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         if (!DPLittleDia.on) return;
         if (DPExpected.count) DPClaim(note.object);
-        else if (DPIsKind(note.object, DPDiaPopupWindow) && !DPGet(note.object, &DPLittleKey)) DPSet(note.object, &DPNotLittleKey, @YES);
+        else if (DPIsKind(note.object, DPDiaPopupWindow) && DPLittleState(note.object).phase == DPLittleUnclassified)
+            DPLittleClassify(note.object, DPLittleOrdinary);
         DPFocusPage(note.object);
     }];
     [center addObserverForName:NSWindowWillCloseNotification object:nil queue:nil usingBlock:^(NSNotification *note) { DPWindowWillClose(note.object); }];

@@ -9,11 +9,17 @@
 static const NSUInteger DPBridgeInputLimit = 64 * 1024, DPBridgeOutputLimit = 16 * 1024 * 1024;
 static const NSUInteger DPBridgeClientLimit = 16;
 
+typedef NS_ENUM(NSUInteger, DPBridgeClientPhase) {
+    DPBridgeClientReading, DPBridgeClientProcessing, DPBridgeClientProcessingAtEOF, DPBridgeClientDraining, DPBridgeClientClosed,
+};
+
 @interface DPBridgeClient : NSObject
 @property(nonatomic, strong) dispatch_io_t channel;
 @property(nonatomic, strong) NSMutableData *input;
 @property(nonatomic) NSUInteger pendingBytes;
-@property(nonatomic) BOOL processing, inputEnded, trusted;
+@property(nonatomic) DPBridgeClientPhase phase;
+@property(nonatomic) NSObject *currentRequest;
+@property(nonatomic) BOOL trusted;
 @end
 
 @implementation DPBridgeClient
@@ -49,11 +55,17 @@ static DPBridgeRequest DPBridgeHandleRequest;
 static void (^DPBridgeCountChanged)(NSUInteger);
 
 static void DPBridgeDrop(DPBridgeClient *client) {
-    if (![DPBridgeClients containsObject:client]) return;
+    if (client.phase == DPBridgeClientClosed) return;
+    client.phase = DPBridgeClientClosed;
+    client.currentRequest = nil;
     [DPBridgeClients removeObject:client];
     dispatch_io_close(client.channel, DISPATCH_IO_STOP);
     client.channel = nil;
     DPBridgeCountChanged(DPBridgeClients.count);
+}
+
+static void DPBridgeDropIfFinished(DPBridgeClient *client) {
+    if (client.phase == DPBridgeClientDraining && !client.pendingBytes && !client.input.length) DPBridgeDrop(client);
 }
 
 static void DPBridgeWrite(DPBridgeClient *client, NSDictionary *frame) {
@@ -64,34 +76,38 @@ static void DPBridgeWrite(DPBridgeClient *client, NSDictionary *frame) {
     client.pendingBytes += size;
     dispatch_data_t bytes = dispatch_data_create(data.bytes, size, DPBridgeQueue, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     dispatch_io_write(client.channel, 0, bytes, DPBridgeQueue, ^(bool done, dispatch_data_t remaining, int error) {
-        if (done) client.pendingBytes -= size;
-        if (error || (done && client.inputEnded && !client.processing && !client.pendingBytes && !client.input.length)) DPBridgeDrop(client);
+        if (error) return DPBridgeDrop(client);
+        if (!done) return;
+        client.pendingBytes -= size;
+        DPBridgeDropIfFinished(client);
     });
 }
 
 static void DPBridgeReadRequest(DPBridgeClient *client) {
-    if (client.processing) return;
+    BOOL draining = client.phase == DPBridgeClientDraining;
+    if (!draining && client.phase != DPBridgeClientReading) return;
     NSRange lineEnd = [client.input rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, client.input.length)];
     if (lineEnd.location == NSNotFound) {
-        if (client.inputEnded) {
-            client.input.length = 0;
-            if (!client.pendingBytes) DPBridgeDrop(client);
-        }
-        return;
+        if (draining) client.input.length = 0;
+        return DPBridgeDropIfFinished(client);
     }
     NSData *line = [client.input subdataWithRange:NSMakeRange(0, lineEnd.location)];
     [client.input replaceBytesInRange:NSMakeRange(0, lineEnd.location + 1) withBytes:NULL length:0];
     id request = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
     if (![request isKindOfClass:NSDictionary.class] || ![request[@"id"] isKindOfClass:NSString.class]) return DPBridgeDrop(client);
-    client.processing = YES;
+    client.phase = draining ? DPBridgeClientProcessingAtEOF : DPBridgeClientProcessing;
+    NSObject *requestIdentity = [NSObject new];
+    client.currentRequest = requestIdentity;
     NSMutableDictionary *stamped = [request mutableCopy];
     stamped[DPBridgeTrustedKey] = @(client.trusted);
     DPBridgeHandleRequest(stamped, ^(NSDictionary *response) {
         dispatch_async(DPBridgeQueue, ^{
-            if (![DPBridgeClients containsObject:client]) return;
+            if (client.currentRequest != requestIdentity) return;
             DPBridgeWrite(client, response);
-            client.processing = NO;
-            if (client.channel) DPBridgeReadRequest(client);
+            if (client.phase == DPBridgeClientClosed) return;
+            client.currentRequest = nil;
+            client.phase = client.phase == DPBridgeClientProcessingAtEOF ? DPBridgeClientDraining : DPBridgeClientReading;
+            DPBridgeReadRequest(client);
         });
     });
 }
@@ -115,10 +131,12 @@ static void DPBridgeAcceptClients(int listener) {
         DPBridgeCountChanged(DPBridgeClients.count);
         dispatch_io_set_low_water(client.channel, 1);
         dispatch_io_read(client.channel, 0, SIZE_MAX, DPBridgeQueue, ^(bool done, dispatch_data_t data, int error) {
-            if (![DPBridgeClients containsObject:client]) return;
+            if (client.phase == DPBridgeClientClosed) return;
             size_t size = data ? dispatch_data_get_size(data) : 0;
             if (error || size > DPBridgeInputLimit - client.input.length) return DPBridgeDrop(client);
-            client.inputEnded = done;
+            if (done) {
+                client.phase = client.phase == DPBridgeClientProcessing ? DPBridgeClientProcessingAtEOF : DPBridgeClientDraining;
+            }
             if (size) {
                 dispatch_data_apply(data, ^bool(dispatch_data_t region, size_t offset, const void *buffer, size_t length) {
                     [client.input appendBytes:buffer length:length];

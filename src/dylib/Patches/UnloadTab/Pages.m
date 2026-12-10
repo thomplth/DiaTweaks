@@ -18,9 +18,50 @@
 
 enum { DPPageVisible = 2 };
 
-static NSHashTable *DPPages, *DPDiscarded, *DPUnloadOnHide;
+typedef NS_ENUM(NSUInteger, DPPagePhase) { DPPageLive, DPPageWaitingToHide, DPPageWaitingToDiscard, DPPageDiscarded };
+static char DPPageLoadingContext;
+
+@interface DPPageRecord : NSObject
+@property (nonatomic) DPPagePhase phase;
+@property (nonatomic) NSUInteger request;
+@property (nonatomic, weak) NSWindow *window;
+@property (nonatomic, copy) NSString *paneID;
+@property (nonatomic, weak) id observedPage;
+- (void)markDiscarded:(id)page;
+@end
+
+@implementation DPPageRecord
+@synthesize phase = _phase;
+
+- (void)stopWatchingReload {
+    [self.observedPage removeObserver:self forKeyPath:@"isLoading" context:&DPPageLoadingContext];
+    self.observedPage = nil;
+}
+
+- (void)setPhase:(DPPagePhase)phase {
+    if (_phase == DPPageDiscarded && phase != DPPageDiscarded) [self stopWatchingReload];
+    _phase = phase;
+}
+
+- (void)markDiscarded:(id)page {
+    if (_phase == DPPageDiscarded) return;
+    _phase = DPPageDiscarded;
+    if ([page respondsToSelector:@selector(isLoading)]) {
+        [page addObserver:self forKeyPath:@"isLoading" options:NSKeyValueObservingOptionNew context:&DPPageLoadingContext];
+        self.observedPage = page;
+    }
+}
+
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (context != &DPPageLoadingContext) return [super observeValueForKeyPath:path ofObject:object change:change context:context];
+    if ([change[NSKeyValueChangeNewKey] boolValue]) self.phase = DPPageLive;
+}
+
+- (void)dealloc { [self stopWatchingReload]; }
+@end
+
+static NSMapTable<id, DPPageRecord *> *DPPages;
 static NSMapTable<NSWindow *, NSMapTable<NSString *, id> *> *DPPanePages;
-static NSMapTable<id, NSString *> *DPPagePaneID;
 
 static void DPForgetPage(id page);
 
@@ -54,8 +95,17 @@ static BOOL DPIsNonTabPage(id page) {
     return view.window != nil && !sawPane;
 }
 
+static void DPClearPagePane(id page, DPPageRecord *record) {
+    if (!record.paneID || !record.window) return;
+    NSMapTable *byPane = [DPPanePages objectForKey:record.window];
+    if ([byPane objectForKey:record.paneID] == page) [byPane removeObjectForKey:record.paneID];
+    record.window = nil;
+    record.paneID = nil;
+}
+
 static BOOL DPRecordPagePane(id page) {
-    if (!page || ![page respondsToSelector:@selector(nativeView)]) return NO;
+    DPPageRecord *record = page ? [DPPages objectForKey:page] : nil;
+    if (!record || ![page respondsToSelector:@selector(nativeView)]) return NO;
     if (DPIsNonTabPage(page)) {
         DPForgetPage(page);
         return NO;
@@ -72,39 +122,35 @@ static BOOL DPRecordPagePane(id page) {
     }
     NSString *paneID = pane ? DPUUIDsIn([DPSwiftValue(pane, @"contentPaneID") description]).firstObject : nil;
     if (!paneID) return NO;
+    if (record.window != view.window || ![record.paneID isEqualToString:paneID]) DPClearPagePane(page, record);
     NSMapTable<NSString *, id> *byPane = [DPPanePages objectForKey:view.window];
     if (!byPane) [DPPanePages setObject:(byPane = [NSMapTable strongToWeakObjectsMapTable]) forKey:view.window];
     [byPane setObject:page forKey:paneID];
-    [DPPagePaneID setObject:paneID forKey:page];
+    record.window = view.window;
+    record.paneID = paneID;
     return YES;
 }
 
 void DPRecordVisiblePanePages(void) {
-    for (id page in DPPages.allObjects) DPRecordPagePane(page);
+    for (id page in DPPages.keyEnumerator.allObjects) DPRecordPagePane(page);
 }
 
 static void DPForgetPage(id page) {
     if (!page) return;
-    [DPPages removeObject:page];
-    [DPDiscarded removeObject:page];
-    [DPUnloadOnHide removeObject:page];
-    NSString *paneID = [DPPagePaneID objectForKey:page];
-    [DPPagePaneID removeObjectForKey:page];
-    if (!paneID) return;
-    for (NSWindow *window in DPPanePages.keyEnumerator.allObjects) {
-        NSMapTable<NSString *, id> *byPane = [DPPanePages objectForKey:window];
-        if ([byPane objectForKey:paneID] == page) [byPane removeObjectForKey:paneID];
-    }
+    DPPageRecord *record = [DPPages objectForKey:page];
+    DPClearPagePane(page, record);
+    record.phase = DPPageLive;
+    [DPPages removeObjectForKey:page];
 }
 
 id DPPageForPane(NSWindow *window, NSString *contentID) {
     if (!contentID) return nil;
     id local = window ? [[DPPanePages objectForKey:window] objectForKey:contentID] : nil;
-    if (local && [DPPages containsObject:local]) return local;
+    if (local && [DPPages objectForKey:local]) return local;
     id found = nil;
     for (NSWindow *other in DPPanePages.keyEnumerator.allObjects) {
         id candidate = [[DPPanePages objectForKey:other] objectForKey:contentID];
-        if (!candidate || ![DPPages containsObject:candidate] || candidate == found) continue;
+        if (!candidate || ![DPPages objectForKey:candidate] || candidate == found) continue;
         if (found) return nil;
         found = candidate;
     }
@@ -166,14 +212,14 @@ static BOOL DPIsAuxiliaryPage(id page) {
 
 static id DPPageAt(NSURL *url, NSString *contentID) {
     id found = nil;
-    for (id page in DPPages.allObjects) {
+    for (id page in DPPages.keyEnumerator.allObjects) {
         if (DPIsNonTabPage(page)) {
             DPForgetPage(page);
             continue;
         }
         if (![DPValueForKey(page, @"url") isEqual:url]) continue;
         if (DPIsAuxiliaryPage(page)) continue;
-        NSString *owner = [DPPagePaneID objectForKey:page];
+        NSString *owner = [DPPages objectForKey:page].paneID;
         if (contentID && owner && ![owner isEqualToString:contentID]) continue;
         if (found) return nil;
         found = page;
@@ -193,27 +239,30 @@ id DPPageByURL(NSString *tabID, NSString *contentID, NSURL *url) {
     return sharing.count == 1 && [sharing containsObject:tabID] ? DPPageAt(url, contentID) : nil;
 }
 
-BOOL DPPageIsDiscarded(id page) { return page && [DPDiscarded containsObject:page]; }
+BOOL DPPageIsDiscarded(id page) { return page && [DPPages objectForKey:page].phase == DPPageDiscarded; }
 
 BOOL DPPageIsVisible(id page) {
     return page && [page respondsToSelector:@selector(visibility)]
         && ((NSInteger (*)(id, SEL))objc_msgSend)(page, @selector(visibility)) == DPPageVisible;
 }
 
-BOOL DPPageIsTracked(id page) { return page && [DPPages containsObject:page] && !DPIsNonTabPage(page); }
+BOOL DPPageIsTracked(id page) { return page && [DPPages objectForKey:page] && !DPIsNonTabPage(page); }
 
 void DPUnloadPage(id page, id before) {
-    if (!page || ![DPPages containsObject:page] || DPPageIsDiscarded(page)) return;
+    DPPageRecord *record = page ? [DPPages objectForKey:page] : nil;
+    if (!record || record.phase == DPPageDiscarded) return;
     if (!before) {
-        if (!DPPageIsVisible(page) && [page respondsToSelector:@selector(discard)]) [page performSelector:@selector(discard)];
+        if (!DPPageIsVisible(page) && [page respondsToSelector:@selector(discard)]) {
+            record.phase = DPPageLive;
+            [page performSelector:@selector(discard)];
+        }
         return;
     }
-    [DPUnloadOnHide addObject:page];
+    record.phase = DPPageWaitingToHide;
+    NSUInteger request = ++record.request;
     DPFocusTab(before);
-    __weak id weakPage = page;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        id shown = weakPage;
-        if (shown) [DPUnloadOnHide removeObject:shown];
+        if (record.request == request && record.phase == DPPageWaitingToHide) record.phase = DPPageLive;
     });
 }
 
@@ -221,39 +270,40 @@ static void DPPage_setVisibility(id self, SEL _cmd, NSInteger visibility) {
     if ([self respondsToSelector:@selector(visibility)] && [self respondsToSelector:@selector(discard)]) {
         if (DPIsNonTabPage(self)) DPForgetPage(self);
         else {
-            [DPPages addObject:self];
+            if (![DPPages objectForKey:self]) [DPPages setObject:[DPPageRecord new] forKey:self];
             DPRecordPagePane(self);
         }
     }
     DPCallOriginal(DPPage_setVisibility, self, visibility);
-    if (![DPPages containsObject:self]) return;
+    DPPageRecord *record = [DPPages objectForKey:self];
+    if (!record) return;
     if (DPIsNonTabPage(self)) return DPForgetPage(self);
     BOOL recorded = DPRecordPagePane(self);
-    if (![DPPages containsObject:self]) return;
     if (visibility == DPPageVisible) {
-        [DPDiscarded removeObject:self];
+        if (record.phase != DPPageWaitingToHide) record.phase = DPPageLive;
         if (!recorded && DPUnloadTab.on) {
             __weak id weakSelf = self;
             dispatch_async(dispatch_get_main_queue(), ^{ if (weakSelf) DPRecordPagePane(weakSelf); });
         }
-    } else if ([DPUnloadOnHide containsObject:self]) {
-        [DPUnloadOnHide removeObject:self];
-        if (DPUnloadTab.on) {
-            __weak id weakSelf = self;
-            // Chromium declines a discard requested right after the page is hidden.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                id page = weakSelf;
-                if (DPUnloadTab.on && page && [DPPages containsObject:page] && !DPPageIsVisible(page) && !DPPageIsDiscarded(page))
-                    [page performSelector:@selector(discard)];
-            });
-        }
+    } else if (record.phase == DPPageWaitingToHide) {
+        record.phase = DPPageWaitingToDiscard;
+        NSUInteger request = record.request;
+        __weak id weakSelf = self;
+        // Chromium declines a discard requested right after the page is hidden.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (record.request != request || record.phase != DPPageWaitingToDiscard) return;
+            record.phase = DPPageLive;
+            id page = weakSelf;
+            if (DPUnloadTab.on && page && [DPPages objectForKey:page] == record && !DPPageIsVisible(page) && !DPIsNonTabPage(page))
+                [page performSelector:@selector(discard)];
+        });
     }
 }
 
 // Discard can be declined (e.g. playing audio), so only the finalize callback marks it unloaded.
 static void DPWebContent_finalizeDiscard(id self, SEL _cmd, id page, BOOL discarded) {
     DPCallOriginal(DPWebContent_finalizeDiscard, self, page, discarded);
-    if (discarded && page) [DPDiscarded addObject:page];
+    if (discarded && page) [[DPPages objectForKey:page] markDiscarded:page];
 }
 
 static void DPWebContent_didClose(id self, SEL _cmd, id page, id sessionID) {
@@ -263,11 +313,8 @@ static void DPWebContent_didClose(id self, SEL _cmd, id page, id sessionID) {
 }
 
 void DPInstallUnloadPages(void) {
-    DPPages = [NSHashTable weakObjectsHashTable];
-    DPDiscarded = [NSHashTable weakObjectsHashTable];
-    DPUnloadOnHide = [NSHashTable weakObjectsHashTable];
+    DPPages = [NSMapTable weakToStrongObjectsMapTable];
     DPPanePages = [NSMapTable weakToStrongObjectsMapTable];
-    DPPagePaneID = [NSMapTable weakToStrongObjectsMapTable];
     DPHook(DPDiaWebContents, @selector(setVisibility:), (IMP)DPPage_setVisibility);
     DPOnLaunch(^{
         DPHook(DPDiaWebContent, @selector(webContents:finalizeDiscardRequest:), (IMP)DPWebContent_finalizeDiscard);

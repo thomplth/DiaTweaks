@@ -1,9 +1,11 @@
 use std::{
-    fs,
+    fs::{self, File, OpenOptions},
+    io::ErrorKind,
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::{
     child::OnInterrupt,
@@ -14,41 +16,66 @@ use crate::{
     ui::{self, Ui},
 };
 
-// Stash staged-update markers while quitting Dia so DPInstallOnQuit doesn't spawn a racing `diapatch apply`.
-struct StagedMarkers(Vec<(PathBuf, PathBuf)>);
+fn reserve_staged_updates(env: &Env) -> Result<File> {
+    reserve_file(env, ".restore.lock")
+}
 
-impl StagedMarkers {
-    fn stash(support: &Path) -> Self {
-        let mut stashed = Vec::new();
-        for (rel, tmp) in [
-            ("staged/ready", "staged/.ready.restore"),
-            (
-                "staged/DiaTweaks/release.plist",
-                "staged/DiaTweaks/.release.plist.restore",
-            ),
-        ] {
-            let src = support.join(rel);
-            let dst = support.join(tmp);
-            // A restore that was killed leaves the marker stashed; put it back so this run owns it again.
-            if !src.exists() && dst.exists() && fs::rename(&dst, &src).is_err() {
-                continue;
+fn reserve_file(env: &Env, name: &str) -> Result<File> {
+    let path = env.support.join(name);
+    env.check_yours(&path)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .context("Couldn't reserve staged updates for the restore")?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        bail!("Couldn't reserve staged updates. Wait for any update already installing, then try again.");
+    }
+    Ok(file)
+}
+
+struct ParkedStage {
+    staged: PathBuf,
+    parked: PathBuf,
+}
+
+impl ParkedStage {
+    fn park(support: &Path) -> Result<Option<Self>> {
+        let staged = support.join("staged");
+        let parked = support.join(".restore-staged");
+        if parked.try_exists()? {
+            if staged.try_exists()? {
+                bail!(
+                    "An interrupted restore left updates in {} and {}.",
+                    parked.display(),
+                    staged.display()
+                );
             }
-            if fs::rename(&src, &dst).is_ok() {
-                stashed.push((src, dst));
+        } else if let Err(error) = fs::rename(&staged, &parked) {
+            if error.kind() == ErrorKind::NotFound {
+                return Ok(None);
             }
+            return Err(error).context("Couldn't park staged updates for the restore");
         }
-        Self(stashed)
+        Ok(Some(Self { staged, parked }))
     }
 
-    fn restore(self) {
-        for (src, dst) in self.0 {
-            let _ = fs::rename(dst, src);
-        }
-    }
-
-    fn discard(self) {
-        for (_, dst) in self.0 {
-            let _ = fs::remove_file(dst);
+    fn finish(self, restored: bool) -> Result<()> {
+        if restored {
+            match fs::remove_dir_all(&self.parked) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                result => result.context("Couldn't remove the parked updates after restoring Dia"),
+            }
+        } else {
+            fs::rename(&self.parked, &self.staged).with_context(|| {
+                format!(
+                    "Couldn't return the parked updates from {}",
+                    self.parked.display()
+                )
+            })
         }
     }
 }
@@ -95,29 +122,51 @@ pub fn run(env: &Env, ui: &Ui, mut purge: bool) -> Result<()> {
     let _lock = lock::acquire(env, ui)?;
 
     let spinner = ui.spinner("Restoring the original Dia");
+    let _restoring = spinner.check(reserve_staged_updates(env))?;
+    let installer = spinner.check(reserve_file(env, "diapatch.log"))?;
+    let parked = spinner.check(ParkedStage::park(&env.support))?;
     let was_running = dia::is_running(&env.app);
-    if was_running {
-        let markers = StagedMarkers::stash(&env.support);
-        if let Err(err) = dia::quit(&env.app) {
-            markers.restore();
-            return Err(spinner.fail(err));
+    let result = (|| {
+        if was_running {
+            dia::quit(&env.app)?;
         }
-        markers.discard();
+        drop(installer);
+        let mut args = vec!["uninstall"];
+        if was_running {
+            args.push("--relaunch");
+        }
+        if purge {
+            args.push("--purge");
+        }
+        let done = diapatch.run(
+            &args,
+            OnInterrupt::Finish("Finishing so Dia isn't left half-restored…"),
+            &spinner,
+        )?;
+        if !done.status.success() {
+            return Err(done.failure("Couldn't restore Dia:", 5, &env.support));
+        }
+        Ok(())
+    })();
+    if let Some(parked) = parked {
+        if let Err(error) = parked.finish(result.is_ok()) {
+            return Err(spinner.fail(match result {
+                Ok(()) => error,
+                Err(restore) => restore.context(format!("{error:#}")),
+            }));
+        }
     }
-    let mut args = vec!["uninstall"];
-    if was_running {
-        args.push("--relaunch");
-    }
+    spinner.check(result)?;
     if purge {
-        args.push("--purge");
-    }
-    let done = spinner.check(diapatch.run(
-        &args,
-        OnInterrupt::Finish("Finishing so Dia isn't left half-restored…"),
-        &spinner,
-    ))?;
-    if !done.status.success() {
-        return Err(spinner.fail(done.failure("Couldn't restore Dia:", 5, &env.support)));
+        match fs::remove_dir(&env.support) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
+                ) => {}
+            result => spinner
+                .check(result.context("Couldn't remove the empty DiaTweaks support directory"))?,
+        }
     }
     let label = match dia::version_of(&env.app) {
         Some(version) => format!("the original Dia {version}"),
@@ -141,40 +190,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn staged_markers_stash_restores_on_cancel_and_discards_on_quit() {
+    fn restore_reserves_the_updates_until_it_finishes() {
         let dir = tempfile::tempdir().unwrap();
-        let ready = dir.path().join("staged/ready");
-        let tweaks = dir.path().join("staged/DiaTweaks/release.plist");
-        fs::create_dir_all(tweaks.parent().unwrap()).unwrap();
-        fs::write(&ready, "12345").unwrap();
-        fs::write(&tweaks, "plist").unwrap();
-
-        let stashed = StagedMarkers::stash(dir.path());
-        assert!(!ready.exists());
-        assert!(!tweaks.exists());
-        stashed.restore();
-        assert_eq!(fs::read_to_string(&ready).unwrap(), "12345");
-        assert_eq!(fs::read_to_string(&tweaks).unwrap(), "plist");
-
-        let stashed = StagedMarkers::stash(dir.path());
-        stashed.discard();
-        assert!(!ready.exists());
-        assert!(!tweaks.exists());
-        assert!(!dir.path().join("staged/.ready.restore").exists());
-        assert!(!dir
-            .path()
-            .join("staged/DiaTweaks/.release.plist.restore")
-            .exists());
-
-        // A restore that died before it could put its marker back leaves only the .restore copy.
-        fs::write(dir.path().join("staged/.ready.restore"), "98765").unwrap();
-        let stashed = StagedMarkers::stash(dir.path());
-        stashed.restore();
-        assert_eq!(fs::read_to_string(&ready).unwrap(), "98765");
-        assert!(!dir.path().join("staged/.ready.restore").exists());
-
-        let stashed = StagedMarkers::stash(dir.path());
-        stashed.discard();
-        assert!(!ready.exists() && !dir.path().join("staged/.ready.restore").exists());
+        let env = Env::at(dir.path());
+        let restoring = reserve_staged_updates(&env).unwrap();
+        let update = OpenOptions::new()
+            .read(true)
+            .open(dir.path().join(".restore.lock"))
+            .unwrap();
+        let try_shared =
+            || unsafe { libc::flock(update.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+        assert_eq!(try_shared(), -1);
+        drop(restoring);
+        assert_eq!(try_shared(), 0);
     }
 }

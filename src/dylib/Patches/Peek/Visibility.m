@@ -44,7 +44,7 @@ void DPPeekWatchPane(DPPeekCard *peek, NSView *pane) {
 - (void)setOriginVisible:(BOOL)visible {
     NSWindow *window = self.window ?: self.originWindow;
     NSView *root = window.contentView;
-    if (!root || (visible && self.closing)) return;
+    if (!root || self.closing) return;
     if (visible && !self.isHiddenOrHasHiddenAncestor && self.window == window) return;
     if (!visible && self.hidden && self.superview == root) return;
 
@@ -65,6 +65,7 @@ void DPPeekWatchPane(DPPeekCard *peek, NSView *pane) {
         DPPeekResetControlHints(self.controls);
         self.parkedFrame = rootFrame;
         DPWithoutAnimation(^{
+            self.phase = DPPeekCardParked;
             self.hidden = YES;
             // Keep the hosted view mounted in the window even if Dia removes the old tab's container.
             if (previous != root) {
@@ -94,9 +95,10 @@ void DPPeekWatchPane(DPPeekCard *peek, NSView *pane) {
         self.autoresizingMask = pane ? NSViewNotSizable : NSViewWidthSizable | NSViewHeightSizable;
         DPPeekWatchPane(self, pane);
         [self stopMotion];
-        if (self.card.alphaValue == 0) self.card.alphaValue = self.dim.alphaValue = self.controls.alphaValue = 1;
+        self.card.alphaValue = self.dim.alphaValue = self.controls.alphaValue = 1;
         self.needsLayout = YES;
         [self layoutSubtreeIfNeeded];
+        self.phase = DPPeekCardShown;
         self.hidden = NO;
     });
     [window resetCursorRects];

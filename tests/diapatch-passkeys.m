@@ -164,12 +164,12 @@ static NSData *helperMessage(NSUInteger length) {
 }
 
 static NSArray *readHelperStream(NSData *stream, NSUInteger reads) {
-    gFromHelper = fmemopen((void *)stream.bytes, stream.length, "r");
-    NSCAssert(gFromHelper != NULL, @"fmemopen failed");
+    gHelper.from = fmemopen((void *)stream.bytes, stream.length, "r");
+    NSCAssert(gHelper.from != NULL, @"fmemopen failed");
     NSMutableArray *replies = [NSMutableArray array];
     for (NSUInteger i = 0; i < reads; i++) [replies addObject:readFromHelper() ?: NSNull.null];
-    fclose(gFromHelper);
-    gFromHelper = NULL;
+    fclose(gHelper.from);
+    gHelper.from = NULL;
     return replies;
 }
 
@@ -303,6 +303,60 @@ static void testPasskeyHostErrorPathsAndFDCleanup(void) {
               @"cancelled while waiting on lock must exit cleanly without fd leak (code=%d leaked=%d reply=%@)", code, leaked, reply);
 
     [fm removeItemAtPath:root error:nil];
+}
+
+static void testCancelBeforeTheHelperRegistersStillKillsAHelperThatIgnoresTerm(void) {
+    pid_t helper = fork();
+    if (helper == 0) {
+        signal(SIGTERM, SIG_IGN);
+        for (;;) pause();
+    }
+    usleep(100000);
+    cancelHelper();
+    registerHelper(helper);
+    int status = 0;
+    pid_t reaped = 0;
+    for (int i = 0; i < 60 && !reaped; i++) {
+        reaped = waitpid(helper, &status, WNOHANG);
+        if (!reaped) usleep(100000);
+    }
+    if (!reaped) {
+        kill(helper, SIGKILL);
+        waitpid(helper, NULL, 0);
+    }
+    pthread_mutex_lock(&gHelperLock);
+    gHelper = (DPPasskeyHelper){0};
+    pthread_mutex_unlock(&gHelperLock);
+    NSCAssert(reaped == helper && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+              @"a request cancelled before its helper registers escalates to SIGKILL (reaped=%d)", reaped);
+}
+
+static void testARejectedConnectionIsNeverTakenForTheHelper(void) {
+    NSString *path = [NSString stringWithFormat:@"/tmp/dp-accept-%d.sock", getpid()];
+    int listener = listenAt(path);
+    NSCAssert(listener >= 0, @"listen failed");
+    pid_t dia = fork();
+    if (dia == 0) {
+        usleep(800000);
+        _exit(0);
+    }
+    pid_t stranger = fork();
+    if (stranger == 0) {
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un address = { .sun_family = AF_UNIX };
+        strlcpy(address.sun_path, path.fileSystemRepresentation, sizeof address.sun_path);
+        connect(fd, (struct sockaddr *)&address, sizeof address);
+        pause();
+        _exit(0);
+    }
+    DPHelperLaunch launch = acceptSubprocess(listener, dia);
+    BOOL strangerAlive = kill(stranger, 0) == 0;
+    kill(stranger, SIGKILL);
+    waitpid(stranger, NULL, 0);
+    close(listener);
+    unlink(path.fileSystemRepresentation);
+    NSCAssert(launch.phase == DPHelperLaunchExited && launch.accepted.pid == 0 && strangerAlive,
+              @"a connection from a process Dia didn't start is never reported as the peer");
 }
 
 static void writeInfoPlist(NSString *app, NSString *shortVersion, NSString *build) {
@@ -577,6 +631,8 @@ int main(int argc, char *argv[]) {
         testHelperMessageFraming();
         testSpawnEnvironmentOverrides();
         testPasskeyHostErrorPathsAndFDCleanup();
+        testCancelBeforeTheHelperRegistersStillKillsAHelperThatIgnoresTerm();
+        testARejectedConnectionIsNeverTakenForTheHelper();
         puts("all diapatch passkeys hardening checks passed");
     }
     return 0;

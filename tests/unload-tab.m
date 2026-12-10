@@ -77,6 +77,7 @@ static void Check(BOOL ok, NSString *msg) {
 @property (nonatomic, copy) NSURL *url;
 @property (nonatomic) NSInteger visibilityValue;
 @property (nonatomic) NSInteger discardCount;
+@property (nonatomic) BOOL isLoading;
 @property (nonatomic, copy) void (^onDiscard)(ArcWebContents *page);
 @end
 @implementation ArcWebContents
@@ -549,11 +550,41 @@ static ArcWebContents *MakePage(DPTestWindow *win, NSString *paneID, NSString *u
     return page;
 }
 
+static void TestPageStateSurvivesReloadAndMove(void) {
+    DPTestWindow *window = MakeWindow(@"WINDOW-RELOAD");
+    NSString *oldID = @"F0000000-0000-0000-0000-000000000001";
+    NSString *newID = @"F0000000-0000-0000-0000-000000000002";
+    _TtC11ContentPane15ContentPaneView *pane;
+    ArcWebContents *page = MakePage(window, oldID, @"https://reloaded.test/", 0, &pane);
+    pane.contentPaneID = newID;
+    DPRecordVisiblePanePages();
+    Check(DPPageForPane(window, oldID) == nil && DPPageForPane(window, newID) == page, @"moving a page removes its obsolete pane mapping");
+
+    _TtC3ADK18WebContentChromium *chromium = [_TtC3ADK18WebContentChromium new];
+    [chromium webContents:page finalizeDiscardRequest:YES];
+    page.isLoading = YES;
+    page.isLoading = NO;
+    Check(!DPPageIsDiscarded(page), @"a background reload makes its hidden page unloadable again");
+    [window close];
+}
+
 static DPTestScriptTab *MakeScriptTab(NSString *tabID, NSString *url) {
     DPTestScriptTab *st = [DPTestScriptTab new];
     st.tabId = tabID;
     st.URL = url;
     return st;
+}
+
+static void TestASecondUnloadGetsItsOwnDeadline(void) {
+    ArcWebContents *page = MakePage(nil, nil, @"https://rerequest.test/", 2, nil);
+    DPTestScriptTab *next = MakeScriptTab(@"next", @"https://next.test/");
+    DPUnloadPage(page, next);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.5]];
+    DPUnloadPage(page, next);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.7]];
+    [page setVisibility:0];
+    WaitPastHideUnload();
+    Check(page.discardCount == 1, @"the first unload deadline cannot cancel a newer request for the same page");
 }
 
 static void TestRegularAndSidebarPinnedTabs(_TtC3ADK18WebContentChromium *chromium) {
@@ -1476,6 +1507,8 @@ int main(void) {
         class_replaceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:), (IMP)DPStubPopUp, "B48@0:8@16{CGPoint=dd}24@40");
         DPUnloadTab.install();
         DPUnloadTab.on = YES;
+        TestPageStateSurvivesReloadAndMove();
+        TestASecondUnloadGetsItsOwnDeadline();
         _TtC3ADK18WebContentChromium *chromium = [_TtC3ADK18WebContentChromium new];
 
         DPStage("TestRegularAndSidebarPinnedTabs");

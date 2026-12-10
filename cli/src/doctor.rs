@@ -131,18 +131,61 @@ fn check_install(env: &Env, report: &mut Report) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TweaksStage {
+    Absent,
+    Building,
+    Ready,
+    Applying,
+    Finished,
+    Incomplete,
+}
+
+impl TweaksStage {
+    fn read(stage: &Path) -> Self {
+        let release = stage.join("release.plist");
+        let release = if release.exists() {
+            release
+        } else {
+            stage.join(".release.plist.restore")
+        };
+        match (stage.join(".applying").exists(), release.exists()) {
+            (true, true) => Self::Applying,
+            (true, false) => Self::Finished,
+            (false, true) => {
+                if plist::Value::from_file(&release).ok().and_then(|value| {
+                    Some(value.as_dictionary()?.get("tag")?.as_string()?.is_empty())
+                }) == Some(false)
+                {
+                    Self::Ready
+                } else {
+                    Self::Incomplete
+                }
+            }
+            (false, false) if stage.with_extension("building").exists() => Self::Building,
+            (false, false) if stage.exists() => Self::Incomplete,
+            (false, false) => Self::Absent,
+        }
+    }
+}
+
 fn check_staged(env: &Env, report: &mut Report) {
     if env.staged().exists() && !dia::staged_ready(&env.support) {
         report
             .problem("A Dia update stopped before it finished. Run `diatweaks update` to redo it.");
     }
     let tweaks = env.support.join("staged/DiaTweaks");
-    if !tweaks.join(".applying").exists() {
-        return;
-    }
-    if tweaks.join("release.plist").exists() {
-        return report
-            .problem("A DiaTweaks update stopped partway. Run `diatweaks update` to finish it.");
+    match TweaksStage::read(&tweaks) {
+        TweaksStage::Absent | TweaksStage::Ready => return,
+        TweaksStage::Building | TweaksStage::Incomplete => return report.problem(
+            "A DiaTweaks download stopped before it finished. Run `diatweaks update` to redo it.",
+        ),
+        TweaksStage::Applying => {
+            return report.problem(
+                "A DiaTweaks update stopped partway. Run `diatweaks update` to finish it.",
+            )
+        }
+        TweaksStage::Finished => {}
     }
     let log = env.support.join("diapatch.log");
     let _idle = match diapatch_idle(&log) {
@@ -158,6 +201,9 @@ fn check_staged(env: &Env, report: &mut Report) {
             ))
         }
     };
+    if TweaksStage::read(&tweaks) != TweaksStage::Finished {
+        return;
+    }
     match fs::remove_dir_all(&tweaks) {
         Ok(()) => report.fine("Cleaned up what a finished DiaTweaks update left behind."),
         Err(err) => report.problem(format_args!(
@@ -204,6 +250,37 @@ fn check_state(env: &Env, report: &Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tweak_stage_recognizes_building_ready_applying_and_finished_markers() {
+        for (files, expected) in [
+            (&[][..], TweaksStage::Absent),
+            (&["DiaTweaks.building/part"][..], TweaksStage::Building),
+            (&["DiaTweaks/part"][..], TweaksStage::Incomplete),
+            (&["DiaTweaks/release.plist"][..], TweaksStage::Ready),
+            (
+                &["DiaTweaks/.release.plist.restore"][..],
+                TweaksStage::Ready,
+            ),
+            (
+                &["DiaTweaks/.applying", "DiaTweaks/.release.plist.restore"][..],
+                TweaksStage::Applying,
+            ),
+            (&["DiaTweaks/.applying"][..], TweaksStage::Finished),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            for file in files {
+                let path = dir.path().join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, r#"<plist version="1.0"><dict><key>tag</key><string>v1.0.0</string></dict></plist>"#).unwrap();
+            }
+            assert_eq!(
+                TweaksStage::read(&dir.path().join("DiaTweaks")),
+                expected,
+                "{files:?}"
+            );
+        }
+    }
 
     #[test]
     fn staged_leftovers_are_reported_or_cleaned() {

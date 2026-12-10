@@ -12,6 +12,8 @@ void DPLoadExtension(NSString *folder) { [gLoadedExtensions addObject:folder]; }
 void DPDropExtension(NSString *folder) { [gDroppedExtensions addObject:folder]; }
 BOOL DPSavedOn(DPPatch *patch) { return NO; }
 void DPHandOffAndQuit(NSArray<NSString *> *args) {}
+void DPHandOffAfter(NSArray<NSString *> *preparation, NSArray<NSString *> *args) {}
+DPHandoff DPHandoffPhase(void) { return DPHandoffIdle; }
 BOOL DPCLITrusted(void) { return YES; }
 
 extern DPPatch DPPasskeys;
@@ -432,9 +434,15 @@ static void testICloudPasswordsTemplatesAndChromeless(void) {
     NSCAssert(DPICloudPasswords.ready(&DPICloudPasswords) == nil, @"iCloud Passwords valid after Chrome installed");
     NSCAssert([NSFileManager.defaultManager fileExistsAtPath:chromeApple], @"Apple relay migrated to Chrome folder");
     NSCAssert(![NSFileManager.defaultManager fileExistsAtPath:diaApple], @"stale Dia Apple relay removed");
+    NSCAssert([[readJSON(openPath)[@"path"] lastPathComponent] isEqual:@"OpenPasswordsHelper"],
+              @"moving the relay to Chrome restores the original OpenPasswords manifest to Dia");
+    NSString *chromeOpen = [chromeApple.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"com.openpasswords.icloud.json"];
     DPICloudPasswords.on = NO;
     DPICloudPasswords.apply(&DPICloudPasswords);
     NSCAssert(![NSFileManager.defaultManager fileExistsAtPath:chromeApple], @"Chrome Apple relay removed when off");
+    NSCAssert(![NSFileManager.defaultManager fileExistsAtPath:chromeOpen] &&
+                  [[readJSON(openPath)[@"path"] lastPathComponent] isEqual:@"OpenPasswordsHelper"],
+              @"disabling the migrated relay leaves the original manifest in its first folder");
 
     NSString *chromeDir = chromeApple.stringByDeletingLastPathComponent;
     chmod(chromeDir.fileSystemRepresentation, 0555);

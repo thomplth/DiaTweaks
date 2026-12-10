@@ -102,19 +102,42 @@ build:
 
 GROUP_TABS := $(call OBJ,$(addprefix src/dylib/Commands/GroupTabs/,Plan.m Title.m Registrable.m))
 
+SYNC_BRIDGE_JOURNAL := src/dylib/Patches/SyncBridge/Journal.m src/dylib/Patches/SyncBridge/Pending.m
+
+build/sync-bridge-journal: tests/sync-bridge-journal.m $(SYNC_BRIDGE_JOURNAL) src/dylib/Patches/SyncBridge/SyncBridge.h | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ tests/sync-bridge-journal.m $(SYNC_BRIDGE_JOURNAL)
+
+build/sync-bridge-pin-progress: tests/sync-bridge-pin-progress.m src/dylib/Patches/SyncBridge/PinProgress.m src/dylib/Patches/SyncBridge/PinProgress.h | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework Foundation -o $@ $(filter %.m,$^)
+
+build/sync-bridge-snapshot: tests/sync-bridge-snapshot.m src/dylib/Patches/SyncBridge/SnapshotPipeline.m src/dylib/Patches/SyncBridge/SyncBridge.h | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ $(filter %.m,$^)
+
+build/sync-bridge-socket: tests/sync-bridge-socket.m src/dylib/Patches/SyncBridge/Socket.m src/dylib/Patches/SyncBridge/SyncBridge.h | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework Security -o $@ tests/sync-bridge-socket.m src/dylib/Patches/SyncBridge/Socket.m
+
+build/color-new-tab-groups: tests/color-new-tab-groups.m src/dylib/Patches/ColorNewTabGroups/ColorNewTabGroups.m $(S_HOOK) $(S_MESSAGES) | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ tests/color-new-tab-groups.m $(S_HOOK) $(S_MESSAGES)
+
+build/discard-contents: tests/discard-contents.m src/dylib/Patches/DiscardInactiveTabs/Discarder.m src/dylib/Patches/DiscardInactiveTabs/DiscardPolicy.m src/dylib/Patches/DiscardInactiveTabs/DiscardInactiveTabs.h $(S_HOOK) | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ $(filter %.m %.o,$^)
+
 build/discard-policy: tests/discard-policy.m src/dylib/Patches/DiscardInactiveTabs/DiscardPolicy.m src/dylib/Patches/DiscardInactiveTabs/DiscardInactiveTabs.h | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework Foundation -o $@ tests/discard-policy.m src/dylib/Patches/DiscardInactiveTabs/DiscardPolicy.m
 
 build/discard-tab-tracking: tests/discard-tab-tracking.m src/dylib/Patches/DiscardInactiveTabs/TabTracking.m src/dylib/Patches/DiscardInactiveTabs/DiscardInactiveTabs.h | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ $<
 
-build/group-tabs: tests/group-tabs.m $(GROUP_TABS) $(O_MESSAGES) | build
-	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ $^
+build/group-tabs: tests/group-tabs.m $(GROUP_TABS) $(O_MESSAGES) $(addprefix src/dylib/Patches/TidyTabs/,Action.m Run.m Run.h TidyTabs.h) | build
+	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/group-tabs.m $(GROUP_TABS) $(O_MESSAGES)
 
 build/mouse-back-forward: tests/mouse-back-forward.m src/dylib/Patches/MouseBackForward/MouseBackForward.m $(O_HOOK) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/mouse-back-forward.m $(O_HOOK)
 
 SPLIT := src/dylib/Patches/SplitClientHello
+
+build/split-client-mode: tests/split-client-mode.m src/dylib/Patches/SplitClientHello/SplitClientHello.m src/dylib/Patches/SplitClientHello/SplitClientHello.h src/dylib/Patches/Common/RelaunchGate.h | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ tests/split-client-mode.m
 
 build/split-client-hello: tests/split-client-hello.m $(wildcard $(SPLIT)/Split.[hm] $(SPLIT)/Write.[hm]) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework Foundation -o $@ \
@@ -149,7 +172,8 @@ GROUP_TABS_SAN := $(call OBJSAN,$(addprefix src/dylib/Commands/GroupTabs/,Plan.m
 build/runtime-guards: tests/runtime-guards.m src/dylib/StdPatch/Patch.m src/dylib/Local/Local.h src/dylib/StdPatch/TypedURL.m src/dylib/StdPatch/Hide.m src/dylib/StdPatch/HideHosts.m src/dylib/StdPatch/Hide.h src/dylib/Settings/Settings.m src/dylib/Settings/Settings.h src/dylib/Commands/GroupTabs/Order.m src/dylib/Commands/GroupTabs/Grouping.m src/dylib/Commands/GroupTabs/Menu.m src/dylib/Commands/GroupTabs/GroupTabs.h $(S_HOOK) $(S_VIEWS) $(S_APP) $(GROUP_TABS_SAN) $(S_MESSAGES) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/runtime-guards.m $(S_HOOK) $(S_VIEWS) $(S_APP) $(GROUP_TABS_SAN) $(S_MESSAGES)
 
-TIDY := $(call OBJSAN,src/dylib/Patches/TidyTabs/Tabs.m) $(S_BARTABS) $(S_MESSAGES)
+S_TIDY_RUN := $(call OBJSAN,src/dylib/Patches/TidyTabs/Run.m)
+TIDY := $(call OBJSAN,src/dylib/Patches/TidyTabs/Tabs.m) $(S_TIDY_RUN) $(S_BARTABS) $(S_MESSAGES)
 
 build/tidy-tabs: tests/tidy-tabs.m $(TIDY) $(wildcard src/dylib/Patches/TidyTabs/*.[hm] src/dylib/Patches/NewTabNextToCurrent/*.m src/dylib/Patches/CommandBar/*.h src/dylib/StdPatch/*.[hm]) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/tidy-tabs.m $(TIDY)
@@ -169,7 +193,7 @@ build/little-dia-profile: tests/little-dia-profile.m src/dylib/Patches/LittleDia
 build/little-dia-launcher: tests/little-dia-launcher.m tests/runloop.h src/dylib/Patches/LittleDia/Launcher.m src/dylib/Patches/LittleDia/NewWindow.m src/dylib/Patches/LittleDia/LittleDia.h $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/little-dia-launcher.m
 
-build/tracking: tests/tracking.m tests/runloop.h src/dylib/Commands/GroupTabs/Tracking.m $(O_MESSAGES) $(O_HOOK) $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+build/tracking: tests/tracking.m tests/runloop.h src/dylib/Commands/GroupTabs/Tracking.m src/dylib/Patches/UndoCloseTab/UndoCloseTab.m src/dylib/Patches/KeepFoldersOpen/KeepFoldersOpen.m $(O_MESSAGES) $(O_HOOK) $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/tracking.m $(O_HOOK) $(O_VIEWS) $(O_MESSAGES)
 
 build/little-dia-tab-links: tests/little-dia-tab-links.m tests/peek-classes.h src/dylib/Patches/LittleDia/TabLinks.m src/dylib/Patches/LittleDia/LinkKey.m src/dylib/Patches/LittleDia/LittleDia.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
@@ -344,11 +368,14 @@ check-passkeys-managers: build/passkeys-managers
 check: check-passkeys-managers
 .PHONY: check-passkeys-managers
 
+build/app-icon-tile: tests/app-icon-tile.m src/dylib/Patches/AppIcon/DockTile.m src/dylib/Patches/AppIcon/AppIcon.h $(S_HOOK) | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -o $@ tests/app-icon-tile.m $(S_HOOK)
+
 build/app-icon-signing: tests/app-icon-signing.m $(addprefix src/diapatch/,AppIcon.m IconCatalog.m TweakPrefs.m AppIcon.h IconCatalog.h TweakPrefs.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -framework Foundation -framework CoreGraphics -framework Security -o $@ tests/app-icon-signing.m $(addprefix src/diapatch/,AppIcon.m IconCatalog.m TweakPrefs.m)
 
 PEEK_LIFE := $(addprefix src/dylib/Patches/Peek/,Peek.h Glow.m Tab.m Selection.m Motion.m Keys.m Visibility.m Chat.m ChatContext.m Card.m Pages.m Handoff.m Zoom.m DragLinks.m)
-build/peek-lifecycle: tests/peek-lifecycle.m $(PEEK_LIFE) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+build/peek-lifecycle: tests/peek-lifecycle.m src/dylib/Patches/HideToolbar/ProgressLine.m src/dylib/Patches/HideToolbar/GlowPhase.h src/dylib/Patches/Peek/ToolbarRules.m $(PEEK_LIFE) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-lifecycle.m $(S_HOOK) $(S_VIEWS)
 
 PEEK_TABS := $(addprefix src/dylib/Patches/Peek/,Peek.h Controls.m Address.m Find.m Tab.m Selection.m Motion.m Keys.m Visibility.m Chat.m ChatContext.m Card.m Pages.m Handoff.m Zoom.m)
@@ -436,10 +463,10 @@ check-zoom-on-double-click: build/zoom-on-double-click
 check: check-zoom-on-double-click
 .PHONY: check-zoom-on-double-click
 
-build/pinned-tab-close-button: tests/pinned-tab-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabCloseButton.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
+build/pinned-tab-close-button: tests/pinned-tab-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabCloseButton.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
 
-build/pinned-folder-close-button: tests/pinned-folder-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedFolderCloseButton.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
+build/pinned-folder-close-button: tests/pinned-folder-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedFolderCloseButton.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/MenuCapture.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ $<
 
 build/sidebar-navigation: tests/sidebar-navigation.m src/dylib/Patches/SidebarNavigation/SidebarNavigation.m src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m tests/runloop.h $(wildcard src/dylib/StdPatch/*.h) | build
@@ -460,18 +487,18 @@ SIDEBAR_TAB_BUGS := $(call OBJSAN,src/dylib/Patches/HideSleepingTabs/HideSleepin
 	src/dylib/Patches/SavePageAs/SavePageAs.m src/dylib/Patches/ProfileEmoji/ProfileEmoji.m \
 	src/dylib/Patches/PullRequestRepo/PullRequestRepo.m src/dylib/Patches/PullRequestRepo/Subtitle.m src/dylib/Patches/PullRequestRepo/Rows.m \
 	src/dylib/Patches/UnloadTab/UnloadTab.m src/dylib/Patches/UnloadTab/Pages.m src/dylib/Patches/UnloadTab/Recent.m \
-	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/CompactSidebarHeader/CompactSidebarHeader.m \
+	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/CompactSidebarHeader/CompactSidebarHeader.m \
 	src/dylib/Patches/TidyTabs/TidyTabs.m src/dylib/Patches/TidyTabs/Layout.m src/dylib/Patches/TidyTabs/Hover.m \
 	src/dylib/Patches/TidyTabs/Row.m src/dylib/Patches/TidyTabs/Separator.m src/dylib/Patches/TidyTabs/Brush.m src/dylib/Patches/TidyTabs/Wave.m \
 	src/dylib/Patches/CommandBar/HideTab.m src/dylib/Patches/CommandBar/HideTabRows.m \
 	src/dylib/Patches/CommandBar/HideTabLayout.m src/dylib/Patches/CommandBar/HideTabParked.m) \
-	$(S_BARTABS) $(S_MESSAGES) $(S_HOOK) $(S_VIEWS)
+	$(S_TIDY_RUN) $(S_BARTABS) $(S_MESSAGES) $(S_HOOK) $(S_VIEWS)
 
 build/sidebar-tab-bugs: tests/sidebar-tab-bugs.m $(SIDEBAR_TAB_BUGS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/sidebar-tab-bugs.m $(SIDEBAR_TAB_BUGS)
 
 UNLOAD_TAB := $(call OBJSAN,src/dylib/Patches/UnloadTab/UnloadTab.m src/dylib/Patches/UnloadTab/Pages.m src/dylib/Patches/UnloadTab/Recent.m \
-	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m) $(S_BARTABS) $(S_MESSAGES) $(S_HOOK) $(S_VIEWS)
+	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m) $(S_BARTABS) $(S_MESSAGES) $(S_HOOK) $(S_VIEWS)
 
 build/unload-tab: tests/unload-tab.m tests/peek-classes.h tests/watchdog.h $(UNLOAD_TAB) $(wildcard src/dylib/Patches/UnloadTab/*.h src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/Patches/PinnedTabCloseButton/PinnedTabMinusButton.m src/dylib/Patches/CommandBar/Tabs.h src/dylib/Commands/GroupTabs/GroupTabs.h src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/unload-tab.m $(UNLOAD_TAB)
@@ -534,7 +561,7 @@ HISTORICAL_REGRESSIONS := $(call OBJSAN,src/dylib/Patches/CompactTabRows/Compact
 	src/dylib/Patches/PullRequestRepo/PullRequestRepo.m src/dylib/Patches/PullRequestRepo/Subtitle.m src/dylib/Patches/PullRequestRepo/Rows.m) \
 	$(S_HOOK) $(S_VIEWS)
 
-build/historical-regressions: tests/historical-regressions.m tests/watchdog.h tests/runloop.h src/dylib/Patches/PinTabShortcut/PinTabShortcut.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/Peek/Toolbar.m src/dylib/Patches/Peek/ToolbarRules.m src/dylib/Patches/LittleDia/Over.m src/dylib/Patches/LittleDia/Stack.m $(HISTORICAL_REGRESSIONS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/LittleDia/LittleDia.h src/dylib/Patches/HideToolbar/HideToolbar.h src/dylib/Patches/CompactTabRows/CompactTabRows.h src/dylib/Patches/PullRequestRepo/PullRequestRepo.h) | build
+build/historical-regressions: tests/historical-regressions.m tests/watchdog.h tests/runloop.h src/dylib/Patches/PinTabShortcut/PinTabShortcut.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/Peek/Toolbar.m src/dylib/Patches/Peek/ToolbarRules.m src/dylib/Patches/LittleDia/Over.m src/dylib/Patches/LittleDia/Stack.m $(HISTORICAL_REGRESSIONS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/LittleDia/LittleDia.h src/dylib/Patches/HideToolbar/HideToolbar.h src/dylib/Patches/CompactTabRows/CompactTabRows.h src/dylib/Patches/PullRequestRepo/PullRequestRepo.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/historical-regressions.m $(HISTORICAL_REGRESSIONS)
 
 # DiaPatches' constructor skips helper processes, so the suite runs as one and loads the patch table itself.
@@ -575,7 +602,7 @@ VIEW_REUSE_LAYOUT := $(call OBJSAN,$(wildcard src/dylib/Patches/EdgeToEdge/*.m) 
 	src/dylib/Patches/HideSetupSuggestions/HideSetupSuggestions.m \
 	src/dylib/Patches/HideToolbar/PlainTab.m src/dylib/Patches/HideToolbar/ProgressLine.m \
 	$(wildcard src/dylib/Patches/HideVerticalTabGlow/*.m)) \
-	$(S_HOOK) $(S_VIEWS)
+	$(S_TIDY_RUN) $(S_HOOK) $(S_VIEWS)
 
 build/view-reuse-layout: tests/view-reuse-layout.m tests/watchdog.h $(VIEW_REUSE_LAYOUT) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/HideSetupSuggestions/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -framework Metal -o $@ tests/view-reuse-layout.m $(VIEW_REUSE_LAYOUT)
@@ -602,7 +629,7 @@ COMBINATORIAL := $(S_HOOK) $(S_VIEWS) $(S_APP) $(S_MESSAGES) $(S_BARTABS) \
 	src/dylib/Patches/WindowMaterial/WindowMaterial.m src/dylib/Patches/TranslucentSidebar/TranslucentSidebar.m \
 	src/dylib/Patches/HidePinnedTabBorder/HidePinnedTabBorder.m src/dylib/Patches/HideTabGroupBackground/HideTabGroupBackground.m \
 	src/dylib/Patches/UnloadTab/UnloadTab.m src/dylib/Patches/UnloadTab/Pages.m src/dylib/Patches/UnloadTab/Recent.m \
-	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m \
+	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m \
 	src/dylib/Patches/CollapsePinned/CollapsePinned.m src/dylib/Patches/CompactTabRows/CompactTabRows.m \
 	src/dylib/Patches/CommandBar/CommandBar.m src/dylib/Patches/CommandBar/AutoPip.m \
 	src/dylib/Patches/CommandBar/HideTabLayout.m \
@@ -663,16 +690,23 @@ check-delete-profile-menu: build/delete-profile-menu
 check: check-delete-profile-menu
 .PHONY: check-delete-profile-menu
 
-check: build/diapatch build/diapatch-tests build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/discard-tab-tracking build/discard-policy build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
+check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/split-client-mode build/discard-tab-tracking build/discard-contents build/discard-policy build/color-new-tab-groups build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-tile build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
 	tests/tweaks-update
 	build/diapatch-tests
+	build/sync-bridge-journal
+	build/sync-bridge-pin-progress
+	build/sync-bridge-snapshot
+	build/sync-bridge-socket
 	build/group-tabs
 	build/tidy-tabs
 	build/mouse-back-forward
 	build/vertical-tab-glow
 	build/split-client-hello
+	build/split-client-mode
 	build/discard-tab-tracking
+	build/discard-contents
 	build/discard-policy
+	build/color-new-tab-groups
 	build/peek-cursor
 	build/link-key
 	build/peek-lifecycle
@@ -717,6 +751,7 @@ check: build/diapatch build/diapatch-tests build/group-tabs build/mouse-back-for
 	build/native-messaging
 	build/diapatch-passkeys
 	build/passkeys-origin
+	build/app-icon-tile
 	build/app-icon-signing
 	build/window-patches
 	build/pinned-tab-close-button

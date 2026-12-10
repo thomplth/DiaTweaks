@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+if [ -n "${DIATWEAKS_CI_HOST:-}" ] && [ -x "./scripts/remote-test.sh" ]; then
+    exec bash ./scripts/remote-test.sh
+fi
 support="${DIAPATCH_HOME:-$HOME/Library/Application Support/DiaPatches}"
 app=${DIAPATCH_APP:-}
 if [ -z "$app" ]; then

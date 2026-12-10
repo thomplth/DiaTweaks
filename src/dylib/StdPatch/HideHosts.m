@@ -1,7 +1,24 @@
 #import "StdPatch/Hide.h"
 
 const char *const DPHideHostClasses[] = {DPDiaToolbar, DPDiaSidebarHeader, DPDiaSidebarFooter, DPDiaNewTabPage, NULL};
-static char DPGrownKey;
+static char DPCollapsedFooterKey;
+
+@interface DPCollapsedFooter : NSObject
+@property (nonatomic, weak) NSView *footer;
+@property (nonatomic) NSMapTable<NSView *, NSValue *> *edges;
+- (void)restore;
+@end
+
+@implementation DPCollapsedFooter
+- (void)restore {
+    self.footer.hidden = NO;
+    for (NSView *view in self.edges) {
+        NSPoint edges = [self.edges objectForKey:view].pointValue;
+        if (fabs(NSMaxY(view.frame) - edges.y) < 0.5)
+            [view setFrameSize:NSMakeSize(NSWidth(view.frame), edges.x - NSMinY(view.frame))];
+    }
+}
+@end
 
 static void DPCenterSpaceSwitcher(NSView *footer) {
     if (!DPSuppressed.count) return;
@@ -39,10 +56,15 @@ static void DPSidebar_viewDidLayout(NSViewController *self, SEL _cmd) {
     DPCallOriginal(DPSidebar_viewDidLayout, self);
     NSView *sidebar = self.view, *footer = DPSubview(sidebar, DPDiaSidebarFooter);
     [DPHideHosts addObject:sidebar];
+    DPCollapsedFooter *collapse = DPGet(sidebar, &DPCollapsedFooterKey);
+    if (collapse && (collapse.footer != footer || !footer || !sidebar.isFlipped)) {
+        DPSet(sidebar, &DPCollapsedFooterKey, nil);
+        [collapse restore];
+        collapse = nil;
+    }
     if (!footer || !sidebar.isFlipped) return;
     DPEnforceHides(footer);
-    NSHashTable<NSView *> *grown = DPGet(footer, &DPGrownKey);
-    if (!grown && !DPAnyHidesOn()) return;
+    if (!collapse && !DPAnyHidesOn()) return;
     BOOL empty = NO, hidden = YES;
     for (NSView *item in footer.subviews) {
         DPPatch *patch = DPHider(item);
@@ -50,20 +72,23 @@ static void DPSidebar_viewDidLayout(NSViewController *self, SEL _cmd) {
         empty |= patch != NULL;
     }
     empty &= hidden;
-    if ((!empty && !grown) || !DPMayAdjust(footer)) return;
-    if (empty) {
-        if (!grown) DPSet(footer, &DPGrownKey, grown = [NSHashTable weakObjectsHashTable]);
-        footer.hidden = YES;
-        for (NSView *sub in sidebar.subviews) {
-            if (sub == footer || fabs(NSMaxY(sub.frame) - NSMinY(footer.frame)) > 0.5) continue;
-            DPSetHeight(sub, NSMaxY(footer.frame) - NSMinY(sub.frame));
-            [grown addObject:sub];
-        }
-    } else if (grown) {
-        DPSet(footer, &DPGrownKey, nil);
-        footer.hidden = NO;
-        for (NSView *sub in grown)
-            if (fabs(NSMaxY(sub.frame) - NSMaxY(footer.frame)) < 0.5) DPSetHeight(sub, NSMinY(footer.frame) - NSMinY(sub.frame));
+    if ((!empty && !collapse) || !DPMayAdjust(footer)) return;
+    if (!empty) {
+        DPSet(sidebar, &DPCollapsedFooterKey, nil);
+        [collapse restore];
+        return;
+    }
+    if (!collapse) {
+        collapse = [DPCollapsedFooter new];
+        collapse.footer = footer;
+        collapse.edges = [NSMapTable weakToStrongObjectsMapTable];
+        DPSet(sidebar, &DPCollapsedFooterKey, collapse);
+    }
+    footer.hidden = YES;
+    for (NSView *sub in sidebar.subviews) {
+        if (sub == footer || fabs(NSMaxY(sub.frame) - NSMinY(footer.frame)) > 0.5) continue;
+        [collapse.edges setObject:[NSValue valueWithPoint:NSMakePoint(NSMaxY(sub.frame), NSMaxY(footer.frame))] forKey:sub];
+        DPSetHeight(sub, NSMaxY(footer.frame) - NSMinY(sub.frame));
     }
 }
 

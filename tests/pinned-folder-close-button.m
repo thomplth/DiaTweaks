@@ -2,6 +2,7 @@
 #import "StdPatch/Views.m"
 #undef DPFindViews
 #import "StdPatch/Hook.m"
+#import "StdPatch/MenuCapture.m"
 
 static NSArray<NSView *> *visibleCells;
 
@@ -53,6 +54,7 @@ DPPatch DPPinnedTabCloseButton;
 @property DPFakeGroupModel *model;
 @property NSMenu *contextMenu;
 @property int rightClicks;
+@property BOOL throwsOnRightClick;
 @end
 @implementation _TtC5TabUI16TabGroupCellView
 - (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"viewModel"] ? self.model : nil; }
@@ -62,6 +64,7 @@ DPPatch DPPinnedTabCloseButton;
 - (void)mouseExited:(NSEvent *)event {}
 - (void)rightMouseDown:(NSEvent *)event {
     self.rightClicks++;
+    if (self.throwsOnRightClick) [NSException raise:NSInternalInconsistencyException format:@"Dia threw building the menu"];
     [NSMenu popUpContextMenu:self.contextMenu withEvent:event forView:self];
 }
 @end
@@ -77,6 +80,7 @@ static int failures;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } } while (0)
 
 static DPMenuRecorder *recorder;
+static int shownMenus;
 
 static NSMenu *MenuWith(NSArray<NSString *> *titles) {
     NSMenu *menu = [NSMenu new];
@@ -119,6 +123,8 @@ int main(void) {
         [NSApplication sharedApplication];
         recorder = [DPMenuRecorder new];
         recorder.ran = [NSMutableArray new];
+        method_setImplementation(class_getClassMethod(NSMenu.class, @selector(popUpContextMenu:withEvent:forView:)),
+                                 imp_implementationWithBlock(^(id menus, NSMenu *menu, NSEvent *event, NSView *view) { shownMenus++; }));
         DPInstallFolderButtons();
         DPPinnedTabCloseButton.on = YES;
 
@@ -189,6 +195,17 @@ int main(void) {
         folder.contextMenu = MenuWith(pinnedMenu);
         [folder.contextMenu itemWithTitle:@"Delete"].hidden = YES;
         CHECK(!DPDeleteFolder(folder) && !recorder.ran.count, "a hidden Delete item is never run");
+
+        folder.contextMenu = MenuWith(pinnedMenu);
+        folder.throwsOnRightClick = YES;
+        @try {
+            DPDeleteFolder(folder);
+        } @catch (NSException *exception) {
+        }
+        folder.throwsOnRightClick = NO;
+        int shownBefore = shownMenus;
+        [folder rightMouseDown:Move()];
+        CHECK(shownMenus == shownBefore + 1, "a context menu still shows after Dia throws while the folder's menu is being captured");
 
         DPPinnedTabCloseButton.on = NO;
         folder.contextMenu = MenuWith(pinnedMenu);
