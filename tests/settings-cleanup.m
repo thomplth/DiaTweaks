@@ -192,7 +192,7 @@ int main(void) {
 
         [DPSettingsDefaults() setBool:YES forKey:@"showExperimentalTweaks"];
         DPLoadPatches();
-        expect(DPPatchCount == 123, @"the dylib lists 123 tweaks");
+        expect(DPPatchCount == 124, @"the dylib lists 124 tweaks");
         expectEqual(DPWikiURL(DPPatchNamed(@"syncBridge")).absoluteString,
                     @"https://github.com/thomplth/DiaTweaks/blob/main/docs/tweaks/sync-bridge.md",
                     @"Sync Bridge links to its documentation in the fork");
@@ -229,7 +229,7 @@ int main(void) {
         expectEqual(@(groups.count), @15, @"Overview has 13 sections, Paused and Experimental");
         NSUInteger rows = 0;
         for (NSUInteger i = 1; i < groups.count; i++) rows += DPRowsIn(groups[i]).count;
-        expectEqual(@(rows), @81, @"Overview has 80 tweak and folder rows and the experimental row");
+        expectEqual(@(rows), @82, @"Overview has 81 tweak and folder rows and the experimental row");
         for (NSString *folder in @[ @"Pinned Tabs", @"Hide AI Prompts & Buttons", @"Password Managers" ])
             expect(DPRowTitled(overview, folder) != nil, [NSString stringWithFormat:@"Overview has a %@ folder row", folder]);
         expect(DPRowTitled(overview, @"Allow 1Password") == nil, @"Allow 1Password has no row of its own");

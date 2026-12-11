@@ -463,6 +463,15 @@ check-zoom-on-double-click: build/zoom-on-double-click
 check: check-zoom-on-double-click
 .PHONY: check-zoom-on-double-click
 
+build/full-screen-in-place: tests/full-screen-in-place.m src/dylib/Patches/FullScreenInPlace/FullScreenInPlace.m $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/full-screen-in-place.m $(S_HOOK) $(S_VIEWS)
+
+check-full-screen-in-place: build/full-screen-in-place
+	build/full-screen-in-place
+
+check: check-full-screen-in-place
+.PHONY: check-full-screen-in-place
+
 build/pinned-tab-close-button: tests/pinned-tab-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabCloseButton.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
 
