@@ -1,4 +1,5 @@
 #import "StdPatch/StdPatch.h"
+#import "runloop.h"
 #import "Patches/TidyTabs/TidyTabs.h"
 #import "Patches/PullRequestRepo/PullRequestRepo.h"
 #import "Patches/CompactTabRows/CompactTabRows.h"
@@ -500,7 +501,7 @@ static void TestCollapsePinned(void) {
     w.fakeVisible = YES;
     gDropFoldCompletion = YES;
     [header accessibilityPerformPress];
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+    DPDrainMainQueue(0.6);
     [layout prepareLayout];
     NSCollectionViewLayoutAttributes *pinnedRow = [layout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]];
     Check(gFoldBatches && pinnedRow.hidden, @"CollapsePinned: a folded row becomes noninteractive even if Dia never completes the animation");
