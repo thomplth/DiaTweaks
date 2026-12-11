@@ -166,19 +166,19 @@ static DPHelperLaunch acceptSubprocess(int listener, pid_t browser) {
     return (DPHelperLaunch){ .phase = DPHelperLaunchWaiting, .browser = browser };
 }
 
-static BOOL handOver(int client, NSString *helper, int argc, const char *argv[]) {
+static BOOL handOver(int client, NSString *helper, const int fds[3], int argc, const char *argv[]) {
     NSDictionary *launch = @{ @"helper" : helper, @"arguments" : strings(argv + 1, argc - 1), @"environment" : strings((const char *const *)environ, -1) };
     NSData *payload = [NSJSONSerialization dataWithJSONObject:launch options:0 error:nil];
     if (!payload.length) return NO;
     setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &(struct timeval){ .tv_sec = 5 }, sizeof(struct timeval));
     uint32_t length = (uint32_t)payload.length;
-    int fds[3] = { STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO };
-    char control[CMSG_SPACE(sizeof fds)] = { 0 };
+    int sendFDs[3] = { fds[0], fds[1], fds[2] };
+    char control[CMSG_SPACE(sizeof sendFDs)] = { 0 };
     struct iovec iov = { &length, sizeof length };
     struct msghdr message = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control };
     struct cmsghdr *header = CMSG_FIRSTHDR(&message);
-    *header = (struct cmsghdr){ .cmsg_len = CMSG_LEN(sizeof fds), .cmsg_level = SOL_SOCKET, .cmsg_type = SCM_RIGHTS };
-    memcpy(CMSG_DATA(header), fds, sizeof fds);
+    *header = (struct cmsghdr){ .cmsg_len = CMSG_LEN(sizeof sendFDs), .cmsg_level = SOL_SOCKET, .cmsg_type = SCM_RIGHTS };
+    memcpy(CMSG_DATA(header), sendFDs, sizeof sendFDs);
     ssize_t head;
     do {
         head = sendmsg(client, &message, 0);
@@ -349,9 +349,10 @@ static NSString *applicationsCopyIn(NSString *copyFolder, NSString *pristine) {
     return result;
 }
 
-pid_t DPStartHelperThroughOriginal(NSString *home, NSString *helperPath, BOOL checksBrowser, int argc, const char *argv[]) {
+pid_t DPStartHelperThroughOriginalWithFDs(NSString *home, NSString *helperPath, BOOL checksBrowser, const int fds[3], int argc, const char *argv[]) {
+    static unsigned long launchSeq = 0;
     NSString *launches = [home stringByAppendingPathComponent:@"passwords-launch"];
-    NSString *folder = [launches stringByAppendingPathComponent:@(getpid()).stringValue], *problem = nil;
+    NSString *folder = [launches stringByAppendingPathComponent:[NSString stringWithFormat:@"%d-%lu", getpid(), ++launchSeq]], *problem = nil;
     NSString *socket = socketPath(folder, &problem);
     NSString *pristine = [home stringByAppendingPathComponent:@"pristine/Dia.app"];
     NSString *app = checksBrowser ? applicationsCopyIn(DPCopyFolder, pristine) : pristine;
@@ -371,7 +372,7 @@ pid_t DPStartHelperThroughOriginal(NSString *home, NSString *helperPath, BOOL ch
     if (launch.phase == DPHelperLaunchAccepted) {
         int client = launch.accepted.socket;
         pid_t peer = launch.accepted.pid;
-        if (handOver(client, helperPath, argc, argv) && becameHelper(client, peer, helperPath)) helper = peer;
+        if (handOver(client, helperPath, fds, argc, argv) && becameHelper(client, peer, helperPath)) helper = peer;
         close(client);
         if (!helper) kill(peer, SIGKILL);
     }
@@ -386,4 +387,9 @@ pid_t DPStartHelperThroughOriginal(NSString *home, NSString *helperPath, BOOL ch
     logLine(home, [NSString stringWithFormat:helper ? @"the original Dia started %@ in %.2f s" : @"the original Dia didn't start %@ (%.2f s)",
                                              helperPath.lastPathComponent, -start.timeIntervalSinceNow]);
     return helper;
+}
+
+pid_t DPStartHelperThroughOriginal(NSString *home, NSString *helperPath, BOOL checksBrowser, int argc, const char *argv[]) {
+    const int fds[3] = { STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO };
+    return DPStartHelperThroughOriginalWithFDs(home, helperPath, checksBrowser, fds, argc, argv);
 }

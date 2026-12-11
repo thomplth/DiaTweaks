@@ -118,6 +118,7 @@ body:
         - Allow Proton Pass
         - Allow iCloud Passkeys
         - Allow iCloud Passwords
+        - Keep iCloud Passwords Signed In
         - Little Dia
         - Close with Escape
         - Follow Link Rules

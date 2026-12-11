@@ -7,6 +7,7 @@
 #import "LaunchServices.h"
 #import "Passkeys.h"
 #import "Passwords.h"
+#import "PasswordsPersist.h"
 #import "TweakPrefs.h"
 #include <dlfcn.h>
 #include <libproc.h>
@@ -954,7 +955,8 @@ static void removeAgent(NSString *label) {
 }
 
 static void removeRelay(void) {
-    for (NSString *name in @[ @"passwords-helper", @"passwords.sock", @"onepassword.sock" ]) removeTree(inHome(name));
+    DPStopPasswordsPersistDaemon(gHome);
+    for (NSString *name in @[ @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-persist" ]) removeTree(inHome(name));
     if (env("DIAPATCH_HOME")) return;
     removeAgent(@"com.diapatches.passwords");
     removeTree(DPCopyFolder);
@@ -1409,7 +1411,7 @@ static void removePasswordsHost(void) {
         [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Google/Chrome/NativeMessagingHosts"],
         [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Dia/User Data/NativeMessagingHosts"],
     ];
-    for (NSString *file in @[ @"com.apple.passwordmanager.json", @"io.github.fanckush.betterpasswords.bridge.json", @"com.openpasswords.icloud.json", @"com.diapatches.passkeys.json" ]) {
+    for (NSString *file in @[ @"com.apple.passwordmanager.json", @"io.github.fanckush.betterpasswords.bridge.json", @"com.openpasswords.icloud.json", @"com.diapatches.passkeys.json", @"com.diapatches.icloudpasswords.json" ]) {
         NSString *kept = inHome(file);
         for (NSString *folder in folders) {
             NSString *path = [folder stringByAppendingPathComponent:file];
@@ -1437,8 +1439,8 @@ static BOOL purge(void) {
         say(@"deleted %@", link);
     }
     for (NSString *name in @[ @"bin", @DYLIB, @"patches.json", @"release.plist", @"pristine", @"staged", @"identity", @"diapatch.log", @"diapatch.old.log", @"safe-mode.plist", @"paused",
-                              @".diatweaks.lock", @".restore.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch",
-                              @"passkey-helper", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"last-check", @"unpatchable.plist",
+                              @".diatweaks.lock", @".restore.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch", @"passwords-persist",
+                              @"passkey-helper", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"icloud-passwords-persist-extension", @"icloud-passwords-persist-extension.key", @"last-check", @"unpatchable.plist",
                               @"methods.txt", @"views.txt", @"layout-loops.txt", @"source-dir", @"dia-app", @"keychain-password" ])
         if (!discard(inHome(name))) return NO;
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:gHome error:NULL])
@@ -1634,11 +1636,17 @@ int main(int argc, const char *argv[]) {
         gStagedTweaks = inHome(@"staged/DiaTweaks");
         // Started by a browser as a native messaging host.
         if (argc > 1 && !strncmp(argv[1], "chrome-extension://", 19)) {
+            if (DPIsPasswordsPersistOrigin(gHome, argv[1])) return DPRunPasswordsPersistClient(gHome, gApp, argv[1]);
             if (!DPIsPasswordsOrigin(argv[1])) return DPRunPasskeyHost(gHome);
             return DPRunPasswordsHost(gHome, gApp, argc, argv);
         }
 
         NSString *command = argc > 1 ? @(argv[1]) : @"";
+        if ([command isEqualToString:@"passwords-persist-daemon"]) return DPRunPasswordsPersistDaemon(gHome, gApp);
+        if ([command isEqualToString:@"passwords-persist-stop"]) {
+            DPStopPasswordsPersistDaemon(gHome);
+            return 0;
+        }
         if (refusesRoot(command, geteuid())) {
             fputs("Don't run diapatch with sudo — it manages your own Dia and settings. Run it as yourself.\n", stderr);
             return 1;
