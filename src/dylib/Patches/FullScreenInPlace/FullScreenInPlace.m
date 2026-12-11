@@ -8,6 +8,7 @@ static const NSApplicationPresentationOptions DPPlacedOptions = NSApplicationPre
 @property NSRect frame;
 @property NSSize minSize, maxSize;
 @property BOOL hasShadow, movable;
+@property BOOL byUser, pageFullScreen;
 @end
 @implementation DPPlacedWindow
 @end
@@ -16,7 +17,7 @@ static DPPlacedWindow *DPPlaced(NSWindow *window) { return window ? DPGet(window
 
 static NSRect DPScreenFrame(NSWindow *window) { return (window.screen ?: NSScreen.mainScreen).frame; }
 
-static BOOL DPNativeFullScreen(NSWindow *window) { return (window.styleMask & NSWindowStyleMaskFullScreen) != 0; }
+static BOOL DPNativeFullScreen(NSWindow *window) { return window && !DPPlaced(window) && (window.styleMask & NSWindowStyleMaskFullScreen); }
 
 // AppKit only applies presentation options while Dia is the active app, but doesn't put them back when Dia returns.
 static void DPSyncPresentation(void) {
@@ -36,7 +37,7 @@ static void DPPinToScreen(NSWindow *window) {
 }
 
 // Removing NSWindowStyleMaskResizable would make AppKit disable Exit Full Screen and the green button, leaving no way out.
-static void DPEnterInPlace(NSWindow *window) {
+static DPPlacedWindow *DPEnterInPlace(NSWindow *window) {
     DPPlacedWindow *placed = [DPPlacedWindow new];
     placed.frame = window.frame;
     placed.minSize = window.minSize;
@@ -48,11 +49,24 @@ static void DPEnterInPlace(NSWindow *window) {
     window.movable = NO;
     DPPinToScreen(window);
     DPSyncPresentation();
+    return placed;
+}
+
+static void DPPost(NSWindow *window, NSNotificationName name) { [NSNotificationCenter.defaultCenter postNotificationName:name object:window]; }
+
+// Dia only asks to leave a page's full screen after it has seen the window enter full screen and the style mask say so.
+// Without both, Escape and the video's own exit button leave the window filling the screen.
+static void DPSetPageFullScreen(NSWindow *window, DPPlacedWindow *placed, BOOL on) {
+    if (placed.pageFullScreen == on) return;
+    DPPost(window, on ? NSWindowWillEnterFullScreenNotification : NSWindowWillExitFullScreenNotification);
+    placed.pageFullScreen = on;
+    DPPost(window, on ? NSWindowDidEnterFullScreenNotification : NSWindowDidExitFullScreenNotification);
 }
 
 static void DPExitInPlace(NSWindow *window) {
     DPPlacedWindow *placed = DPPlaced(window);
     if (!placed) return;
+    DPSetPageFullScreen(window, placed, NO);
     DPSet(window, &DPPlacedKey, nil);
     window.minSize = placed.minSize;
     window.maxSize = placed.maxSize;
@@ -66,18 +80,31 @@ static void DPExitAll(void) {
     for (NSWindow *window in NSApp.windows) DPExitInPlace(window);
 }
 
-// Dia sends a page's full screen request (a video's full screen button) with the window as sender, and only asks to leave it
-// when the window is in its own Space. Filling the screen in place for it would strand the window there when the video exits.
-static BOOL DPPageAsked(NSWindow *window, id sender) { return sender == window; }
+// Dia sends a page's requests to enter and leave full screen (a video's full screen button, Escape) with the window as sender.
+static void DPTogglePage(NSWindow *window) {
+    DPPlacedWindow *placed = DPPlaced(window) ?: DPEnterInPlace(window);
+    if (!placed.pageFullScreen) return DPSetPageFullScreen(window, placed, YES);
+    if (placed.byUser) return DPSetPageFullScreen(window, placed, NO);
+    DPExitInPlace(window);
+}
 
 static void DPWindow_toggleFullScreen(NSWindow *self, SEL _cmd, id sender) {
-    if (DPPlaced(self)) {
-        if (!DPPageAsked(self, sender)) DPExitInPlace(self);
-        return;
-    }
-    if (!DPFullScreenInPlace.on || DPNativeFullScreen(self) || DPPageAsked(self, sender))
-        return DPCallOriginal(DPWindow_toggleFullScreen, self, sender);
-    DPEnterInPlace(self);
+    DPPlacedWindow *placed = DPPlaced(self);
+    if (!placed && (!DPFullScreenInPlace.on || DPNativeFullScreen(self))) return DPCallOriginal(DPWindow_toggleFullScreen, self, sender);
+    if (sender == self) return DPTogglePage(self);
+    if (placed) return DPExitInPlace(self);
+    DPEnterInPlace(self).byUser = YES;
+}
+
+static NSWindowStyleMask DPWindow_styleMask(NSWindow *self, SEL _cmd) {
+    NSWindowStyleMask mask = DPCallOriginal(DPWindow_styleMask, self);
+    return DPPlaced(self).pageFullScreen ? mask | NSWindowStyleMaskFullScreen : mask;
+}
+
+// Code that reads the mask, adds a bit and writes it back would otherwise put the reported full screen bit into the real mask.
+static void DPWindow_setStyleMask(NSWindow *self, SEL _cmd, NSWindowStyleMask mask) {
+    if (DPPlaced(self).pageFullScreen) mask &= ~NSWindowStyleMaskFullScreen;
+    DPCallOriginal(DPWindow_setStyleMask, self, mask);
 }
 
 static NSRect DPWindow_constrainFrameRect(NSWindow *self, SEL _cmd, NSRect frame, NSScreen *screen) {
@@ -103,6 +130,8 @@ static void DPApplyFullScreenInPlace(DPPatch *patch) {
 
 static void DPInstallFullScreenInPlace(void) {
     DPHook(DPDiaWindow, @selector(toggleFullScreen:), (IMP)DPWindow_toggleFullScreen);
+    DPHook(DPDiaWindow, @selector(styleMask), (IMP)DPWindow_styleMask);
+    DPHook(DPDiaWindow, @selector(setStyleMask:), (IMP)DPWindow_setStyleMask);
     DPHook(DPDiaWindow, @selector(constrainFrameRect:toScreen:), (IMP)DPWindow_constrainFrameRect);
     DPHook(DPDiaWindow, @selector(validateMenuItem:), (IMP)DPWindow_validateMenuItem);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -129,7 +158,7 @@ DP_PATCH(DPFullScreenInPlace) {
     .key = @"fullScreenInPlace",
     .order = 275,
     .title = @"Full Screen in Place",
-    .detail = @"Enter Full Screen and the green button fill the display on the current Desktop instead of opening a Space. Other apps stay on top of it when you switch to them.",
+    .detail = @"Full screen, from the menu, the green button or a video, fills the display on the current Desktop instead of opening a Space. Other apps stay on top of it when you switch to them.",
     .symbol = @"arrow.up.backward.and.arrow.down.forward.rectangle arrow.up.left.and.arrow.down.right",
     .tint = @"systemBrownColor",
     .section = @"Window",

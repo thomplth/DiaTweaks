@@ -36,6 +36,16 @@ static _TtC6Window14PlatformWindow *makeWindow(void) {
     return window;
 }
 
+static NSMutableArray<NSString *> *gPosted;
+
+static NSArray<NSString *> *takePosted(void) {
+    NSArray *posted = [gPosted copy];
+    [gPosted removeAllObjects];
+    return posted;
+}
+
+static BOOL reportsFullScreen(NSWindow *window) { return (window.styleMask & NSWindowStyleMaskFullScreen) != 0; }
+
 static NSMenuItem *menuItem(void) { return [[NSMenuItem alloc] initWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"]; }
 
 static void expectFillsScreen(NSWindow *window, NSString *why) {
@@ -60,6 +70,14 @@ int main(void) {
         DPHookClass(NSApplication.class, @selector(presentationOptions), (IMP)presentationOptions);
         DPHookClass(NSApplication.class, @selector(setPresentationOptions:), (IMP)setPresentationOptions);
         DPInstallFullScreenInPlace();
+        gPosted = [NSMutableArray new];
+        for (NSNotificationName name in @[ NSWindowWillEnterFullScreenNotification, NSWindowDidEnterFullScreenNotification,
+                                           NSWindowWillExitFullScreenNotification, NSWindowDidExitFullScreenNotification ])
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                [gPosted addObject:[note.name stringByReplacingOccurrencesOfString:@"NSWindow" withString:@""]];
+            }];
+        NSArray *entered = @[ @"WillEnterFullScreenNotification", @"DidEnterFullScreenNotification" ];
+        NSArray *exited = @[ @"WillExitFullScreenNotification", @"DidExitFullScreenNotification" ];
 
         _TtC6Window14PlatformWindow *window = makeWindow();
         [window toggleFullScreen:menuItem()];
@@ -90,8 +108,13 @@ int main(void) {
         [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
         NSCAssert(gOptions == (NSApplicationPresentationHideDock | NSApplicationPresentationAutoHideMenuBar), @"coming back to Dia hides them again");
 
+        NSCAssert(!reportsFullScreen(window) && !takePosted().count, @"Dia isn't told it's in full screen when the user fills the screen");
         [window toggleFullScreen:window];
-        NSCAssert(window.nativeToggles == 0 && DPPlaced(window), @"a page asking for full screen keeps a window that already fills the screen");
+        NSCAssert(window.nativeToggles == 0 && reportsFullScreen(window) && [takePosted() isEqual:entered], @"a video going full screen in a window that already fills the screen tells Dia it entered full screen");
+        expectFillsScreen(window, @"a video going full screen in a window that already fills the screen");
+        [window toggleFullScreen:window];
+        NSCAssert(!reportsFullScreen(window) && [takePosted() isEqual:exited], @"the video leaving full screen tells Dia it left");
+        expectFillsScreen(window, @"a video leaving full screen in a window the user filled the screen with");
 
         [window toggleFullScreen:[NSButton new]];
         NSCAssert(window.nativeToggles == 0, @"the green button doesn't open a Space");
@@ -101,8 +124,20 @@ int main(void) {
         NSCAssert([item.title isEqualToString:@"Enter Full Screen"], @"the menu offers Enter Full Screen again");
 
         [window toggleFullScreen:window];
-        NSCAssert(window.nativeToggles == 1 && !DPPlaced(window), @"a page asking for full screen from a window gets Dia's own full screen");
-        window.nativeToggles = 0;
+        NSCAssert(window.nativeToggles == 0, @"a video's full screen button doesn't open a Space");
+        expectFillsScreen(window, @"a video's full screen button");
+        NSCAssert(reportsFullScreen(window) && [takePosted() isEqual:entered], @"Dia is told a window filled for a video entered full screen");
+        window.styleMask = window.styleMask | NSWindowStyleMaskMiniaturizable;
+        [window toggleFullScreen:window];
+        expectWindowed(window, @"the video leaving full screen");
+        NSCAssert(!reportsFullScreen(window) && [takePosted() isEqual:exited], @"Dia is told the window left full screen with the video");
+        NSCAssert(!reportsFullScreen(window), @"writing back the reported style mask doesn't leave the window marked full screen");
+
+        [window toggleFullScreen:window];
+        takePosted();
+        [window toggleFullScreen:menuItem()];
+        expectWindowed(window, @"Exit Full Screen during a video");
+        NSCAssert(!reportsFullScreen(window) && [takePosted() isEqual:exited], @"Exit Full Screen during a video tells Dia it left full screen");
 
         window.nativeFullScreen = YES;
         [window toggleFullScreen:menuItem()];
