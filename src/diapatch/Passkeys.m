@@ -486,8 +486,6 @@ static pid_t launchHelper(NSString *home, int toHelper[2], int fromHelper[2]) {
         "--disable-background-networking",
         "--disable-software-updater",
         "--disable-component-update",
-        "--onboarding-force-complete",
-        "--onboarding-skip-wizard",
         "--remote-debugging-pipe",
         "--mute-audio",
         "-transientFeatureFlagOverrides", "sync-enabled=false",
@@ -522,9 +520,9 @@ static BOOL hasWindowOnScreen(pid_t pid) {
 typedef NS_ENUM(int, DPStartup) { DPStartupReady, DPStartupSignedOut, DPStartupFailed };
 
 static DPStartup waitForStartupTab(pid_t pid, int seconds, NSString **targetId, NSNumber **windowId) {
-    int maxTries = seconds * 33;
-    for (int tries = 0, tablessWindow = 0; tries < maxTries; tries++, usleep(30000)) {
-        NSDictionary *targets = sendWithEventsTimed(@"Target.getTargets", nil, nil, nil, 5000, nil);
+    int maxTries = seconds * 50;
+    for (int tries = 0, tablessWindow = 0; tries < maxTries; tries++, usleep(20000)) {
+        NSDictionary *targets = sendWithEventsTimed(@"Target.getTargets", nil, nil, nil, 15000, nil);
         if (!targets) return DPStartupFailed;
         for (NSDictionary *target in asArray(asDictionary(targets[@"result"])[@"targetInfos"])) {
             if (![target isKindOfClass:NSDictionary.class] || ![target[@"type"] isEqual:@"page"]) continue;
@@ -537,7 +535,7 @@ static DPStartup waitForStartupTab(pid_t pid, int seconds, NSString **targetId, 
             return DPStartupReady;
         }
         tablessWindow = hasWindowOnScreen(pid) ? tablessWindow + 1 : 0;
-        if (tablessWindow == 66) return DPStartupSignedOut;
+        if (tablessWindow == 100) return DPStartupSignedOut;
     }
     return DPStartupFailed;
 }
@@ -743,32 +741,16 @@ static NSDictionary *runInHelperWithHome(NSString *home, pid_t pid, NSString *ki
 
     NSString *targetId = nil;
     NSNumber *windowId = nil;
-    NSString *mode = @"fast-target";
     NSDictionary *bounds = sheetBounds();
 
-    // Create a clean target immediately once CDP responds instead of waiting for Dia's SwiftUI shell window.
-    if (sendWithEventsTimed(@"Target.getTargets", nil, nil, nil, 15000, nil)) {
-        NSDictionary *created = sendWithEventsTimed(@"Target.createTarget", @{
-            @"url" : @"about:blank",
-            @"newWindow" : @YES,
-            @"width" : bounds[@"width"],
-            @"height" : bounds[@"height"],
-            @"left" : bounds[@"left"],
-            @"top" : bounds[@"top"],
-        }, nil, nil, 5000, nil);
-        targetId = asString(asDictionary(created[@"result"])[@"targetId"]);
+    // Wait for Dia's real startup window so ASAuthorizationController has a valid NSWindow anchor for Apple Passwords.
+    DPStartup startup = waitForStartupTab(pid, 60, &targetId, &windowId);
+    if (startup == DPStartupSignedOut) {
+        tellDia(@"signIn", pid);
+        startup = waitForStartupTab(pid, 600, &targetId, &windowId);
     }
-
-    if (!targetId) {
-        mode = @"startup-tab";
-        DPStartup startup = waitForStartupTab(pid, 60, &targetId, &windowId);
-        if (startup == DPStartupSignedOut) {
-            tellDia(@"signIn", pid);
-            startup = waitForStartupTab(pid, 600, &targetId, &windowId);
-        }
-        if (startup != DPStartupReady || !targetId || !windowId) return failure(@"The passkey copy of Dia didn't open.");
-        sendWithEventsTimed(@"Browser.setWindowBounds", @{ @"windowId" : windowId, @"bounds" : bounds }, nil, nil, 2000, nil);
-    }
+    if (startup != DPStartupReady || !targetId || !windowId) return failure(@"The passkey copy of Dia didn't open.");
+    sendWithEventsTimed(@"Browser.setWindowBounds", @{ @"windowId" : windowId, @"bounds" : bounds }, nil, nil, 2000, nil);
 
     NSDictionary *attached = sendWithEventsTimed(@"Target.attachToTarget", @{ @"targetId" : targetId, @"flatten" : @YES }, nil, targetId, 5000, nil);
     NSString *session = asString(asDictionary(attached[@"result"])[@"sessionId"]);
@@ -780,7 +762,11 @@ static NSDictionary *runInHelperWithHome(NSString *home, pid_t pid, NSString *ki
     if (tlsStatus == DPTLSStatusCertError) return failure(@"The site's TLS certificate isn't trusted.");
 
     BOOL opened = NO;
-    if (tlsStatus == DPTLSStatusVerified) opened = openOriginSynthetic(session, targetId, origin);
+    NSString *openMode = @"nav";
+    if (tlsStatus == DPTLSStatusVerified) {
+        opened = openOriginSynthetic(session, targetId, origin);
+        if (opened) openMode = @"synth";
+    }
     if (!opened) opened = openOrigin(session, origin, path);
     if (!opened) return failure(@"Couldn't open the site in the passkey copy of Dia.");
     CFAbsoluteTime tOpen = CFAbsoluteTimeGetCurrent();
@@ -795,8 +781,8 @@ static NSDictionary *runInHelperWithHome(NSString *home, pid_t pid, NSString *ki
         usleep(20000);
     }
     CFAbsoluteTime tReady = CFAbsoluteTimeGetCurrent();
-    logPasskeyTiming(home, [NSString stringWithFormat:@"mode=%@ tls=%lu boot=%dms open=%dms focus=%dms ready=%dms origin=%@",
-                                                      mode, (unsigned long)tlsStatus,
+    logPasskeyTiming(home, [NSString stringWithFormat:@"openMode=%@ tls=%lu boot=%dms open=%dms focus=%dms ready=%dms origin=%@",
+                                                      openMode, (unsigned long)tlsStatus,
                                                       (int)((tBoot - tStart) * 1000),
                                                       (int)((tOpen - tBoot) * 1000),
                                                       (int)((tReady - tOpen) * 1000),
