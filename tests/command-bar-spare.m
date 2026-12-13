@@ -705,7 +705,7 @@ int main(void) {
         gSendActionCalls = 0;
         swA.activeTab = pinnedLast;
         CHECK([NSApp sendAction:@selector(nextTab:) to:nil from:nextTab] && !gSendActionCalls && [gFocused isEqual:@[ @"first-page" ]],
-              "the Next Tab menu item (and Ctrl-Tab, which Dia turns into it) skips the spare without reaching Dia");
+              "the Next Tab menu item skips the spare without reaching Dia");
         [gFocused removeAllObjects];
         swA.activeTab = firstPage;
         [NSApp sendAction:@selector(nextTab:) to:nil from:nextTab];
@@ -728,7 +728,16 @@ int main(void) {
         [profA.appleScriptTabs addObjectsFromArray:@[ stepSpare, firstPage ]];
         swA.activeTab = firstPage;
         CHECK(DPSkipSpare(winA, 1) && !gFocused.count, "with only one other tab, Next Tab stays put instead of showing the spare");
-        DPDropSpare(winA);
+        NSMenuItem *cycle = [[NSMenuItem alloc] initWithTitle:@"Tab Switcher (forward)" action:@selector(cycle:) keyEquivalent:@"\t"];
+        cycle.keyEquivalentModifierMask = NSEventModifierFlagControl;
+        gSendActionCalls = 0;
+        [NSApp sendAction:cycle.action to:nil from:cycle];
+        CHECK(!DPSpareIn(winA) && stepSpare.closed, "the tab switcher closes the parked spare before Dia reads recent tabs");
+        DPDrainMainQueue(0);
+        CHECK(!gSendActionCalls, "the switcher waits while Dia still lists the closing spare");
+        [profA.appleScriptTabs removeObject:stepSpare];
+        DPPumpUntil(^BOOL { return gSendActionCalls > 0; });
+        CHECK(gSendActionCalls == 1, "the original switcher command reaches Dia once the spare is gone");
         CHECK(!DPSkipSpare(winA, 1) && !gFocused.count, "without a parked spare Next Tab is left to Dia");
         gFocused = nil;
         swA.activeTab = pageA;

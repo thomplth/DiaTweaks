@@ -54,7 +54,7 @@ static void DPMakeSpare(void) {
     NSWindow *window = NSApp.keyWindow;
     if (DPTesting || !NSApp.isActive || NSApp.modalWindow || !window || window.attachedSheet) return;
     if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType) < 2 || NSEvent.pressedMouseButtons) return;
-    if (window.styleMask & NSWindowStyleMaskFullScreen) return;
+    if ((window.styleMask & NSWindowStyleMaskFullScreen) || DPOpenTabSwitcher()) return;
     static CFTimeInterval lookedAt;
     DPCommandBarOverlay *spare = DPSpareIn(window);
     if (spare && CACurrentMediaTime() - lookedAt > 10) {
@@ -131,15 +131,31 @@ static void DPRefreshSpares(void) {
     DPUpdateSpareTimer();
 }
 
-// Dia turns Ctrl-Tab and Ctrl-Shift-Tab into these menu items' shortcuts before any key monitor sees them.
 static NSInteger DPTabStepOf(id sender) {
     NSString *title = [sender isKindOfClass:NSMenuItem.class] ? [sender title] : nil;
     return [title isEqual:@"Next Tab"] ? 1 : [title isEqual:@"Previous Tab"] ? -1 : 0;
 }
 
+static void DPCycleAfterClose(NSWindow *window, NSString *tabID, NSMenuItem *item, id target, int tries) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (window != NSApp.keyWindow) return;
+        if (tries && DPScriptTab(window, tabID)) return DPCycleAfterClose(window, tabID, item, target, tries - 1);
+        [NSApp sendAction:item.action to:target from:item];
+    });
+}
+
 static BOOL DPTabStep_sendAction(NSApplication *self, SEL _cmd, SEL action, id target, id sender) {
-    NSInteger step = DPSparesOn() ? DPTabStepOf(sender) : 0;
-    if (step && DPSkipSpare(NSApp.keyWindow, step)) return YES;
+    if (!DPSparesOn() || ![sender isKindOfClass:NSMenuItem.class]) return DPCallOriginal(DPTabStep_sendAction, self, action, target, sender);
+    NSMenuItem *item = sender;
+    NSWindow *window = self.keyWindow;
+    if ([item.title hasPrefix:@"Tab Switcher ("] && DPSpareIn(window)) {
+        NSString *tabID = DPTabID(DPSpareIn(window).openedTab);
+        DPDropSpare(window);
+        DPCycleAfterClose(window, tabID, item, target, 9);
+        return YES;
+    }
+    NSInteger step = DPTabStepOf(sender);
+    if (step && DPSkipSpare(window, step)) return YES;
     return DPCallOriginal(DPTabStep_sendAction, self, action, target, sender);
 }
 
