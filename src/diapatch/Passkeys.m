@@ -9,12 +9,17 @@
 #import <sys/wait.h>
 #import "LaunchServices.h"
 #import "Passkeys.h"
-#import "PasskeysParts.h"
 #import "Disclaim.h"
 
 static const int kSheetWidth = 480, kSheetHeight = 300;
 static const uint32_t kMaxMessageLength = 1024 * 1024;
 static const NSUInteger kMaxHelperMessageLength = 16 * 1024 * 1024;
+
+typedef NS_ENUM(NSUInteger, DPTLSStatus) {
+    DPTLSStatusVerified = 0,
+    DPTLSStatusCertError,
+    DPTLSStatusTransportError,
+};
 
 @interface DPTLSProbe : NSObject <NSURLSessionDelegate, NSURLSessionTaskDelegate>
 @property (nonatomic, copy) NSString *expectedHost;
@@ -56,7 +61,7 @@ didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
 }
 @end
 
-DPTLSStatus DPVerifyOriginTLS(NSString *origin) {
+static DPTLSStatus verifyOriginTLS(NSString *origin) {
     NSURLComponents *parts = [origin isKindOfClass:NSString.class] ? [NSURLComponents componentsWithString:origin] : nil;
     if (![parts.scheme.lowercaseString isEqualToString:@"https"] || !parts.host.length) return DPTLSStatusTransportError;
     NSURL *url = [NSURL URLWithString:[origin stringByAppendingString:@"/"]];
@@ -79,66 +84,7 @@ DPTLSStatus DPVerifyOriginTLS(NSString *origin) {
     return probe.status;
 }
 
-static BOOL isVerifiedEntitledBrowser(NSString *appPath, NSString *bundleId, NSString *expectedTeam) {
-    if (!appPath.length || ![NSFileManager.defaultManager isExecutableFileAtPath:appPath]) return NO;
-    SecStaticCodeRef code = NULL;
-    SecRequirementRef req = NULL;
-    NSString *reqString = [NSString stringWithFormat:@"anchor apple generic and identifier \"%@\" and certificate leaf[subject.OU] = \"%@\"",
-                                                     bundleId, expectedTeam];
-    BOOL ok = NO;
-    if (SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:appPath], kSecCSDefaultFlags, &code) == errSecSuccess
-        && SecRequirementCreateWithString((__bridge CFStringRef)reqString, kSecCSDefaultFlags, &req) == errSecSuccess
-        && SecStaticCodeCheckValidity(code, kSecCSDoNotValidateResources, req) == errSecSuccess) {
-        CFDictionaryRef info = NULL;
-        if (SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) == errSecSuccess) {
-            NSDictionary *dict = (__bridge NSDictionary *)info;
-            NSDictionary *ent = dict[(__bridge NSString *)kSecCodeInfoEntitlementsDict];
-            ok = [ent isKindOfClass:NSDictionary.class] && [ent[@"com.apple.developer.web-browser.public-key-credential"] isEqual:@YES];
-        }
-        if (info) CFRelease(info);
-    }
-    if (req) CFRelease(req);
-    if (code) CFRelease(code);
-    return ok;
-}
-
-NSString *DPVerifiedChromeApp(void) {
-    NSArray<NSString *> *candidates = @[
-        @"/Applications/Google Chrome.app",
-        [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/Google Chrome.app"],
-    ];
-    for (NSString *app in candidates) {
-        NSString *exe = [app stringByAppendingPathComponent:@"Contents/MacOS/Google Chrome"];
-        if (isVerifiedEntitledBrowser(app, @"com.google.Chrome", @"EQHXZ8M8AV") && [NSFileManager.defaultManager isExecutableFileAtPath:exe])
-            return app;
-    }
-    return nil;
-}
-
-DPPasskeyBackend DPSelectPasskeyBackend(NSString *home, NSString *__autoreleasing *outAppPath) {
-    if (outAppPath) *outAppPath = nil;
-    NSString *pristine = [home stringByAppendingPathComponent:@"pristine/Dia.app"];
-    NSString *pristineExe = [pristine stringByAppendingPathComponent:@"Contents/MacOS/Dia"];
-    BOOL hasPristine = home.length && [NSFileManager.defaultManager isExecutableFileAtPath:pristineExe];
-    const char *forced = getenv("DIAPATCH_PASSKEY_BACKEND");
-    if (forced && !strcmp(forced, "dia")) {
-        if (!hasPristine) return DPPasskeyBackendNone;
-        if (outAppPath) *outAppPath = pristine;
-        return DPPasskeyBackendDia;
-    }
-    if (forced && !strcmp(forced, "chrome")) {
-        NSString *chrome = DPVerifiedChromeApp();
-        if (!chrome) return DPPasskeyBackendNone;
-        if (outAppPath) *outAppPath = chrome;
-        return DPPasskeyBackendChrome;
-    }
-    // Default to Dia's own pristine copy; Chrome is strictly opt-in via DIAPATCH_PASSKEY_BACKEND=chrome.
-    if (!hasPristine) return DPPasskeyBackendNone;
-    if (outAppPath) *outAppPath = pristine;
-    return DPPasskeyBackendDia;
-}
-
-void DPPasskeyLog(NSString *home, NSString *line) {
+static void logPasskeyTiming(NSString *home, NSString *line) {
     if (!home.length || !line.length) return;
     FILE *log = fopen([home stringByAppendingPathComponent:@"diapatch.log"].fileSystemRepresentation, "a");
     if (!log) return;
@@ -163,6 +109,7 @@ static DPPasskeyHelper gHelper;
 static pthread_mutex_t gHelperLock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableData *gHelperReadBuf;
 static FILE *gHelperReadStream;
+static BOOL gHelperReadEOF;
 
 static NSDictionary *asDictionary(id value) { return [value isKindOfClass:NSDictionary.class] ? value : nil; }
 static NSArray *asArray(id value) { return [value isKindOfClass:NSArray.class] ? value : nil; }
@@ -172,22 +119,28 @@ static void resetHelperReadBuffer(FILE *stream) {
     if (gHelperReadStream != stream) {
         gHelperReadStream = stream;
         gHelperReadBuf = stream ? [NSMutableData data] : nil;
+        gHelperReadEOF = NO;
     }
 }
 
-static NSDictionary *readFromHelperTimed(int timeoutMs, int cancelFd, BOOL *outCancelled) {
-    if (outCancelled) *outCancelled = NO;
-    if (!gHelper.from) return nil;
+static NSDictionary *readFromHelperTimed(int timeoutMs) {
+    if (!gHelper.from) {
+        gHelperReadEOF = YES;
+        return nil;
+    }
+    gHelperReadEOF = NO;
     int fromFd = fileno(gHelper.from);
     if (fromFd < 0) {
-        // fmemopen streams used in unit tests have no underlying fd.
         NSMutableData *data = [NSMutableData data];
         char chunk[16 * 1024];
         size_t used = 0;
         for (;;) {
             int c = getc_unlocked(gHelper.from);
             if (c == EOF) {
-                if (!ferror(gHelper.from) || errno != EINTR) return nil;
+                if (!ferror(gHelper.from) || errno != EINTR) {
+                    gHelperReadEOF = YES;
+                    return nil;
+                }
                 clearerr(gHelper.from);
                 continue;
             }
@@ -204,8 +157,8 @@ static NSDictionary *readFromHelperTimed(int timeoutMs, int cancelFd, BOOL *outC
     resetHelperReadBuffer(gHelper.from);
     NSTimeInterval deadline = timeoutMs > 0 ? NSDate.timeIntervalSinceReferenceDate + (double)timeoutMs / 1000.0 : 0;
     for (;;) {
-        const uint8_t *bytes = gHelperReadBuf.bytes;
         if (gHelperReadBuf.length > 0) {
+            const uint8_t *bytes = gHelperReadBuf.bytes;
             const uint8_t *nul = memchr(bytes, 0, gHelperReadBuf.length);
             if (nul) {
                 NSUInteger msgLen = (NSUInteger)(nul - bytes);
@@ -220,38 +173,31 @@ static NSDictionary *readFromHelperTimed(int timeoutMs, int cancelFd, BOOL *outC
             if (rem <= 0) return nil;
             waitMs = (int)rem + 1;
         }
-        struct pollfd pfds[2] = {
-            { .fd = fromFd, .events = POLLIN },
-            { .fd = cancelFd >= 0 ? cancelFd : -1, .events = POLLIN },
-        };
-        int ready = poll(pfds, cancelFd >= 0 ? 2 : 1, waitMs);
+        struct pollfd pfd = { .fd = fromFd, .events = POLLIN };
+        int ready = poll(&pfd, 1, waitMs);
         if (ready < 0) {
             if (errno == EINTR) continue;
+            gHelperReadEOF = YES;
+            gHelperReadStream = NULL;
+            gHelperReadBuf = nil;
             return nil;
         }
         if (ready == 0) return nil;
-        if (cancelFd >= 0 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
-            char byte;
-            ssize_t n = read(cancelFd, &byte, 1);
-            if (n <= 0 && errno != EINTR) {
-                if (outCancelled) *outCancelled = YES;
-                return nil;
-            }
+        uint8_t chunk[16 * 1024];
+        ssize_t n = read(fromFd, chunk, sizeof chunk);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            gHelperReadEOF = YES;
+            gHelperReadStream = NULL;
+            gHelperReadBuf = nil;
+            return nil;
         }
-        if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-            uint8_t chunk[16 * 1024];
-            ssize_t n = read(fromFd, chunk, sizeof chunk);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return nil;
-            if (gHelperReadBuf.length + (NSUInteger)n > kMaxHelperMessageLength) return nil;
-            [gHelperReadBuf appendBytes:chunk length:(NSUInteger)n];
-        }
+        if (gHelperReadBuf.length + (NSUInteger)n > kMaxHelperMessageLength) return nil;
+        [gHelperReadBuf appendBytes:chunk length:(NSUInteger)n];
     }
 }
 
-__attribute__((unused)) static NSDictionary *readFromHelper(void) {
-    return readFromHelperTimed(-1, -1, NULL);
-}
+__attribute__((unused)) static NSDictionary *readFromHelper(void) { return readFromHelperTimed(-1); }
 
 static int writeCDP(NSString *method, NSDictionary *params, NSString *session) {
     if (!gHelper.to || !method) return 0;
@@ -288,10 +234,7 @@ static BOOL eventIndicatesTargetClosed(NSDictionary *reply, NSString *session, N
 }
 
 static NSDictionary *sendWithEventsTimed(NSString *method, NSDictionary *params, NSString *session, NSString *targetId,
-                                         int timeoutMs, int cancelFd, BOOL *outCancelled, BOOL *outTargetClosed,
-                                         void (^onEvent)(NSDictionary *event)) {
-    if (outCancelled) *outCancelled = NO;
-    if (outTargetClosed) *outTargetClosed = NO;
+                                         int timeoutMs, void (^onEvent)(NSDictionary *event)) {
     if (!gHelper.to || !gHelper.from || !method) return nil;
     int id = writeCDP(method, params, session);
     if (!id) return nil;
@@ -303,37 +246,34 @@ static NSDictionary *sendWithEventsTimed(NSString *method, NSDictionary *params,
             if (rem <= 0) return nil;
             remMs = (int)rem + 1;
         }
-        BOOL cancelled = NO;
-        NSDictionary *reply = readFromHelperTimed(remMs, cancelFd, &cancelled);
-        if (!reply) {
-            if (outCancelled) *outCancelled = cancelled;
-            return nil;
-        }
+        NSDictionary *reply = readFromHelperTimed(remMs);
+        if (!reply) return nil;
         if ([reply[@"id"] intValue] == id) return reply;
-        if (eventIndicatesTargetClosed(reply, session, targetId)) {
-            if (outTargetClosed) *outTargetClosed = YES;
-            return nil;
-        }
+        if (eventIndicatesTargetClosed(reply, session, targetId)) return nil;
         if (onEvent && reply[@"method"] && (!session || !reply[@"sessionId"] || [reply[@"sessionId"] isEqual:session])) onEvent(reply);
     }
 }
 
 static NSDictionary *sendWithEvents(NSString *method, NSDictionary *params, NSString *session, void (^onEvent)(NSDictionary *event)) {
-    return sendWithEventsTimed(method, params, session, nil, -1, -1, NULL, NULL, onEvent);
+    return sendWithEventsTimed(method, params, session, nil, -1, onEvent);
 }
 
 static NSDictionary *send(NSString *method, NSDictionary *params, NSString *session) {
     return sendWithEvents(method, params, session, nil);
 }
 
-static id evaluateWithEvents(NSString *session, NSString *expression, void (^onEvent)(NSDictionary *event)) {
+static id evaluateTimed(NSString *session, NSString *targetId, NSString *expression, int timeoutMs, void (^onEvent)(NSDictionary *event)) {
     if (!expression) return nil;
     NSDictionary *params = @{ @"expression" : expression, @"awaitPromise" : @YES, @"returnByValue" : @YES, @"userGesture" : @YES };
-    NSDictionary *reply = sendWithEvents(@"Runtime.evaluate", params, session, onEvent);
+    NSDictionary *reply = sendWithEventsTimed(@"Runtime.evaluate", params, session, targetId, timeoutMs, onEvent);
     return asDictionary(asDictionary(reply[@"result"])[@"result"])[@"value"];
 }
 
-static id evaluate(NSString *session, NSString *expression) {
+static id evaluateWithEvents(NSString *session, NSString *expression, void (^onEvent)(NSDictionary *event)) {
+    return evaluateTimed(session, nil, expression, -1, onEvent);
+}
+
+__attribute__((unused)) static id evaluate(NSString *session, NSString *expression) {
     return evaluateWithEvents(session, expression, nil);
 }
 
@@ -421,11 +361,13 @@ static void *watchForCancel(void *_) {
 
 static NSArray<NSString *> *const kAccountStore = @[ @"global_key_value_store.db", @"global_key_value_store.db-wal", @"global_key_value_store.db-shm" ];
 
-static NSArray *modificationDates(NSString *folder) {
-    NSMutableArray *dates = [NSMutableArray array];
-    for (NSString *name in kAccountStore)
-        [dates addObject:[NSFileManager.defaultManager attributesOfItemAtPath:[folder stringByAppendingPathComponent:name] error:nil].fileModificationDate ?: NSNull.null];
-    return dates;
+static NSArray *accountStoreSignatures(NSString *folder) {
+    NSMutableArray *sigs = [NSMutableArray array];
+    for (NSString *name in kAccountStore) {
+        NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:[folder stringByAppendingPathComponent:name] error:nil];
+        [sigs addObject:attrs ? @[ @(attrs.fileSize), attrs.fileModificationDate ?: NSNull.null ] : NSNull.null];
+    }
+    return sigs;
 }
 
 // Dia may be writing its account store: copy until the files hold still.
@@ -433,13 +375,15 @@ static void signInAsDia(NSString *userData) {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *dia = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Dia/User Data"];
     [files createDirectoryAtPath:userData withIntermediateDirectories:YES attributes:nil error:nil];
+    NSArray *before = accountStoreSignatures(dia);
+    if ([accountStoreSignatures(userData) isEqual:before]) return;
     for (int tries = 0; tries < 5; tries++) {
-        NSArray *before = modificationDates(dia);
+        if (tries > 0) before = accountStoreSignatures(dia);
         for (NSString *name in kAccountStore) {
             [files removeItemAtPath:[userData stringByAppendingPathComponent:name] error:nil];
             [files copyItemAtPath:[dia stringByAppendingPathComponent:name] toPath:[userData stringByAppendingPathComponent:name] error:nil];
         }
-        if ([modificationDates(dia) isEqual:before]) return;
+        if ([accountStoreSignatures(dia) isEqual:before]) return;
     }
 }
 
@@ -454,20 +398,22 @@ static void skipIntro(NSString *data) {
     CFPreferencesAppSynchronize(preferences);
 }
 
-static void cleanHelperProfile(NSString *profileDir) {
+static void pruneProfileBloat(NSString *profileDir) {
     NSFileManager *files = NSFileManager.defaultManager;
-    for (NSString *saved in @[ @"Sessions", @"Sessions_Encrypted", @"tabs.db", @"tabs.db-wal", @"tabs.db-shm",
-                               @"Extensions", @"Extension State", @"Service Worker", @"Cache", @"Code Cache" ])
-        [files removeItemAtPath:[profileDir stringByAppendingPathComponent:saved] error:nil];
+    for (NSString *item in @[ @"Sessions", @"Sessions_Encrypted", @"tabs.db", @"tabs.db-wal", @"tabs.db-shm",
+                              @"Extensions", @"Extension State", @"Service Worker", @"Cache", @"Code Cache" ])
+        [files removeItemAtPath:[profileDir stringByAppendingPathComponent:item] error:nil];
 }
 
 static void forgetWindows(NSString *userData) {
     NSFileManager *files = NSFileManager.defaultManager;
-    for (NSString *top in @[ @"Webstore Downloads", @"component_crx_cache", @"BrowserMetrics" ])
-        [files removeItemAtPath:[userData stringByAppendingPathComponent:top] error:nil];
-    cleanHelperProfile([userData stringByAppendingPathComponent:@"Default"]);
+    for (NSString *bloat in @[ @"Webstore Downloads", @"component_crx_cache", @"BrowserMetrics", @"BrowserMetrics-spare.pma",
+                               @"WasmTtsEngine", @"WidevineCdm", @"CertificateRevocation", @"OnDeviceHeadSuggestModel",
+                               @"ActorSafetyLists", @"ZxcvbnData", @"OptimizationHints" ])
+        [files removeItemAtPath:[userData stringByAppendingPathComponent:bloat] error:nil];
+    pruneProfileBloat([userData stringByAppendingPathComponent:@"Default"]);
     for (NSString *name in [files contentsOfDirectoryAtPath:userData error:nil])
-        if ([name hasPrefix:@"Profile "]) cleanHelperProfile([userData stringByAppendingPathComponent:name]);
+        if ([name hasPrefix:@"Profile "]) pruneProfileBloat([userData stringByAppendingPathComponent:name]);
 }
 
 // Fetch.fulfillRequest creates a response without SSLInfo, so Chromium rejects WebAuthn on it unless this pref is set.
@@ -511,64 +457,7 @@ static NSDictionary *sheetBounds(void) {
     };
 }
 
-static pid_t spawnCDPProcess(NSArray<NSString *> *args, NSArray<NSString *> *envOverrides, int toHelper[2], int fromHelper[2]) {
-    const char **argv = calloc(args.count + 1, sizeof *argv);
-    if (!argv) return 0;
-    for (NSUInteger i = 0; i < args.count; i++) argv[i] = args[i].UTF8String;
-    // adddup2 onto 3 and 4 would clobber a pipe end already sitting there.
-    int childIn = toHelper[0] <= 4 ? fcntl(toHelper[0], F_DUPFD_CLOEXEC, 5) : toHelper[0];
-    int childOut = fromHelper[1] <= 4 ? fcntl(fromHelper[1], F_DUPFD_CLOEXEC, 5) : fromHelper[1];
-    pid_t pid = 0;
-    if (childIn >= 0 && childOut >= 0) {
-        posix_spawn_file_actions_t files;
-        posix_spawn_file_actions_init(&files);
-        posix_spawn_file_actions_adddup2(&files, childIn, 3);
-        posix_spawn_file_actions_adddup2(&files, childOut, 4);
-        for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&files, fd, "/dev/null", fd ? O_WRONLY : O_RDONLY, 0);
-        pid = DPSpawnDisclaimed(argv, envOverrides, &files);
-        posix_spawn_file_actions_destroy(&files);
-    }
-    if (childIn >= 0 && childIn != toHelper[0]) close(childIn);
-    if (childOut >= 0 && childOut != fromHelper[1]) close(childOut);
-    free(argv);
-    return pid;
-}
-
-pid_t DPLaunchPasskeyBrowser(NSString *home, DPPasskeyBackend backend, NSString *appPath, BOOL startNoWindow, int toHelper[2], int fromHelper[2]) {
-    if (backend == DPPasskeyBackendChrome && appPath.length) {
-        NSString *data = [home stringByAppendingPathComponent:@"passkey-chrome"];
-        [NSFileManager.defaultManager createDirectoryAtPath:data withIntermediateDirectories:YES attributes:@{ NSFilePosixPermissions : @0700 } error:nil];
-        chmod(data.fileSystemRepresentation, 0700);
-        NSString *userData = [data stringByAppendingPathComponent:@"ud"];
-        forgetWindows(userData);
-        allowSyntheticOrigin(userData);
-
-        NSString *exe = [appPath stringByAppendingPathComponent:@"Contents/MacOS/Google Chrome"];
-        NSDictionary *bounds = sheetBounds();
-        NSMutableArray<NSString *> *args = [@[
-            exe,
-            [@"--user-data-dir=" stringByAppendingString:userData],
-            @"--no-first-run",
-            @"--no-default-browser-check",
-            @"--hide-crash-restore-bubble",
-            @"--disable-extensions",
-            @"--disable-component-extensions-with-background-pages",
-            @"--disable-background-networking",
-            @"--disable-sync",
-            @"--remote-debugging-pipe",
-            @"--mute-audio",
-        ] mutableCopy];
-        if (startNoWindow) {
-            [args addObject:@"--no-startup-window"];
-        } else {
-            [args addObject:[NSString stringWithFormat:@"--window-size=%@,%@", bounds[@"width"], bounds[@"height"]]];
-            [args addObject:[NSString stringWithFormat:@"--window-position=%@,%@", bounds[@"left"], bounds[@"top"]]];
-            [args addObject:@"about:blank"];
-        }
-        return spawnCDPProcess(args, nil, toHelper, fromHelper);
-    }
-
-    if (backend != DPPasskeyBackendDia) return 0;
+static pid_t launchHelper(NSString *home, int toHelper[2], int fromHelper[2]) {
     NSString *data = [home stringByAppendingPathComponent:@"passkey-helper"];
     // It holds a copy of Dia's signed-in account.
     [NSFileManager.defaultManager createDirectoryAtPath:data withIntermediateDirectories:YES attributes:@{ NSFilePosixPermissions : @0700 } error:nil];
@@ -579,26 +468,49 @@ pid_t DPLaunchPasskeyBrowser(NSString *home, DPPasskeyBackend backend, NSString 
     forgetWindows(userData);
     allowSyntheticOrigin(userData);
 
-    NSString *exe = [(appPath.length ? appPath : [home stringByAppendingPathComponent:@"pristine/Dia.app"]) stringByAppendingPathComponent:@"Contents/MacOS/Dia"];
+    NSString *app = [home stringByAppendingPathComponent:@"pristine/Dia.app/Contents/MacOS/Dia"];
+    NSString *profile = [@"--user-data-dir=" stringByAppendingString:[data stringByAppendingPathComponent:@"ud"]];
     NSDictionary *bounds = sheetBounds();
-    // Disable sync and extensions so the helper stays minimal and doesn't touch synced user state.
-    NSArray<NSString *> *args = @[
-        exe,
-        [@"--user-data-dir=" stringByAppendingString:[data stringByAppendingPathComponent:@"ud"]],
-        [NSString stringWithFormat:@"--window-size=%@,%@", bounds[@"width"], bounds[@"height"]],
-        [NSString stringWithFormat:@"--window-position=%@,%@", bounds[@"left"], bounds[@"top"]],
-        @"--no-first-run",
-        @"--no-default-browser-check",
-        @"--disable-extensions",
-        @"--disable-component-extensions-with-background-pages",
-        @"--disable-background-networking",
-        @"--remote-debugging-pipe",
-        @"--mute-audio",
-        @"-transientFeatureFlagOverrides", @"sync-enabled=false",
-    ];
-    return spawnCDPProcess(args, @[ [@"CFFIXED_USER_HOME=" stringByAppendingString:data] ], toHelper, fromHelper);
-}
+    NSString *size = [NSString stringWithFormat:@"--window-size=%@,%@", bounds[@"width"], bounds[@"height"]];
+    NSString *position = [NSString stringWithFormat:@"--window-position=%@,%@", bounds[@"left"], bounds[@"top"]];
+    // Disable sync and background components so the helper's empty profile boots fast and doesn't touch synced data.
+    const char *argv[] = {
+        app.fileSystemRepresentation,
+        profile.UTF8String,
+        size.UTF8String,
+        position.UTF8String,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-component-extensions-with-background-pages",
+        "--disable-background-networking",
+        "--disable-software-updater",
+        "--disable-component-update",
+        "--onboarding-force-complete",
+        "--onboarding-skip-wizard",
+        "--remote-debugging-pipe",
+        "--mute-audio",
+        "-transientFeatureFlagOverrides", "sync-enabled=false",
+        NULL,
+    };
 
+    // adddup2 onto 3 and 4 would clobber a pipe end already sitting there.
+    int childIn = toHelper[0] <= 4 ? fcntl(toHelper[0], F_DUPFD_CLOEXEC, 5) : toHelper[0];
+    int childOut = fromHelper[1] <= 4 ? fcntl(fromHelper[1], F_DUPFD_CLOEXEC, 5) : fromHelper[1];
+    pid_t pid = 0;
+    if (childIn >= 0 && childOut >= 0) {
+        posix_spawn_file_actions_t files;
+        posix_spawn_file_actions_init(&files);
+        posix_spawn_file_actions_adddup2(&files, childIn, 3);
+        posix_spawn_file_actions_adddup2(&files, childOut, 4);
+        for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&files, fd, "/dev/null", fd ? O_WRONLY : O_RDONLY, 0);
+        pid = DPSpawnDisclaimed(argv, @[ [@"CFFIXED_USER_HOME=" stringByAppendingString:data] ], &files);
+        posix_spawn_file_actions_destroy(&files);
+    }
+    if (childIn >= 0 && childIn != toHelper[0]) close(childIn);
+    if (childOut >= 0 && childOut != fromHelper[1]) close(childOut);
+    return pid;
+}
 
 static BOOL hasWindowOnScreen(pid_t pid) {
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
@@ -612,13 +524,13 @@ typedef NS_ENUM(int, DPStartup) { DPStartupReady, DPStartupSignedOut, DPStartupF
 static DPStartup waitForStartupTab(pid_t pid, int seconds, NSString **targetId, NSNumber **windowId) {
     int maxTries = seconds * 33;
     for (int tries = 0, tablessWindow = 0; tries < maxTries; tries++, usleep(30000)) {
-        NSDictionary *targets = send(@"Target.getTargets", nil, nil);
+        NSDictionary *targets = sendWithEventsTimed(@"Target.getTargets", nil, nil, nil, 5000, nil);
         if (!targets) return DPStartupFailed;
         for (NSDictionary *target in asArray(asDictionary(targets[@"result"])[@"targetInfos"])) {
             if (![target isKindOfClass:NSDictionary.class] || ![target[@"type"] isEqual:@"page"]) continue;
             NSString *tid = asString(target[@"targetId"]);
             if (!tid) continue;
-            NSDictionary *window = asDictionary(send(@"Browser.getWindowForTarget", @{ @"targetId" : tid }, nil)[@"result"]);
+            NSDictionary *window = asDictionary(sendWithEventsTimed(@"Browser.getWindowForTarget", @{ @"targetId" : tid }, nil, nil, 2000, nil)[@"result"]);
             if (![asDictionary(window[@"bounds"])[@"width"] intValue] || !window[@"windowId"]) continue;
             *targetId = tid;
             *windowId = window[@"windowId"];
@@ -677,9 +589,9 @@ static NSString *navigationError(NSDictionary *navigation) { return asString(asD
 
 static BOOL atOrigin(NSString *session, NSString *origin, void (^onEvent)(NSDictionary *event)) {
     for (int tries = 0; tries < 250; tries++, usleep(20000)) {
-        NSArray *state = evaluateWithEvents(session, @"[location.origin, document.readyState]", onEvent);
+        NSArray *state = evaluateTimed(session, nil, @"[location.origin, document.readyState]", 5000, onEvent);
         if (!state) {
-            if (!gHelper.from || feof(gHelper.from)) return NO;
+            if (!gHelper.from || gHelperReadEOF) return NO;
             continue;
         }
         if (![state isKindOfClass:NSArray.class] || state.count < 2) return NO;
@@ -687,46 +599,6 @@ static BOOL atOrigin(NSString *session, NSString *origin, void (^onEvent)(NSDict
         if ([state.lastObject isEqual:@"complete"]) return YES;
     }
     return NO;
-}
-
-BOOL DPPasskeyOpenOriginSynthetic(NSString *session, NSString *origin) {
-    NSString *expectedOrigin = originOfURL(origin);
-    if (!expectedOrigin || ![expectedOrigin hasPrefix:@"https://"]) return NO;
-
-    send(@"Page.setBypassCSP", @{ @"enabled" : @YES }, session);
-    send(@"Emulation.setScriptExecutionDisabled", @{ @"value" : @YES }, session);
-    send(@"Fetch.enable", @{ @"patterns" : @[ @{ @"urlPattern" : @"*", @"requestStage" : @"Request" } ] }, session);
-
-    NSRange schemeEnd = [expectedOrigin rangeOfString:@"://"];
-    NSString *site = schemeEnd.location != NSNotFound ? [expectedOrigin substringFromIndex:NSMaxRange(schemeEnd)] : expectedOrigin;
-    NSString *syntheticBody = [[pageHTML(@"Use your passkey for {site}",
-                                         @"DiaTweaks opened this window to reach Apple Passwords. It closes by itself.",
-                                         site) dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
-
-    void (^onEvent)(NSDictionary *) = ^(NSDictionary *event) {
-        if (![event[@"method"] isEqualToString:@"Fetch.requestPaused"]) return;
-        NSDictionary *params = asDictionary(event[@"params"]);
-        NSString *requestId = asString(params[@"requestId"]);
-        NSString *url = asString(asDictionary(params[@"request"])[@"url"]);
-        NSString *type = asString(params[@"resourceType"]);
-        if (!requestId) return;
-        if ([type isEqualToString:@"Document"] && [originOfURL(url) isEqualToString:expectedOrigin]) {
-            writeCDP(@"Fetch.fulfillRequest", @{
-                @"requestId" : requestId,
-                @"responseCode" : @200,
-                @"responseHeaders" : @[ @{ @"name" : @"Content-Type", @"value" : @"text/html; charset=utf-8" } ],
-                @"body" : syntheticBody,
-            }, session);
-            return;
-        }
-        writeCDP(@"Fetch.failRequest", @{ @"requestId" : requestId, @"errorReason" : @"Aborted" }, session);
-    };
-
-    NSDictionary *nav = sendWithEvents(@"Page.navigate", @{ @"url" : [expectedOrigin stringByAppendingString:@"/"] }, session, onEvent);
-    BOOL landed = nav && !navigationError(nav).length && atOrigin(session, expectedOrigin, onEvent);
-    send(@"Fetch.disable", nil, session);
-    send(@"Emulation.setScriptExecutionDisabled", @{ @"value" : @NO }, session);
-    return landed;
 }
 
 static BOOL openOrigin(NSString *session, NSString *origin, NSString *pagePath) {
@@ -807,6 +679,48 @@ static BOOL openOrigin(NSString *session, NSString *origin, NSString *pagePath) 
     return landed;
 }
 
+static BOOL openOriginSynthetic(NSString *session, NSString *targetId, NSString *origin) {
+    NSString *expectedOrigin = originOfURL(origin);
+    if (!expectedOrigin || (![expectedOrigin hasPrefix:@"https://"] && ![expectedOrigin hasPrefix:@"http://"])) return NO;
+
+    sendWithEventsTimed(@"Page.setBypassCSP", @{ @"enabled" : @YES }, session, targetId, 5000, nil);
+    sendWithEventsTimed(@"Emulation.setScriptExecutionDisabled", @{ @"value" : @YES }, session, targetId, 5000, nil);
+    sendWithEventsTimed(@"Fetch.enable", @{ @"patterns" : @[ @{ @"urlPattern" : @"*", @"requestStage" : @"Request" } ] }, session, targetId, 5000, nil);
+
+    NSRange schemeEnd = [expectedOrigin rangeOfString:@"://"];
+    NSString *site = schemeEnd.location != NSNotFound ? [expectedOrigin substringFromIndex:NSMaxRange(schemeEnd)] : expectedOrigin;
+    NSString *syntheticBody = [[pageHTML(@"Use your passkey for {site}",
+                                         @"DiaTweaks opened this window to reach Apple Passwords. It closes by itself.",
+                                         site) dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+
+    void (^onEvent)(NSDictionary *) = ^(NSDictionary *event) {
+        if (![event[@"method"] isEqualToString:@"Fetch.requestPaused"]) return;
+        NSDictionary *params = asDictionary(event[@"params"]);
+        NSString *requestId = asString(params[@"requestId"]);
+        NSString *url = asString(asDictionary(params[@"request"])[@"url"]);
+        NSString *type = asString(params[@"resourceType"]);
+        if (!requestId) return;
+        if ([type isEqualToString:@"Document"] && [originOfURL(url) isEqualToString:expectedOrigin]) {
+            writeCDP(@"Fetch.fulfillRequest", @{
+                @"requestId" : requestId,
+                @"responseCode" : @200,
+                @"responseHeaders" : @[ @{ @"name" : @"Content-Type", @"value" : @"text/html; charset=utf-8" } ],
+                @"body" : syntheticBody,
+            }, session);
+            return;
+        }
+        writeCDP(@"Fetch.failRequest", @{ @"requestId" : requestId, @"errorReason" : @"Aborted" }, session);
+    };
+
+    BOOL landed = NO;
+    NSDictionary *nav = sendWithEventsTimed(@"Page.navigate", @{ @"url" : [expectedOrigin stringByAppendingString:@"/"] }, session, targetId, 5000, onEvent);
+    if (nav && !navigationError(nav).length) landed = atOrigin(session, expectedOrigin, onEvent);
+
+    sendWithEventsTimed(@"Fetch.disable", nil, session, targetId, 5000, nil);
+    sendWithEventsTimed(@"Emulation.setScriptExecutionDisabled", @{ @"value" : @NO }, session, targetId, 5000, nil);
+    return landed;
+}
+
 // Only the frontmost app can bring another forward, and that's Dia.
 static void tellDia(NSString *what, pid_t helper) {
     [NSDistributedNotificationCenter.defaultCenter postNotificationName:[@"com.diapatches.passkeys." stringByAppendingString:what]
@@ -815,10 +729,80 @@ static void tellDia(NSString *what, pid_t helper) {
                                                      deliverImmediately:YES];
 }
 
-NSDictionary *DPPasskeyExecuteWebAuthnWithCancel(NSString *session, NSString *targetId, NSString *kind, NSString *origin, NSDictionary *options,
-                                                 int cancelFd, BOOL *outCancelled, BOOL *outTargetClosed) {
-    if (outCancelled) *outCancelled = NO;
-    if (outTargetClosed) *outTargetClosed = NO;
+static NSDictionary *runInHelperWithHome(NSString *home, pid_t pid, NSString *kind, NSString *origin, NSString *path, id options) {
+    if (![kind isKindOfClass:NSString.class] || ![origin isKindOfClass:NSString.class] || ![options isKindOfClass:NSDictionary.class])
+        return failure(@"Invalid passkey request.");
+
+    CFAbsoluteTime tStart = CFAbsoluteTimeGetCurrent();
+    // Verify the origin's TLS certificate in parallel with Dia's cold boot so the synthetic origin adds 0 ms.
+    __block DPTLSStatus probeStatus = DPTLSStatusTransportError;
+    dispatch_group_t tlsGroup = dispatch_group_create();
+    dispatch_group_async(tlsGroup, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        probeStatus = verifyOriginTLS(origin);
+    });
+
+    NSString *targetId = nil;
+    NSNumber *windowId = nil;
+    NSString *mode = @"fast-target";
+    NSDictionary *bounds = sheetBounds();
+
+    // Create a clean target immediately once CDP responds instead of waiting for Dia's SwiftUI shell window.
+    if (sendWithEventsTimed(@"Target.getTargets", nil, nil, nil, 15000, nil)) {
+        NSDictionary *created = sendWithEventsTimed(@"Target.createTarget", @{
+            @"url" : @"about:blank",
+            @"newWindow" : @YES,
+            @"width" : bounds[@"width"],
+            @"height" : bounds[@"height"],
+            @"left" : bounds[@"left"],
+            @"top" : bounds[@"top"],
+        }, nil, nil, 5000, nil);
+        targetId = asString(asDictionary(created[@"result"])[@"targetId"]);
+    }
+
+    if (!targetId) {
+        mode = @"startup-tab";
+        DPStartup startup = waitForStartupTab(pid, 60, &targetId, &windowId);
+        if (startup == DPStartupSignedOut) {
+            tellDia(@"signIn", pid);
+            startup = waitForStartupTab(pid, 600, &targetId, &windowId);
+        }
+        if (startup != DPStartupReady || !targetId || !windowId) return failure(@"The passkey copy of Dia didn't open.");
+        sendWithEventsTimed(@"Browser.setWindowBounds", @{ @"windowId" : windowId, @"bounds" : bounds }, nil, nil, 2000, nil);
+    }
+
+    NSDictionary *attached = sendWithEventsTimed(@"Target.attachToTarget", @{ @"targetId" : targetId, @"flatten" : @YES }, nil, targetId, 5000, nil);
+    NSString *session = asString(asDictionary(attached[@"result"])[@"sessionId"]);
+    if (!session) return failure(@"Couldn't connect to the passkey copy of Dia.");
+    CFAbsoluteTime tBoot = CFAbsoluteTimeGetCurrent();
+
+    BOOL tlsDone = dispatch_group_wait(tlsGroup, dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC)) == 0;
+    DPTLSStatus tlsStatus = tlsDone ? probeStatus : DPTLSStatusTransportError;
+    if (tlsStatus == DPTLSStatusCertError) return failure(@"The site's TLS certificate isn't trusted.");
+
+    BOOL opened = NO;
+    if (tlsStatus == DPTLSStatusVerified) opened = openOriginSynthetic(session, targetId, origin);
+    if (!opened) opened = openOrigin(session, origin, path);
+    if (!opened) return failure(@"Couldn't open the site in the passkey copy of Dia.");
+    CFAbsoluteTime tOpen = CFAbsoluteTimeGetCurrent();
+
+    sendWithEventsTimed(@"Page.bringToFront", nil, session, targetId, 2000, nil);
+    tellDia(@"show", pid);
+    // WebAuthn refuses an unfocused page, and focus comes once Dia has brought the copy forward.
+    for (int tries = 0; tries < 75; tries++) {
+        id focused = evaluateTimed(session, targetId, @"document.hasFocus()", 2000, nil);
+        if ([focused boolValue]) break;
+        if (!gHelper.from || gHelperReadEOF) break;
+        usleep(20000);
+    }
+    CFAbsoluteTime tReady = CFAbsoluteTimeGetCurrent();
+    logPasskeyTiming(home, [NSString stringWithFormat:@"mode=%@ tls=%lu boot=%dms open=%dms focus=%dms ready=%dms origin=%@",
+                                                      mode, (unsigned long)tlsStatus,
+                                                      (int)((tBoot - tStart) * 1000),
+                                                      (int)((tOpen - tBoot) * 1000),
+                                                      (int)((tReady - tOpen) * 1000),
+                                                      (int)((tReady - tStart) * 1000),
+                                                      origin]);
+
     NSData *json = [NSJSONSerialization dataWithJSONObject:@{ @"kind" : kind, @"options" : options, @"origin" : origin } options:0 error:nil];
     if (!json) return failure(@"Invalid passkey request.");
     // The site can navigate away after arriving, and the passkey would then be for wherever it went. Checked in the same
@@ -834,135 +818,22 @@ NSDictionary *DPPasskeyExecuteWebAuthnWithCancel(NSString *session, NSString *ta
                                                     "  } catch (e) { return { error: { name: e.name === 'TimeoutError' ? 'NotAllowedError' : e.name, message: e.message } }; }"
                                                     "})(%@)",
                                                    [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
-    int requestedMs = [options[@"timeout"] isKindOfClass:NSNumber.class] ? [options[@"timeout"] intValue] : 300000;
-    if (requestedMs <= 0) requestedMs = 300000;
-    if (requestedMs > 600000) requestedMs = 600000;
-    int cdpTimeoutMs = requestedMs + 15000;
-    NSDictionary *params = @{ @"expression" : script, @"awaitPromise" : @YES, @"returnByValue" : @YES, @"userGesture" : @YES };
-    NSDictionary *reply = sendWithEventsTimed(@"Runtime.evaluate", params, session, targetId, cdpTimeoutMs, cancelFd, outCancelled, outTargetClosed, nil);
-    id result = asDictionary(asDictionary(reply[@"result"])[@"result"])[@"value"];
-    if (![result isKindOfClass:NSDictionary.class]) {
-        if (outCancelled && *outCancelled) return failure(@"The passkey request was cancelled.");
-        return failure(@"The passkey helper quit before answering.");
+    int requestedMs = 300000;
+    id rawTimeout = options[@"timeout"];
+    if ([rawTimeout isKindOfClass:NSNumber.class]) {
+        long long t = [rawTimeout longLongValue];
+        if (t > 0 && t < 600000) requestedMs = (int)t;
+        else if (t >= 600000) requestedMs = 600000;
     }
-    if (result[@"credential"]) evaluate(session, pageScript(@"Done", @"This window closes in a moment. Thanks for waiting."));
+    id result = evaluateTimed(session, targetId, script, requestedMs + 15000, nil);
+    if (![result isKindOfClass:NSDictionary.class]) return failure(@"The passkey copy of Dia quit before answering.");
+    if (result[@"credential"]) evaluateTimed(session, targetId, pageScript(@"Done", @"This window closes in a moment. Thanks for waiting."), 1500, nil);
     return result;
 }
 
-static NSDictionary *runInHelperWithBackend(NSString *home, DPPasskeyBackend backend, pid_t pid, NSString *kind, NSString *origin, NSString *path, id options) {
-    if (![kind isKindOfClass:NSString.class] || ![origin isKindOfClass:NSString.class] || ![options isKindOfClass:NSDictionary.class])
-        return failure(@"Invalid passkey request.");
-    NSDate *t0 = NSDate.date;
-
-    // Verify TLS in parallel with helper startup so cold boot pays 0 ms extra for the TLS check.
-    __block DPTLSStatus tlsStatus = DPTLSStatusTransportError;
-    dispatch_group_t tlsGroup = dispatch_group_create();
-    dispatch_group_async(tlsGroup, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        tlsStatus = DPVerifyOriginTLS(origin);
-    });
-
-    NSString *targetId = nil;
-    NSNumber *windowId = nil;
-    if (backend == DPPasskeyBackendChrome) {
-        if (!send(@"Target.getTargets", nil, nil)) {
-            dispatch_group_wait(tlsGroup, dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC));
-            return failure(@"The passkey helper didn't open.");
-        }
-        NSDictionary *bounds = sheetBounds();
-        NSDictionary *created = send(@"Target.createTarget", @{
-            @"url" : @"about:blank",
-            @"newWindow" : @YES,
-            @"width" : bounds[@"width"],
-            @"height" : bounds[@"height"],
-            @"left" : bounds[@"left"],
-            @"top" : bounds[@"top"],
-        }, nil);
-        targetId = asString(asDictionary(created[@"result"])[@"targetId"]);
-        if (!targetId) {
-            dispatch_group_wait(tlsGroup, dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC));
-            return failure(@"Couldn't open a passkey window.");
-        }
-        NSDictionary *window = asDictionary(send(@"Browser.getWindowForTarget", @{ @"targetId" : targetId }, nil)[@"result"]);
-        windowId = window[@"windowId"];
-    } else {
-        DPStartup startup = waitForStartupTab(pid, 60, &targetId, &windowId);
-        if (startup == DPStartupSignedOut) {
-            tellDia(@"signIn", pid);
-            startup = waitForStartupTab(pid, 600, &targetId, &windowId);
-        }
-        if (startup != DPStartupReady || !targetId || !windowId) return failure(@"The passkey copy of Dia didn't open.");
-    }
-    NSTimeInterval bootMs = -t0.timeIntervalSinceNow * 1000.0;
-
-    if (windowId) send(@"Browser.setWindowBounds", @{ @"windowId" : windowId, @"bounds" : sheetBounds() }, nil);
-    NSDictionary *attached = send(@"Target.attachToTarget", @{ @"targetId" : targetId, @"flatten" : @YES }, nil);
-    NSString *session = asString(asDictionary(attached[@"result"])[@"sessionId"]);
-    if (!session) return failure(@"Couldn't connect to the passkey helper.");
-
-    dispatch_group_wait(tlsGroup, dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC));
-    NSDate *tOpen = NSDate.date;
-    BOOL opened = NO;
-    if (tlsStatus == DPTLSStatusCertError) {
-        return failure(@"The site's TLS certificate isn't trusted.");
-    } else if (tlsStatus == DPTLSStatusVerified) {
-        opened = DPPasskeyOpenOriginSynthetic(session, origin);
-    } else {
-        opened = openOrigin(session, origin, path);
-    }
-    if (!opened) return failure(@"Couldn't open the site in the passkey helper.");
-    NSTimeInterval openMs = -tOpen.timeIntervalSinceNow * 1000.0;
-
-    NSDate *tFocus = NSDate.date;
-    tellDia(@"show", pid);
-    // WebAuthn refuses an unfocused page, and focus comes once Dia has brought the copy forward.
-    for (int tries = 0; tries < 80; tries++, usleep(25000))
-        if ([evaluate(session, @"document.hasFocus()") boolValue]) break;
-    NSTimeInterval focusMs = -tFocus.timeIntervalSinceNow * 1000.0;
-    DPPasskeyLog(home, [NSString stringWithFormat:@"backend=%s mode=cold boot=%.0fms open=%.0fms focus=%.0fms ready=%.0fms",
-                                                  backend == DPPasskeyBackendChrome ? "chrome" : "dia",
-                                                  bootMs, openMs, focusMs, -t0.timeIntervalSinceNow * 1000.0]);
-
-    return DPPasskeyExecuteWebAuthnWithCancel(session, targetId, kind, origin, options, -1, NULL, NULL);
-}
-
 __attribute__((unused)) static NSDictionary *runInHelper(pid_t pid, NSString *kind, NSString *origin, NSString *path, id options) {
-    return runInHelperWithBackend(nil, DPPasskeyBackendDia, pid, kind, origin, path, options);
+    return runInHelperWithHome(nil, pid, kind, origin, path, options);
 }
-
-BOOL DPValidPasskeyRequest(NSDictionary *request) { return validRequest(request); }
-BOOL DPValidPasskeyWarmRequest(NSDictionary *request) {
-    return [request isKindOfClass:NSDictionary.class] && [request[@"kind"] isEqual:@"warm"] && canonicalOrigin(request[@"origin"]);
-}
-NSDictionary *DPReadPasskeyNativeMessage(FILE *stream) { return readMessageFrom(stream); }
-void DPWritePasskeyNativeMessage(NSDictionary *message) { writeMessage(message); }
-NSDictionary *DPPasskeyFailure(NSString *message) { return failure(message); }
-NSDictionary *DPPasskeySheetBounds(void) { return sheetBounds(); }
-void DPPasskeyTellDia(NSString *what, pid_t helper) { tellDia(what, helper); }
-void DPSetActivePasskeyHelper(pid_t pid, FILE *from, FILE *to) {
-    pthread_mutex_lock(&gHelperLock);
-    gHelper.pid = pid;
-    gHelper.from = from;
-    gHelper.to = to;
-    gHelper.phase = pid > 0 ? HelperRunning : HelperGone;
-    resetHelperReadBuffer(from);
-    pthread_mutex_unlock(&gHelperLock);
-}
-NSDictionary *DPPasskeyCDPSend(NSString *method, NSDictionary *params, NSString *session) { return send(method, params, session); }
-NSDictionary *DPPasskeyCDPSendTimed(NSString *method, NSDictionary *params, NSString *session, int timeoutMs) {
-    return sendWithEventsTimed(method, params, session, nil, timeoutMs, -1, NULL, NULL, nil);
-}
-int DPPasskeyCDPWrite(NSString *method, NSDictionary *params, NSString *session) { return writeCDP(method, params, session); }
-id DPPasskeyCDPEvaluate(NSString *session, NSString *expression) { return evaluate(session, expression); }
-BOOL DPPasskeyWaitForCDP(int timeoutMs) {
-    return sendWithEventsTimed(@"Target.getTargets", nil, nil, nil, timeoutMs > 0 ? timeoutMs : 15000, -1, NULL, NULL, nil) != nil;
-}
-BOOL DPPasskeyWaitForStartupTab(pid_t pid, int seconds, NSString *__autoreleasing *targetId, NSNumber *__autoreleasing *windowId, BOOL *outSignedOut) {
-    DPStartup s = waitForStartupTab(pid, seconds, targetId, windowId);
-    if (outSignedOut) *outSignedOut = (s == DPStartupSignedOut);
-    return s == DPStartupReady;
-}
-BOOL DPPasskeyOpenOriginFallback(NSString *session, NSString *origin, NSString *pagePath) { return openOrigin(session, origin, pagePath); }
-NSString *DPPasskeyPageScript(NSString *title, NSString *detail) { return pageScript(title, detail); }
 
 static void closePair(int fds[2]) {
     for (int i = 0; i < 2; i++) {
@@ -1010,11 +881,8 @@ static BOOL lockPasskeyHelper(int lock) {
     return !helperCancelled();
 }
 
-int DPRunPasskeyHostWithRequest(NSString *home, NSDictionary *request) {
-    if (DPValidPasskeyWarmRequest(request)) {
-        writeMessage(@{ @"warm" : @YES, @"reused" : @NO });
-        return 0;
-    }
+int DPRunPasskeyHost(NSString *home) {
+    NSDictionary *request = readMessageFrom(stdin);
     if (!validRequest(request)) return 1;
     pthread_t watcher;
     if (pthread_create(&watcher, NULL, watchForCancel, NULL) == 0) pthread_detach(watcher);
@@ -1027,13 +895,9 @@ int DPRunPasskeyHostWithRequest(NSString *home, NSDictionary *request) {
         return bail(@"Couldn't lock the passkey helper.", 1);
     }
 
-    NSString *appPath = nil;
-    DPPasskeyBackend backend = DPSelectPasskeyBackend(home, &appPath);
     int toHelper[2] = { -1, -1 }, fromHelper[2] = { -1, -1 };
     pid_t pid = 0;
-    if (backend == DPPasskeyBackendNone
-        || pipe(toHelper) != 0 || pipe(fromHelper) != 0
-        || !(pid = DPLaunchPasskeyBrowser(home, backend, appPath, backend == DPPasskeyBackendChrome, toHelper, fromHelper))) {
+    if (pipe(toHelper) != 0 || pipe(fromHelper) != 0 || !(pid = launchHelper(home, toHelper, fromHelper))) {
         closePair(toHelper);
         closePair(fromHelper);
         close(lock);
@@ -1049,7 +913,6 @@ int DPRunPasskeyHostWithRequest(NSString *home, NSDictionary *request) {
     if (gHelper.from) fromHelper[0] = -1;
     gHelper.to = fdopen(toHelper[1], "w");
     if (gHelper.to) toHelper[1] = -1;
-    resetHelperReadBuffer(gHelper.from);
     if (!gHelper.from || !gHelper.to) {
         closeHelperStreams();
         closePair(toHelper);
@@ -1058,12 +921,13 @@ int DPRunPasskeyHostWithRequest(NSString *home, NSDictionary *request) {
         close(lock);
         return bail(@"Couldn't connect to the passkey copy of Dia.", 1);
     }
+    resetHelperReadBuffer(gHelper.from);
 
-    NSDictionary *result = runInHelperWithBackend(home, backend, pid, request[@"kind"], request[@"origin"], request[@"path"], request[@"options"]);
+    NSDictionary *result = runInHelperWithHome(home, pid, request[@"kind"], request[@"origin"], request[@"path"], request[@"options"]);
     // Dia kills this process once it has the answer, so the copy has to quit before then.
-    sendWithEventsTimed(@"Browser.close", nil, nil, nil, 1500, -1, NULL, NULL, nil);
+    sendWithEventsTimed(@"Browser.close", nil, nil, nil, 1500, nil);
     BOOL exited = NO;
-    for (int i = 0; i < 50 && !exited; i++) {
+    for (int i = 0; i < 80 && !exited; i++) {
         pthread_mutex_lock(&gHelperLock);
         pid_t w = waitpid(pid, NULL, WNOHANG);
         exited = w == pid || (w < 0 && errno == ECHILD);
@@ -1072,16 +936,12 @@ int DPRunPasskeyHostWithRequest(NSString *home, NSDictionary *request) {
             gHelper.pid = 0;
         }
         pthread_mutex_unlock(&gHelperLock);
-        if (!exited) usleep(100000);
+        if (!exited) usleep(25000);
     }
     if (!exited) killHelper(pid);
     closeHelperStreams();
     close(lock);
-    if (backend == DPPasskeyBackendDia) DPForgetApp([home stringByAppendingPathComponent:@"pristine/Dia.app"]);
+    DPForgetApp([home stringByAppendingPathComponent:@"pristine/Dia.app"]);
     writeMessage(result);
     return 0;
-}
-
-int DPRunPasskeyHost(NSString *home) {
-    return DPRunPasskeyHostWithRequest(home, readMessageFrom(stdin));
 }

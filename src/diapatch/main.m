@@ -956,8 +956,7 @@ static void removeAgent(NSString *label) {
 
 static void removeRelay(void) {
     DPStopPasswordsPersistDaemon(gHome);
-    DPStopPasskeyDaemon(gHome);
-    for (NSString *name in @[ @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-persist", @"passkey-daemon" ]) removeTree(inHome(name));
+    for (NSString *name in @[ @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-persist" ]) removeTree(inHome(name));
     if (env("DIAPATCH_HOME")) return;
     removeAgent(@"com.diapatches.passwords");
     removeTree(DPCopyFolder);
@@ -1441,7 +1440,7 @@ static BOOL purge(void) {
     }
     for (NSString *name in @[ @"bin", @DYLIB, @"patches.json", @"release.plist", @"pristine", @"staged", @"identity", @"diapatch.log", @"diapatch.old.log", @"safe-mode.plist", @"paused",
                               @".diatweaks.lock", @".restore.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch", @"passwords-persist",
-                              @"passkey-helper", @"passkey-chrome", @"passkey-daemon", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"icloud-passwords-persist-extension", @"icloud-passwords-persist-extension.key", @"last-check", @"unpatchable.plist",
+                              @"passkey-helper", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"icloud-passwords-persist-extension", @"icloud-passwords-persist-extension.key", @"last-check", @"unpatchable.plist",
                               @"methods.txt", @"views.txt", @"layout-loops.txt", @"source-dir", @"dia-app", @"keychain-password" ])
         if (!discard(inHome(name))) return NO;
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:gHome error:NULL])
@@ -1638,7 +1637,7 @@ int main(int argc, const char *argv[]) {
         // Started by a browser as a native messaging host.
         if (argc > 1 && !strncmp(argv[1], "chrome-extension://", 19)) {
             if (DPIsPasswordsPersistOrigin(gHome, argv[1])) return DPRunPasswordsPersistClient(gHome, gApp, argv[1]);
-            if (!DPIsPasswordsOrigin(argv[1])) return DPRunPasskeyHostForApp(gHome, gApp);
+            if (!DPIsPasswordsOrigin(argv[1])) return DPRunPasskeyHost(gHome);
             return DPRunPasswordsHost(gHome, gApp, argc, argv);
         }
 
@@ -1646,11 +1645,6 @@ int main(int argc, const char *argv[]) {
         if ([command isEqualToString:@"passwords-persist-daemon"]) return DPRunPasswordsPersistDaemon(gHome, gApp);
         if ([command isEqualToString:@"passwords-persist-stop"]) {
             DPStopPasswordsPersistDaemon(gHome);
-            return 0;
-        }
-        if ([command isEqualToString:@"passkey-daemon"]) return DPRunPasskeyDaemon(gHome, gApp);
-        if ([command isEqualToString:@"passkey-daemon-stop"]) {
-            DPStopPasskeyDaemon(gHome);
             return 0;
         }
         if (refusesRoot(command, geteuid())) {

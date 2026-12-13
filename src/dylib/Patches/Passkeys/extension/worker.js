@@ -1,5 +1,4 @@
 const refusal = (message) => ({ error: { name: 'NotAllowedError', message } });
-let lastWarmAt = 0;
 
 // Closing the port closes the host's stdin, which is what stops the request.
 chrome.runtime.onConnect.addListener((port) => {
@@ -10,22 +9,6 @@ chrome.runtime.onConnect.addListener((port) => {
   const path = page?.origin === origin ? page.pathname : '/';
   port.onMessage.addListener((request) => {
     if (!secure) return port.postMessage(refusal('Passkeys only work on secure sites.'));
-    if (request?.kind === 'warm') {
-      const now = Date.now();
-      if (now - lastWarmAt < 30000) return port.postMessage({ warm: true, throttled: true });
-      lastWarmAt = now;
-      const host = chrome.runtime.connectNative('com.diapatches.passkeys');
-      host.onMessage.addListener((response) => {
-        try { port.postMessage(response); } catch (_) {}
-        host.disconnect();
-      });
-      host.onDisconnect.addListener(() => {
-        try { port.postMessage({ warm: false }); } catch (_) {}
-      });
-      port.onDisconnect.addListener(() => host.disconnect());
-      host.postMessage({ kind: 'warm', origin });
-      return;
-    }
     const host = chrome.runtime.connectNative('com.diapatches.passkeys');
     let answered = false;
     host.onMessage.addListener((response) => {
