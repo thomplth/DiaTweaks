@@ -144,20 +144,62 @@ static NSString *DPPasskeysProblem(DPPatch *patch) {
 
 static BOOL gExtensionLoaded;
 
-// Any local process can post these notifications, so only the copy of Dia that diapatch launched for passkeys is trusted.
-static BOOL DPIsPasskeyHelper(pid_t pid) {
-    char path[PROC_PIDPATHINFO_MAXSIZE], bundle[PATH_MAX];
-    if (pid <= 0 || pid == getpid() || proc_pidpath(pid, path, sizeof path) <= 0) return NO;
-    if (!realpath(DPAppSupport(@"DiaPatches/pristine/Dia.app").fileSystemRepresentation, bundle)) return NO;
+// Any local process can post these notifications, so only the passkey helper that diapatch launched is trusted.
+static BOOL DPPathInsideBundle(const char *path, NSString *bundlePath) {
+    char bundle[PATH_MAX];
+    if (!bundlePath.length || !realpath(bundlePath.fileSystemRepresentation, bundle)) return NO;
     size_t length = strlen(bundle);
     return !strncmp(path, bundle, length) && path[length] == '/';
+}
+
+static BOOL DPParentRunsDiapatch(pid_t pid) {
+    struct proc_bsdinfo info;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info || info.pbi_ppid <= 1) return NO;
+    char parentPath[PROC_PIDPATHINFO_MAXSIZE], expected[PATH_MAX];
+    if (proc_pidpath((pid_t)info.pbi_ppid, parentPath, sizeof parentPath) <= 0) return NO;
+    if (!realpath(DPAppSupport(@"DiaPatches/bin/diapatch").fileSystemRepresentation, expected)) return NO;
+    return !strcmp(parentPath, expected);
+}
+
+static BOOL DPIsPasskeyHelper(pid_t pid) {
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (pid <= 0 || pid == getpid() || proc_pidpath(pid, path, sizeof path) <= 0) return NO;
+    if (DPPathInsideBundle(path, DPAppSupport(@"DiaPatches/pristine/Dia.app"))) return YES;
+    NSArray<NSString *> *chromeApps = @[
+        @"/Applications/Google Chrome.app",
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/Google Chrome.app"],
+    ];
+    for (NSString *app in chromeApps)
+        if (DPPathInsideBundle(path, app) && DPParentRunsDiapatch(pid)) return YES;
+    return NO;
+}
+
+static void DPStopPasskeyDaemonAsync(void) {
+    if (!DPCLITrusted()) return;
+    NSString *cli = DPAppSupport(@"DiaPatches/bin/diapatch");
+    if (![NSFileManager.defaultManager isExecutableFileAtPath:cli]) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSTask *task = [NSTask new];
+        task.executableURL = [NSURL fileURLWithPath:cli];
+        task.arguments = @[ @"passkey-daemon-stop" ];
+        task.standardInput = task.standardOutput = task.standardError = NSFileHandle.fileHandleWithNullDevice;
+        if ([task launchAndReturnError:NULL]) [task waitUntilExit];
+    });
 }
 
 static void DPShowHelper(NSNotification *note) {
     pid_t pid = [note.object isKindOfClass:NSString.class] ? [note.object intValue] : 0;
     if (!DPPasskeys.on || !DPIsPasskeyHelper(pid)) return;
+    if ([note.name hasSuffix:@"focusBack"]) {
+        if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid)
+            [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
     NSRunningApplication *helper = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    void (^show)(void) = ^{ [helper activateFromApplication:NSRunningApplication.currentApplication options:NSApplicationActivateAllWindows]; };
+    void (^show)(void) = ^{
+        [helper unhide];
+        [helper activateFromApplication:NSRunningApplication.currentApplication options:NSApplicationActivateAllWindows];
+    };
     if (![note.name hasSuffix:@"signIn"]) return show();
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"Sign in to Dia once for passkeys";
@@ -170,6 +212,7 @@ static void DPShowHelper(NSNotification *note) {
 static void DPInstallPasskeys(void) {
     NSString *folder = DPExtensionFolder();
     if (!DPPasskeys.on) {
+        DPStopPasskeyDaemonAsync();
         [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
         DPRemoveHostManifests(nil);
         DPDropExtension(folder);
@@ -178,12 +221,13 @@ static void DPInstallPasskeys(void) {
     if (!DPSetUpPasskeys()) return (void)NSLog(@"DiaPatches: couldn't set up passkeys");
     DPLoadExtension(folder);
     gExtensionLoaded = YES;
-    for (NSString *name in @[ @"com.diapatches.passkeys.show", @"com.diapatches.passkeys.signIn" ])
+    for (NSString *name in @[ @"com.diapatches.passkeys.show", @"com.diapatches.passkeys.signIn", @"com.diapatches.passkeys.focusBack" ])
         [NSDistributedNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { DPShowHelper(note); }];
 }
 
 static void DPApplyPasskeys(DPPatch *patch) {
     if (patch->on) DPSetUpPasskeys();
+    else DPStopPasskeyDaemonAsync();
     if (DPRelaunchGateFor(patch, gExtensionLoaded) != DPRelaunchPending || (patch->on && DPPasskeysProblem(patch))) return;
     NSAlert *alert = [NSAlert new];
     alert.messageText = patch->on ? @"Relaunch Dia to allow iCloud passkeys" : @"Relaunch Dia to stop using iCloud passkeys";

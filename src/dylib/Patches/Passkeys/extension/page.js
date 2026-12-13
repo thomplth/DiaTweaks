@@ -88,9 +88,21 @@
       window.postMessage({ diaTweaksPasskey: 'request', id, kind, options: toJSON(options) }, '*');
     });
 
-  // Autofill would start the other Dia on every page load.
+  // Autofill would start the other Dia on every page load, so conditional requests stay local while warming the helper.
+  let warmed = false;
+  const warm = () => {
+    if (warmed) return;
+    warmed = true;
+    window.postMessage({ diaTweaksPasskey: 'warm' }, '*');
+  };
   const ourCreate = (options) => (options?.publicKey ? ask('create', options.publicKey, options.signal) : create(options));
-  const ourGet = (options) => (options?.publicKey && options.mediation !== 'conditional' ? ask('get', options.publicKey, options.signal) : get(options));
+  const ourGet = (options) => {
+    if (options?.publicKey && options.mediation === 'conditional') {
+      warm();
+      return get(options);
+    }
+    return options?.publicKey ? ask('get', options.publicKey, options.signal) : get(options);
+  };
   // On the prototype, where Chromium keeps them, so a manager that patches either surface later still runs.
   proto.create = ourCreate;
   proto.get = ourGet;

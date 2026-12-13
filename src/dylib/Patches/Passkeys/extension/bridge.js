@@ -6,12 +6,35 @@ let unpromptedRequestFailed = false;
 const ports = new Map();
 const reply = (id, response) => window.postMessage({ diaTweaksPasskey: 'response', id, response }, '*');
 
+let warmSent = false;
+const sendWarm = () => {
+  if (warmSent || crossOrigin() || !allowedHere('get')) return;
+  warmSent = true;
+  try {
+    const port = chrome.runtime.connect();
+    port.onMessage.addListener(() => port.disconnect());
+    port.postMessage({ kind: 'warm' });
+  } catch (_) {}
+};
+
+// Pre-warm when the user focuses a passkey/password login input (even on sites that skip conditional mediation).
+document.addEventListener('focusin', (event) => {
+  const el = event.target;
+  if (!(el instanceof HTMLInputElement)) return;
+  const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+  if (el.type === 'password' || ac.split(/\s+/).includes('webauthn')) sendWarm();
+}, true);
+
 window.addEventListener('message', (event) => {
   if (event.source !== window) return;
   const { diaTweaksPasskey: type, id, kind, options } = event.data ?? {};
   if (type === 'cancel') {
     ports.get(id)?.disconnect();
     ports.delete(id);
+    return;
+  }
+  if (type === 'warm') {
+    sendWarm();
     return;
   }
   if (type !== 'request') return;

@@ -367,8 +367,11 @@ check: check-passwords-persist
 build/diapatch-passkeys: tests/diapatch-passkeys.m src/diapatch/Disclaim.m src/diapatch/PasswordsLaunch.m src/diapatch/PasswordsHandoff.m src/diapatch/Passkeys.m $(wildcard src/diapatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/diapatch -framework Foundation -framework CoreGraphics -framework Security -o $@ tests/diapatch-passkeys.m
 
-build/passkeys-origin: tests/passkeys-origin.m src/diapatch/Passkeys.m src/diapatch/Disclaim.m $(addprefix src/diapatch/,Passkeys.h LaunchServices.h Disclaim.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -framework Foundation -framework CoreGraphics -o $@ tests/passkeys-origin.m src/diapatch/Disclaim.m
+build/passkeys-origin: tests/passkeys-origin.m src/diapatch/Passkeys.m src/diapatch/Disclaim.m $(addprefix src/diapatch/,Passkeys.h PasskeysParts.h LaunchServices.h Disclaim.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -framework Foundation -framework CoreGraphics -framework Security -o $@ tests/passkeys-origin.m src/diapatch/Disclaim.m
+
+build/passkeys-daemon: tests/passkeys-daemon.m src/diapatch/Passkeys.m src/diapatch/PasskeysDaemon.m src/diapatch/Disclaim.m $(addprefix src/diapatch/,Passkeys.h PasskeysParts.h PasswordsParts.h LaunchServices.h Disclaim.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -Isrc/diapatch -framework Foundation -framework CoreGraphics -framework Security -o $@ tests/passkeys-daemon.m src/diapatch/Disclaim.m
 
 build/passkeys-managers: tests/passkeys-managers.m tests/passkeys-managers.js $(PASSKEYS)/page.js | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -framework Foundation -framework JavaScriptCore -o $@ tests/passkeys-managers.m
@@ -710,7 +713,7 @@ check-delete-profile-menu: build/delete-profile-menu
 check: check-delete-profile-menu
 .PHONY: check-delete-profile-menu
 
-check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/split-client-mode build/discard-tab-tracking build/discard-contents build/discard-policy build/color-new-tab-groups build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-tile build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
+check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/split-client-mode build/discard-tab-tracking build/discard-contents build/discard-policy build/color-new-tab-groups build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/passkeys-daemon build/app-icon-tile build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
 	tests/tweaks-update
 	build/diapatch-tests
 	build/sync-bridge-journal
@@ -771,6 +774,7 @@ check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-
 	build/native-messaging
 	build/diapatch-passkeys
 	build/passkeys-origin
+	build/passkeys-daemon
 	build/app-icon-tile
 	build/app-icon-signing
 	build/window-patches
