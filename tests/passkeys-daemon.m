@@ -40,6 +40,9 @@ static void testProfileCleanupAndBackendSelection(void) {
     [@"#!/bin/sh\n" writeToFile:pristineExe atomically:YES encoding:NSUTF8StringEncoding error:nil];
     chmod(pristineExe.fileSystemRepresentation, 0755);
 
+    unsetenv("DIAPATCH_PASSKEY_BACKEND");
+    NSCAssert(DPSelectPasskeyBackend(root, &appPath) == DPPasskeyBackendDia, @"default backend selects pristine Dia");
+    NSCAssert([appPath isEqualToString:[root stringByAppendingPathComponent:@"pristine/Dia.app"]], @"default pristine app path");
     setenv("DIAPATCH_PASSKEY_BACKEND", "dia", 1);
     NSCAssert(DPSelectPasskeyBackend(root, &appPath) == DPPasskeyBackendDia, @"forced dia selects Dia");
     NSCAssert([appPath isEqualToString:[root stringByAppendingPathComponent:@"pristine/Dia.app"]], @"pristine app path");

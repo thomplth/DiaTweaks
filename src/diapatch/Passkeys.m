@@ -132,13 +132,8 @@ DPPasskeyBackend DPSelectPasskeyBackend(NSString *home, NSString *__autoreleasin
         if (outAppPath) *outAppPath = chrome;
         return DPPasskeyBackendChrome;
     }
-    // Require a valid DiaPatches home (with pristine Dia) before launching any passkey helper.
+    // Default to Dia's own pristine copy; Chrome is strictly opt-in via DIAPATCH_PASSKEY_BACKEND=chrome.
     if (!hasPristine) return DPPasskeyBackendNone;
-    NSString *chrome = DPVerifiedChromeApp();
-    if (chrome) {
-        if (outAppPath) *outAppPath = chrome;
-        return DPPasskeyBackendChrome;
-    }
     if (outAppPath) *outAppPath = pristine;
     return DPPasskeyBackendDia;
 }
@@ -467,8 +462,11 @@ static void cleanHelperProfile(NSString *profileDir) {
 }
 
 static void forgetWindows(NSString *userData) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    for (NSString *top in @[ @"Webstore Downloads", @"component_crx_cache", @"BrowserMetrics" ])
+        [files removeItemAtPath:[userData stringByAppendingPathComponent:top] error:nil];
     cleanHelperProfile([userData stringByAppendingPathComponent:@"Default"]);
-    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:userData error:nil])
+    for (NSString *name in [files contentsOfDirectoryAtPath:userData error:nil])
         if ([name hasPrefix:@"Profile "]) cleanHelperProfile([userData stringByAppendingPathComponent:name]);
 }
 
