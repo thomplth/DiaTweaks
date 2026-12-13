@@ -670,6 +670,12 @@ static int listenPersistSocket(NSString *path) {
 int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
 #ifndef DP_PERSIST_TEST_HOOKS
     setsid();
+    // Strip Dia's per-launch XPC/LaunchServices variables so pristine Dia started hours later
+    // doesn't inherit a retired LaunchInstanceID or XPC_SERVICE_NAME from an earlier Dia process.
+    unsetenv("LaunchInstanceID");
+    unsetenv("XPC_SERVICE_NAME");
+    unsetenv("__CFBundleIdentifier");
+    unsetenv("MACH_PORT_RENDEZVOUS_PEER_VALDATION");
 #endif
     if (!ensurePersistDir(home)) return 1;
     int daemonLock = lockFile([persistDir(home) stringByAppendingPathComponent:@"daemon.lock"], YES);

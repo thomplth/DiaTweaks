@@ -13,7 +13,7 @@ This opt-in tweak keeps the pairing session alive across Dia relaunches within t
 
 1. Install Apple’s **iCloud Passwords** extension from the Chrome Web Store first (so DiaTweaks can stage a local copy from it).
 2. Turn on **Keep iCloud Passwords Signed In** in **Settings → Patches** (or run `diatweaks enable persistICloudPasswords`) and relaunch Dia.
-3. Open `chrome://extensions` and disable the original Chrome Web Store **iCloud Passwords** extension so AutoFill menus don’t appear twice.
+3. Open `chrome://extensions` and disable (or uninstall) the original Chrome Web Store **iCloud Passwords** extension so AutoFill menus don’t appear twice. (Keeping it disabled lets Chrome update it so DiaTweaks can refresh from newer versions; if you uninstall it, DiaTweaks continues using the staged copy.)
 4. Pair **iCloud Passwords (Persistent)** once with the 6-digit macOS verification code. Subsequent Dia relaunches resume that session automatically.
 
 ## Security tradeoffs

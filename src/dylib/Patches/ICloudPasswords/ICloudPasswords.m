@@ -108,7 +108,7 @@ static DPHostWriteFailure DPRegisterHost(NSString *name, NSString *description, 
 }
 
 static void DPRegisterHosts(BOOL on) {
-    on = on && DPCLITrusted();
+    if (on && !DPCLITrusted()) return;
     gWriteFailure = (DPHostWriteFailure){0};
     NSError *folderError = nil;
     NSString *hostFolder = on ? DPHostFolder(YES, &folderError) : nil;
@@ -133,6 +133,8 @@ static void DPRegisterHosts(BOOL on) {
 static NSString *DPICloudPasswordsProblem(DPPatch *patch) {
     if (!DPAppleHelperPath())
         return @"This Mac doesn’t have Apple’s iCloud Passwords helper, which comes with macOS 14 and later.";
+    if (!DPCLITrusted())
+        return [NSString stringWithFormat:@"%@ isn’t the diapatch this build shipped with.", DPAppSupport(@"DiaPatches/bin/diapatch")];
     NSString *manifest = [DPHostFolder(NO, nil) stringByAppendingPathComponent:@"com.apple.passwordmanager.json"];
     if (gWriteFailure.error) return DPWriteProblem(gWriteFailure.path ?: manifest, gWriteFailure.error);
     return DPRelayProblem() ?: DPHostProblem(manifest, @"com.apple.passwordmanager");

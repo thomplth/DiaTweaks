@@ -350,6 +350,13 @@ static void testExtensionStagingAndOrigin(void) {
     NSCAssert(!DPIsPasswordsPersistOrigin(DPAppSupport(@"DiaPatches"), "chrome-extension://pejdijmoenmkgeppbflobdenhhabjlaj/"), @"unrelated origin must not match");
     NSCAssert(DPPersistICloudPasswordsProblem(&DPICloudPasswordsPersist) == nil, @"ready should report no problem, got %@", DPPersistICloudPasswordsProblem(&DPICloudPasswordsPersist));
 
+    // Removing the Chrome Web Store extension after staging must keep the staged copy working on relaunch
+    [fm removeItemAtPath:DPAppSupport(@"Dia/User Data/Profile 1/Extensions") error:nil];
+    [fm removeItemAtPath:DPAppSupport(@"Dia/User Data/Profile 2/Extensions") error:nil];
+    NSCAssert(DPAppleExtensionSource() == nil, @"source should now be gone");
+    NSCAssert(DPSetUpPersistICloudPasswords(), @"re-staging should reuse already-staged copy");
+    NSCAssert(DPPersistICloudPasswordsProblem(&DPICloudPasswordsPersist) == nil, @"ready should still pass after Web Store uninstall");
+
     // Disable cleans up staged extension + host manifest + drops flag
     DPICloudPasswordsPersist.on = NO;
     DPInstallICloudPasswordsPersist();

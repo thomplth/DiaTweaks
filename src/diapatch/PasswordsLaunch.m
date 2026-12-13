@@ -369,10 +369,18 @@ pid_t DPStartHelperThroughOriginalWithFDs(NSString *home, NSString *helperPath, 
         unlink(socket.fileSystemRepresentation);
     }
     pid_t helper = 0;
+    const char *reason = NULL;
+    if (listener < 0) reason = "listener";
+    else if (!app) reason = "no-app";
+    else if (!dia) reason = "spawn";
+    else if (launch.phase == DPHelperLaunchExited) reason = "dia-exited";
+    else if (launch.phase == DPHelperLaunchWaiting) reason = "timeout";
     if (launch.phase == DPHelperLaunchAccepted) {
         int client = launch.accepted.socket;
         pid_t peer = launch.accepted.pid;
-        if (handOver(client, helperPath, fds, argc, argv) && becameHelper(client, peer, helperPath)) helper = peer;
+        if (!handOver(client, helperPath, fds, argc, argv)) reason = "handover";
+        else if (!becameHelper(client, peer, helperPath)) reason = "exec";
+        else helper = peer;
         close(client);
         if (!helper) kill(peer, SIGKILL);
     }
@@ -384,8 +392,8 @@ pid_t DPStartHelperThroughOriginalWithFDs(NSString *home, NSString *helperPath, 
         if (headless) DPForgetApp(headless);
     }
     [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
-    logLine(home, [NSString stringWithFormat:helper ? @"the original Dia started %@ in %.2f s" : @"the original Dia didn't start %@ (%.2f s)",
-                                             helperPath.lastPathComponent, -start.timeIntervalSinceNow]);
+    logLine(home, helper ? [NSString stringWithFormat:@"the original Dia started %@ in %.2f s", helperPath.lastPathComponent, -start.timeIntervalSinceNow]
+                         : [NSString stringWithFormat:@"the original Dia didn't start %@ (%.2f s, %s)", helperPath.lastPathComponent, -start.timeIntervalSinceNow, reason ?: "unknown"]);
     return helper;
 }
 
