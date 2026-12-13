@@ -14,6 +14,7 @@ static void setPresentationOptions(NSApplication *self, SEL _cmd, NSApplicationP
 @property BOOL nativeFullScreen;
 @end
 @implementation _TtC6Window14PlatformWindow
+- (void)toggleTabs:(NSMenuItem *)item { item.state = !item.state; }
 - (void)toggleFullScreen:(id)sender { self.nativeToggles++; }
 - (NSWindowStyleMask)styleMask { return super.styleMask | (self.nativeFullScreen ? NSWindowStyleMaskFullScreen : 0); }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -87,7 +88,23 @@ int main(void) {
         DPFullScreenInPlace.on = YES;
         gActive = YES;
         gMain = window;
+        NSApp.mainMenu = [NSMenu new];
+        NSMenuItem *view = [NSApp.mainMenu addItemWithTitle:@"View" action:nil keyEquivalent:@""];
+        view.submenu = [NSMenu new];
+        NSMenuItem *tabs = [view.submenu addItemWithTitle:@"Auto-Hide Tabs" action:@selector(toggleTabs:) keyEquivalent:@"s"];
+        tabs.target = window;
         [window toggleFullScreen:menuItem()];
+        NSCAssert(tabs.state, @"entering app full screen hides visible tabs");
+        [window toggleFullScreen:menuItem()];
+        NSCAssert(!tabs.state, @"leaving app full screen restores visible tabs");
+        [window toggleTabs:tabs];
+        [window toggleFullScreen:menuItem()];
+        [window toggleFullScreen:menuItem()];
+        NSCAssert(tabs.state, @"tabs already set to auto-hide stay that way");
+        [window toggleTabs:tabs];
+        [window toggleFullScreen:menuItem()];
+        [window toggleTabs:tabs];
+        NSCAssert(!tabs.state, @"Command-S reveals tabs while the window still fills the screen");
         NSCAssert(window.nativeToggles == 0, @"Enter Full Screen from the menu doesn't open a Space");
         expectFillsScreen(window, @"Enter Full Screen from the menu");
         NSCAssert(gOptions == (NSApplicationPresentationHideDock | NSApplicationPresentationAutoHideMenuBar), @"the Dock and menu bar hide while Dia is in front");
@@ -118,6 +135,7 @@ int main(void) {
 
         [window toggleFullScreen:[NSButton new]];
         NSCAssert(window.nativeToggles == 0, @"the green button doesn't open a Space");
+        NSCAssert(!tabs.state, @"exiting after Command-S keeps the tabs visible");
         expectWindowed(window, @"the green button on a window filling the screen");
         NSCAssert(gOptions == NSApplicationPresentationDefault, @"the Dock and menu bar come back with the window");
         [window validateMenuItem:item];

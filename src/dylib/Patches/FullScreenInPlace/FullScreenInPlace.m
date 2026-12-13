@@ -8,7 +8,7 @@ static const NSApplicationPresentationOptions DPPlacedOptions = NSApplicationPre
 @property NSRect frame;
 @property NSSize minSize, maxSize;
 @property BOOL hasShadow, movable;
-@property BOOL byUser, pageFullScreen;
+@property BOOL byUser, pageFullScreen, restoreTabs;
 @end
 @implementation DPPlacedWindow
 @end
@@ -63,10 +63,20 @@ static void DPSetPageFullScreen(NSWindow *window, DPPlacedWindow *placed, BOOL o
     DPPost(window, on ? NSWindowDidEnterFullScreenNotification : NSWindowDidExitFullScreenNotification);
 }
 
+static BOOL DPSetAutoHideTabs(NSWindow *window, BOOL hide) {
+    if (window != NSApp.mainWindow) return NO;
+    NSMenu *view = [NSApp.mainMenu itemWithTitle:@"View"].submenu;
+    [view update];
+    NSMenuItem *tabs = [view itemWithTitle:@"Auto-Hide Tabs"];
+    if (!tabs.enabled || !tabs.action || (tabs.state == NSControlStateValueOn) == hide) return NO;
+    return [NSApp sendAction:tabs.action to:tabs.target from:tabs];
+}
+
 static void DPExitInPlace(NSWindow *window) {
     DPPlacedWindow *placed = DPPlaced(window);
     if (!placed) return;
     DPSetPageFullScreen(window, placed, NO);
+    if (placed.restoreTabs) DPSetAutoHideTabs(window, NO);
     DPSet(window, &DPPlacedKey, nil);
     window.minSize = placed.minSize;
     window.maxSize = placed.maxSize;
@@ -93,7 +103,9 @@ static void DPWindow_toggleFullScreen(NSWindow *self, SEL _cmd, id sender) {
     if (!placed && (!DPFullScreenInPlace.on || DPNativeFullScreen(self))) return DPCallOriginal(DPWindow_toggleFullScreen, self, sender);
     if (sender == self) return DPTogglePage(self);
     if (placed) return DPExitInPlace(self);
-    DPEnterInPlace(self).byUser = YES;
+    placed = DPEnterInPlace(self);
+    placed.byUser = YES;
+    placed.restoreTabs = DPSetAutoHideTabs(self, YES);
 }
 
 static NSWindowStyleMask DPWindow_styleMask(NSWindow *self, SEL _cmd) {
