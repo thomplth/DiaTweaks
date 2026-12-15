@@ -14,7 +14,7 @@ static void DPEnsureMinusImages(void) {
 
 static id DPMinusController(NSView *content) {
     NSView *tab = DPEnclosingTab(content);
-    if (!tab || !DPStateSelected(DPTabState(tab)) || !DPIsOpenPinned(content) || [DPSwiftValue(tab, @"contentViews") count] != 1) return nil;
+    if (!tab || !DPStateSelected(DPTabState(tab)) || !DPIsOpenPinned(content) || DPTabPageCount(tab) != 1) return nil;
     id controller = DPViewModelDelegate(tab);
     uint8_t *style = DPIvar(controller, "requestedCloseButtonStyle");
     return style && *style != DPDismiss ? controller : nil;
@@ -33,7 +33,7 @@ static BOOL DPNeedsCloseIcon(NSView *content, NSImage *dia) {
     __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(content);
     BOOL *pinned = DPPinnedIvar(attributes);
     if (!pinned || !*pinned) return NO;
-    return [DPSwiftValue(tab, @"contentViews") count] == 1 && !(DPPinnedTabMinusButton.on && DPMinusController(content));
+    return DPTabPageCount(tab) == 1 && !(DPPinnedTabMinusButton.on && DPMinusController(content));
 }
 
 static NSButton *DPCloseButton(NSView *content) {
@@ -81,7 +81,9 @@ static NSString *DPVerifyPinnedTabMinusButton(DPPatch *patch) {
         id controller = DPViewModelDelegate(content);
         NSButton *button = DPCloseButton(content);
         if (!controller || !button || content.needsLayout) continue;
-        if (!DPIvar(controller, "attributesController")) return @"can't tell which tabs have a page open";
+        id page = DPPageController(content);
+        if (page ? !DPIvar(page, "attributesController") : !DPSwiftValue(controller, @"paneControllers"))
+            return @"can't tell which tabs have a page open";
         id attributes = DPAttributes(content);
         if (attributes && !DPAttributesKnowOpenState(attributes))
             return @"can't tell which tabs have a page open";

@@ -234,8 +234,29 @@ static void Check(BOOL ok, NSString *msg) {
 @public
     uint8_t requestedCloseButtonStyle;
 }
+@property (nonatomic, strong) id coalescedContentController;
 @end
 @implementation DPTestTabController
+- (id)safeSwiftValueForKey:(NSString *)key {
+    return [key isEqualToString:@"coalescedContentController"] ? self.coalescedContentController : nil;
+}
+@end
+
+@interface DPTestCoalescedContent : NSObject {
+@public
+    BOOL closeKeepingTabButtonDeletesTab;
+}
+@property (nonatomic, copy) NSDictionary *paneControllers;
+@end
+@implementation DPTestCoalescedContent
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"paneControllers"] ? self.paneControllers : nil; }
+@end
+
+@interface DPTestPaneController : NSObject
+@property (nonatomic, strong) id controller;
+@end
+@implementation DPTestPaneController
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"controller"] ? self.controller : nil; }
 @end
 
 @interface DPTestViewModel : NSObject {
@@ -262,6 +283,7 @@ static void Check(BOOL ok, NSString *msg) {
 @property (nonatomic, strong) _TtC5TabUI20TabContentController *retainedController;
 @property (nonatomic) NSInteger closeClicks;
 @property (nonatomic) uint8_t styleAtClose;
+@property (nonatomic) BOOL deletedTabAtClose;
 @end
 @implementation _TtC5TabUI14TabContentView
 - (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"viewModel"] ? viewModel : nil; }
@@ -271,6 +293,8 @@ static void Check(BOOL ok, NSString *msg) {
     id ctrl = tab ? DPViewModelDelegate(tab) : nil;
     uint8_t *style = DPIvar(ctrl, "requestedCloseButtonStyle");
     self.styleAtClose = style ? *style : 0;
+    BOOL *deletes = DPIvar(DPViewModelDelegate(self), "closeKeepingTabButtonDeletesTab");
+    self.deletedTabAtClose = deletes && *deletes;
 }
 @end
 
@@ -840,6 +864,59 @@ static void TestDockAndTopTabPinnedTabs(_TtC3ADK18WebContentChromium *chromium) 
     [chromium webContents:navPage didCloseWithSessionID:@11];
     [chromium webContents:frontPage didCloseWithSessionID:@12];
     NSApp.delegate = nil;
+    win.mockVisible = NO;
+    [win close];
+}
+
+static void Coalesce162(_TtC5TabUI7TabView *tab, NSDictionary<NSString *, _TtC5TabUI14TabContentView *> *panes) {
+    DPTestCoalescedContent *coalesced = [DPTestCoalescedContent new];
+    NSMutableDictionary *controllers = [NSMutableDictionary new];
+    for (NSString *paneID in panes) {
+        DPTestPaneController *paneController = [DPTestPaneController new];
+        paneController.controller = panes[paneID].retainedController;
+        controllers[paneID] = paneController;
+    }
+    coalesced.paneControllers = controllers;
+    coalesced->closeKeepingTabButtonDeletesTab = YES;
+    tab.retainedController.coalescedContentController = coalesced;
+    for (_TtC5TabUI14TabContentView *pane in panes.allValues) ((DPTestViewModel *)pane->viewModel)->delegate = coalesced;
+    tab.contentViews = @{};
+}
+
+static void TestDia162CoalescedRows(void) {
+    DPTestWindow *win = MakeWindow(@"WIN-162");
+    NSString *openPaneID = @"81111111-1111-1111-1111-111111111112", *otherPaneID = @"82222222-2222-2222-2222-222222222222";
+    _TtC5TabUI14TabContentView *openPane = nil, *otherPane = nil;
+    _TtC5TabUI7TabView *openTab = MakeTabView160(win, @"81111111-1111-1111-1111-111111111111", openPaneID,
+                                                 @"https://open162.test/", YES, YES, @"primary", &openPane);
+    MakeTabView160(win, @"82222222-2222-2222-2222-222222222221", otherPaneID, @"https://other162.test/", YES, YES, @"none", &otherPane);
+    Coalesce162(openTab, @{ openPaneID : openPane });
+
+    Check(DPIsOpenPinned(openPane), @"a Dia 1.62 pinned row with a page open reads as open through its coalesced content");
+    DPPinnedTabCloseButton.on = YES;
+    DPPinnedTabMinusButton.on = YES;
+    Check(DPMinusController(openPane) != nil, @"the Dia 1.62 open pinned row you're on gets the minus button");
+    NSImage *dia = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close"];
+    openPane->$__lazy_storage_$_closeButton = [NSButton new];
+    openPane->$__lazy_storage_$_closeButton.image = dia;
+    [win.contentView layoutSubtreeIfNeeded];
+    NSString *err = DPVerifyPinnedTabMinusButton(&DPPinnedTabMinusButton);
+    Check([err isEqualToString:@"open pinned tab has no minus button"],
+          [NSString stringWithFormat:@"a Dia 1.62 open pinned row you're on wants the minus button (got: %@)", err]);
+    DPMinus = DPMinus ?: [NSImage imageWithSystemSymbolName:@"minus" accessibilityDescription:@"Close"];
+    openPane->$__lazy_storage_$_closeButton.image = DPMinus;
+    err = DPVerifyPinnedTabMinusButton(&DPPinnedTabMinusButton);
+    Check(err == nil, [NSString stringWithFormat:@"the minus button verifies on a Dia 1.62 open pinned row (got: %@)", err]);
+    DPClickKeepingTab(openPane, ^{ [openPane closeButtonClicked]; });
+    Check(openPane.closeClicks == 1 && openPane.styleAtClose == 1 && !openPane.deletedTabAtClose,
+          @"the minus on a Dia 1.62 pinned row closes its page and keeps the tab");
+    DPTestCoalescedContent *coalesced = openTab.retainedController.coalescedContentController;
+    Check(coalesced->closeKeepingTabButtonDeletesTab, @"Dia's own delete-on-close setting comes back after the minus click");
+
+    Coalesce162(openTab, @{ openPaneID : openPane, otherPaneID : otherPane });
+    Check(DPMinusController(openPane) == nil, @"a Dia 1.62 pinned row showing a split gets no minus button");
+    DPPinnedTabMinusButton.on = NO;
+    DPPinnedTabCloseButton.on = NO;
     win.mockVisible = NO;
     [win close];
 }
@@ -1517,6 +1594,7 @@ int main(void) {
         TestDockAndTopTabPinnedTabs(chromium);
         DPStage("TestDia160Attributes");
         TestDia160Attributes(chromium);
+        TestDia162CoalescedRows();
         DPStage("TestMultiWindowSyncedAndSharedURL");
         TestMultiWindowSyncedAndSharedURL(chromium);
         DPStage("TestOffPausedAndVerify");

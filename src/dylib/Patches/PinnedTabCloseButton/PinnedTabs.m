@@ -28,9 +28,23 @@ void DPRelayoutTabContents(void) {
     for (NSView *content in views) content.needsLayout = YES;
 }
 
+// Dia 1.62 gives each row one coalesced content view, whose controller keeps each page's own controller in paneControllers.
+id DPPageController(NSView *content) {
+    id controller = DPViewModelDelegate(content);
+    if (!controller || DPIvar(controller, "attributesController")) return controller;
+    id panes = DPSwiftValue(controller, @"paneControllers");
+    if (![panes isKindOfClass:NSDictionary.class] || [panes count] != 1) return nil;
+    return DPSwiftValue([panes allValues].firstObject, @"controller");
+}
+
+NSUInteger DPTabPageCount(NSView *tab) {
+    NSUInteger views = [DPSwiftValue(tab, @"contentViews") count];
+    return views ?: DPCoalescedPageIDs(tab).count;
+}
+
 // Swift enum tags set top bits; only a web page's attributes pass.
 id DPAttributes(NSView *content) {
-    __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(content);
+    __attribute__((objc_precise_lifetime)) id controller = DPPageController(content);
     void **slot = DPIvar(controller, "attributesController");
     uintptr_t raw = slot ? (uintptr_t)*slot : 0;
     if (!raw || (raw & 0xF000000000000007)) return nil;

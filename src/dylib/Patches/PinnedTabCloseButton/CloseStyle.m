@@ -11,12 +11,18 @@ BOOL DPClickWithCloseStyle(NSView *content, uint8_t closeStyle, void (^click)(vo
     if (!style) return NO;
     uint8_t dia = *style;
     *style = closeStyle;
+    // Dia 1.62's coalesced row content sets this on pinned tabs, and then its keep-tab close deletes the pinned tab.
+    __attribute__((objc_precise_lifetime)) id content162 = closeStyle == DPCloseKeepingTabStyle ? DPViewModelDelegate(content) : nil;
+    BOOL *deletesTab = DPIvar(content162, "closeKeepingTabButtonDeletesTab");
+    BOOL diaDeletesTab = deletesTab && *deletesTab;
+    if (deletesTab) *deletesTab = NO;
     DPOverridingCloseStyle = YES;
     @try {
         click();
     } @finally {
         DPOverridingCloseStyle = NO;
         *style = dia;
+        if (deletesTab) *deletesTab = diaDeletesTab;
     }
     if (closeStyle == DPCloseKeepingTabStyle) {
         // Dia skips re-laying out hovered tabs after closing the page.
