@@ -1,9 +1,11 @@
 #import "EdgeToEdge.h"
 
 const CGFloat DPWindowPadding = 6;
+// Dia 1.62 pads the page inside the window by TabPaneLayoutViewController.paneSpacing instead.
+static const CGFloat DPPaneSpacing = 5;
 NSHashTable<NSView *> *DPContainers;
 static char DPRequestedFrameKey, DPRadiusKey, DPAnimationKey, DPLiftKey, DPHeaderLiftedKey, DPHeaderRetriesKey;
-static NSHashTable<NSView *> *DPHeaders;
+static NSHashTable<NSView *> *DPHeaders, *DPPaneSlots;
 
 NSValue *DPRequestedFrame(NSView *container) {
     return DPGet(container, &DPRequestedFrameKey);
@@ -15,7 +17,7 @@ static NSEdgeInsets DPGaps(NSView *superview, NSRect frame) {
     return NSEdgeInsetsMake(superview.isFlipped ? low : high, NSMinX(frame) - NSMinX(bounds), superview.isFlipped ? high : low, NSMaxX(bounds) - NSMaxX(frame));
 }
 
-static BOOL DPIsPadding(CGFloat gap) { return fabs(gap - DPWindowPadding) < 0.5; }
+static BOOL DPIsGap(CGFloat gap, CGFloat padding) { return fabs(gap - padding) < 0.5; }
 
 BOOL DPWindowFullScreen(NSWindow *window) {
     return window && (window.styleMask & NSWindowStyleMaskFullScreen);
@@ -26,22 +28,39 @@ CGFloat DPEdgeToEdgeAmount(NSView *view) {
     return DPEdgeToEdge.progress * (1 - DPFullScreenOnly.progress);
 }
 
-static NSRect DPEdgeToEdgeFrame(NSView *view, NSRect frame, CGFloat amount) {
-    CGFloat inset = amount * DPWindowPadding;
-    NSView *superview = view.superview;
-    if (inset == 0 || !superview || DPChatCard(view)) return frame;
-    NSEdgeInsets gaps = DPGaps(superview, frame);
-    if (DPIsPadding(gaps.left)) frame.origin.x -= inset, frame.size.width += inset;
-    if (DPIsPadding(gaps.right)) frame.size.width += inset;
-    if (DPIsPadding(gaps.top)) {
+static NSRect DPCloseGaps(NSView *superview, NSRect frame, NSEdgeInsets gaps, CGFloat padding, CGFloat amount) {
+    CGFloat inset = amount * padding;
+    if (inset == 0) return frame;
+    if (DPIsGap(gaps.left, padding)) frame.origin.x -= inset, frame.size.width += inset;
+    if (DPIsGap(gaps.right, padding)) frame.size.width += inset;
+    if (DPIsGap(gaps.top, padding)) {
         frame.size.height += inset;
         if (superview.isFlipped) frame.origin.y -= inset;
     }
-    if (DPIsPadding(gaps.bottom)) {
+    if (DPIsGap(gaps.bottom, padding)) {
         frame.size.height += inset;
         if (!superview.isFlipped) frame.origin.y -= inset;
     }
     return frame;
+}
+
+static NSRect DPEdgeToEdgeFrame(NSView *view, NSRect frame, CGFloat amount) {
+    NSView *superview = view.superview;
+    if (amount == 0 || !superview || DPChatCard(view)) return frame;
+    return DPCloseGaps(superview, frame, DPGaps(superview, frame), DPWindowPadding, amount);
+}
+
+static NSView *DPEnclosingContainer(NSView *view) {
+    Class container = objc_getClass(DPDiaContentContainer);
+    while (view && ![view isKindOfClass:container]) view = view.superview;
+    return view;
+}
+
+// A pane's gaps to the page around it. The split spacing between two panes, or beside the docked chat, isn't one.
+static NSEdgeInsets DPPaneGaps(NSView *slot, NSRect frame) {
+    NSView *page = DPEnclosingContainer(slot.superview);
+    if (!page) return NSEdgeInsetsMake(-1, -1, -1, -1);
+    return DPGaps(page, [slot.superview convertRect:frame toView:page]);
 }
 
 CGFloat DPBaseCornerRadius(NSView *container) {
@@ -133,11 +152,25 @@ static void DPContainer_setFrame(NSView *self, SEL _cmd, NSRect frame) {
     if (recording) DPApplySquareCorners(self);
 }
 
+static void DPPaneSlot_setFrame(NSView *self, SEL _cmd, NSRect frame) {
+    if (!DPIsKind(self.superview, DPDiaPaneDropContainer)) return DPCallOriginal(DPPaneSlot_setFrame, self, frame);
+    BOOL active = DPEdgeToEdgeActive();
+    BOOL recording = active || DPGet(self, &DPRequestedFrameKey);
+    if (recording) {
+        DPSet(self, &DPRequestedFrameKey, @(frame));
+        [DPPaneSlots addObject:self];
+    }
+    CGFloat amount = active && DPMayAdjust(self) ? DPEdgeToEdgeAmount(self) : 0;
+    NSRect adjusted = amount > 0 ? DPCloseGaps(self.superview, frame, DPPaneGaps(self, frame), DPPaneSpacing, amount) : frame;
+    if (recording) DPNoteLift(self, DPTopLift(self, frame, adjusted));
+    DPCallOriginal(DPPaneSlot_setFrame, self, adjusted);
+}
+
 // The leftmost toolbar in this window whose web content Edge-to-Edge lifted, and how far it went.
 static NSView *DPLiftedToolbar(NSWindow *window, CGFloat *lift) {
     NSView *best = nil;
     CGFloat bestX = CGFLOAT_MAX;
-    for (NSView *container in DPContainers.allObjects) {
+    for (NSView *container in [DPContainers.allObjects arrayByAddingObjectsFromArray:DPPaneSlots.allObjects]) {
         CGFloat moved = [DPGet(container, &DPLiftKey) doubleValue];
         if (container.window != window || moved < 0.5 || container.hiddenOrHasHiddenAncestor) continue;
         CGFloat x = NSMinX([container convertRect:container.bounds toView:nil]);
@@ -198,6 +231,13 @@ static void DPHeader_layout(NSView *self, SEL _cmd) {
     }
 }
 
+static NSArray<NSView *> *DPFindPaneSlots(void) {
+    NSMutableArray<NSView *> *slots = [NSMutableArray new];
+    for (NSView *pane in DPFindViews(DPDiaPaneFrame))
+        if (DPIsKind(pane.superview.superview, DPDiaPaneDropContainer)) [slots addObject:pane.superview];
+    return slots;
+}
+
 void DPRelayoutContainers(void) {
     // Setting a frame re-enters the hook, which adds to DPContainers, so walk a snapshot.
     for (NSView *container in DPContainers.allObjects) {
@@ -205,6 +245,11 @@ void DPRelayoutContainers(void) {
         if (requested) container.frame = requested.rectValue;
         container.needsLayout = container.needsDisplay = YES;
         DPRestyleContainer(container);
+    }
+    for (NSView *slot in DPFindPaneSlots()) [DPPaneSlots addObject:slot];
+    for (NSView *slot in DPPaneSlots.allObjects) {
+        NSValue *requested = DPRequestedFrame(slot);
+        slot.frame = requested ? requested.rectValue : slot.frame;
     }
     for (NSView *header in DPHeaders.allObjects) header.needsLayout = YES;
 }
@@ -230,13 +275,30 @@ static NSString *DPVerifyEdgeToEdge(DPPatch *patch) {
         if (fabs(gaps.right) > 0.5 || fabs(gaps.bottom) > 0.5) return @"web content doesn't reach the window's edge";
         if (fabs(gaps.top - DPWindowPadding) < 0.5 || fabs(gaps.left - DPWindowPadding) < 0.5) return @"padding left around web content";
     }
+    for (NSView *slot in DPFindPaneSlots()) {
+        NSValue *requested = DPRequestedFrame(slot);
+        if (!requested) {
+            if (patch->on) return @"never saw Dia place a tab pane";
+            continue;
+        }
+        if (!patch->on || DPEdgeToEdgeAmount(slot) == 0) {
+            if (!NSEqualRects(slot.frame, requested.rectValue)) return @"tab pane isn't where Dia put it";
+            continue;
+        }
+        NSEdgeInsets gaps = DPPaneGaps(slot, slot.frame);
+        if (DPIsGap(gaps.top, DPPaneSpacing) || DPIsGap(gaps.left, DPPaneSpacing) || DPIsGap(gaps.right, DPPaneSpacing) || DPIsGap(gaps.bottom, DPPaneSpacing))
+            return @"padding left around a tab pane";
+    }
     return nil;
 }
 
 static void DPInstallEdgeToEdge(void) {
     DPContainers = [NSHashTable weakObjectsHashTable];
     DPHeaders = [NSHashTable weakObjectsHashTable];
+    DPPaneSlots = [NSHashTable weakObjectsHashTable];
     DPHook(DPDiaContentContainer, @selector(setFrame:), (IMP)DPContainer_setFrame);
+    // Dia 1.62's tab panes sit in plain FlippedViews, so this checks each one's superview before anything else.
+    if (objc_getClass(DPDiaPaneDropContainer)) DPHook(DPDiaFlippedView, @selector(setFrame:), (IMP)DPPaneSlot_setFrame);
     DPHook(DPDiaSidebarHeader, @selector(layout), (IMP)DPHeader_layout);
     DPInstallRestyle();
     DPInstallPopover();
