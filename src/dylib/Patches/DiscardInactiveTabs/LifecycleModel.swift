@@ -75,7 +75,11 @@ public func DPLoadedPaneStates() -> NSDictionary {
 
 @_cdecl("DPPanesOfRow")
 public func DPPanesOfRow(_ row: NSView) -> NSArray {
-    entries(field(row, "viewModel.stateSubject.currentValue.contentIDs")).compactMap(rawValue) as NSArray
+    let shown = entries(field(row, "viewModel.stateSubject.currentValue.contentIDs")).compactMap(rawValue)
+    if !shown.isEmpty { return shown as NSArray }
+    // Dia 1.62 leaves contentIDs empty on rows that draw one coalesced content view; an empty list would dim the row.
+    let coalescedTab = field(row, "viewModel.delegate.coalescedContentController.tab.contents")
+    return entries(coalescedTab).compactMap { rawValue(field($0, "id")) } as NSArray
 }
 
 @_cdecl("DPPanesOfDockItem")

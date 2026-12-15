@@ -55,6 +55,7 @@ NSString *DPVerifyTabIndicators(void) {
         NSView *content = DPRowContent(row);
         if (!content || !DPIconIn(content)) return @"a tab has no favicon to mark";
         BOOL dimmed = on && !DPAnyPaneRunning(DPPanesOfRow(row), states);
+        if (dimmed && row.window && DPStateSelected(DPTabState(row))) return @"the selected tab is dimmed as unloaded";
         if ((content.alphaValue < 1) != dimmed) return @"a tab's dimming is wrong";
     }
     return nil;
