@@ -566,14 +566,6 @@ static void *DPIvarSpan(id object, const char *name, size_t size) {
     return (uint8_t *)(__bridge void *)object + offset;
 }
 
-static id DPWeakExistential(void *slot) {
-    if (!slot) return nil;
-    static void *(*loadStrong)(void *);
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ loadStrong = (void *(*)(void *))dlsym(RTLD_DEFAULT, "swift_unknownObjectWeakLoadStrong"); });
-    return loadStrong ? (__bridge_transfer id)loadStrong(slot) : *(__unsafe_unretained id *)slot;
-}
-
 static id DPBarController(DPCommandBarOverlay *overlay) {
     NSView *bar = DPCommandBarPart(overlay.panel, DPDiaCommandBar)
                ?: DPFindView(overlay.panel, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaCommandBar); });

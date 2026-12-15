@@ -8,7 +8,7 @@ static BOOL DPPeekOwnerParked(id<DPPeekBadgeOwner> owner) {
     return [owner respondsToSelector:@selector(parked)] && owner.parked;
 }
 
-NSString *DPPeekTabContentKey(NSView *tab) {
+static NSString *DPPeekStateContentKey(NSView *tab) {
     NSString *state = [DPTabState(tab) description];
     NSRange mark = [state rangeOfString:@"contentIDs: ["];
     if (mark.location == NSNotFound || state.length < NSMaxRange(mark) + 36) return nil;
@@ -16,8 +16,12 @@ NSString *DPPeekTabContentKey(NSView *tab) {
     return [key containsString:@"-"] ? key : nil;
 }
 
+NSString *DPPeekTabContentKey(NSView *tab) {
+    return DPPeekStateContentKey(tab) ?: DPCoalescedPageIDs(tab).firstObject;
+}
+
 static NSView *DPPeekTabWithContent(NSWindow *window, NSString *key) {
-    return DPFindTabIn(window, ^BOOL(NSView *tab) { return [[DPTabState(tab) description] containsString:key]; });
+    return DPFindTabIn(window, ^BOOL(NSView *tab) { return DPTabShowsPage(tab, key); });
 }
 
 static BOOL DPTabIsTop(NSView *tab) {
@@ -128,7 +132,7 @@ void DPPeekRefreshTabBadge(id<DPPeekBadgeOwner> peek) {
     if (!window) return;
     if (badge.contentKey) {
         NSView *current = badge.superview;
-        if (current.window == window && [[DPTabState(current) description] containsString:badge.contentKey]) return DPPeekUnstickBadge(badge);
+        if (current.window == window && DPTabShowsPage(current, badge.contentKey)) return DPPeekUnstickBadge(badge);
         NSView *tab = DPPeekTabWithContent(window, badge.contentKey);
         if (tab) DPPeekPlaceBadge(badge, tab);
         else [badge removeFromSuperview];

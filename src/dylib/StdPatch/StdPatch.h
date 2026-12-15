@@ -201,6 +201,11 @@ id DPTabState(NSView *tab);
 BOOL DPStateSelected(id state);
 NSView *DPFindTabIn(NSWindow *window, BOOL (^match)(NSView *tab));
 NSString *DPPageID(id page);
+id DPWeakExistential(void *slot);  // A Swift weak reference, which DPSwiftValue can't read.
+// Dia 1.62 draws a row's pages as one coalesced view, leaves contentIDs in the row's state empty and keeps the page IDs
+// as the keys of the row controller's coalescedContentController.paneControllers.
+NSArray<NSString *> *DPCoalescedPageIDs(NSView *tab);
+BOOL DPTabShowsPage(NSView *tab, NSString *pageID);
 NSView *DPTabShowing(NSWindow *window, NSString *pageID, BOOL anyWindow);
 BOOL DPPageInPinnedRow(NSWindow *window, id page);
 BOOL DPIsWebURL(NSURL *url);

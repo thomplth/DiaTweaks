@@ -166,13 +166,13 @@ static BOOL DPPeekTabIndicatorInCommandBar(id responder) {
     return NO;
 }
 
-// A tab names itself by its tab ID or by the content IDs in its state; text that isn't UUID shaped could match any digits in a state.
+// A tab names itself by its tab ID or by the pages it shows; text that isn't UUID shaped could match any digits in a state.
 static NSView *DPPeekTabIndicatorTabNamed(NSWindow *window, NSString *name) {
     if (!name.length) return nil;
     BOOL inState = name.length >= 32 && [name containsString:@"-"];
     return DPFindTabIn(window, ^BOOL(NSView *tab) {
         id state = DPTabState(tab);
-        return [DPTabID(state) isEqualToString:name] || (inState && [[state description] containsString:name]);
+        return [DPTabID(state) isEqualToString:name] || (inState && DPTabShowsPage(tab, name));
     });
 }
 

@@ -1,4 +1,5 @@
 #import "StdPatch/Hide.h"
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <objc/message.h>
 #import <os/log.h>
@@ -276,12 +277,31 @@ NSString *DPPageID(id page) {
     return nil;
 }
 
+id DPWeakExistential(void *slot) {
+    if (!slot) return nil;
+    static void *(*loadStrong)(void *);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ loadStrong = (void *(*)(void *))dlsym(RTLD_DEFAULT, "swift_unknownObjectWeakLoadStrong"); });
+    return loadStrong ? (__bridge_transfer id)loadStrong(slot) : *(__unsafe_unretained id *)slot;
+}
+
+NSArray<NSString *> *DPCoalescedPageIDs(NSView *tab) {
+    void **viewModel = DPIvar(tab, "viewModel");
+    id controller = viewModel && *viewModel ? DPWeakExistential(DPIvar((__bridge id)*viewModel, "delegate")) : nil;
+    id panes = DPSwiftValue(DPSwiftValue(controller, @"coalescedContentController"), @"paneControllers");
+    return [panes isKindOfClass:NSDictionary.class] ? DPUUIDsIn([[panes allKeys] description]) : @[];
+}
+
+BOOL DPTabShowsPage(NSView *tab, NSString *pageID) {
+    if (!pageID.length) return NO;
+    return [[DPTabState(tab) description] containsString:pageID] || [DPCoalescedPageIDs(tab) containsObject:pageID];
+}
+
 NSView *DPTabShowing(NSWindow *window, NSString *pageID, BOOL anyWindow) {
     __block NSView *selected = nil;
     NSView *exact = DPFindTabIn(anyWindow ? nil : window, ^BOOL(NSView *tab) {
-        id state = DPTabState(tab);
-        if (pageID && [[state description] containsString:pageID]) return YES;
-        if (!selected && (!window || tab.window == window) && DPStateSelected(state)) selected = tab;
+        if (DPTabShowsPage(tab, pageID)) return YES;
+        if (!selected && (!window || tab.window == window) && DPStateSelected(DPTabState(tab))) selected = tab;
         return NO;
     });
     return exact ?: selected;

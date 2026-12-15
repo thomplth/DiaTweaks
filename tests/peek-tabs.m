@@ -58,10 +58,30 @@ static int gDescriptions, gMenuBuilds;
 - (id)safeSwiftValueForKey:(NSString *)key { return [key isEqual:@"currentValue"] ? self.currentValue : nil; }
 @end
 
+@interface DPFakeCoalescedContent : NSObject
+@property (nonatomic, copy) NSDictionary *paneControllers;
+@end
+@implementation DPFakeCoalescedContent
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqual:@"paneControllers"] ? self.paneControllers : nil; }
+@end
+
+@interface DPFakeTabController : NSObject
+@property (nonatomic, strong) DPFakeCoalescedContent *coalescedContentController;
+@end
+@implementation DPFakeTabController
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqual:@"coalescedContentController"] ? self.coalescedContentController : nil; }
+@end
+
+void *swift_unknownObjectWeakLoadStrong(void *ref) {
+    return ref && *(__unsafe_unretained id *)ref ? (__bridge_retained void *)*(__unsafe_unretained id *)ref : NULL;
+}
+
 @interface DPFakeTabVM : NSObject
 @property (nonatomic, strong) DPFakeTabSubject *stateSubject;
+@property (nonatomic, strong) DPFakeTabController *delegate;
 @end
 @implementation DPFakeTabVM
+@synthesize delegate;
 - (id)safeSwiftValueForKey:(NSString *)key { return [key isEqual:@"stateSubject"] ? self.stateSubject : nil; }
 @end
 
@@ -70,6 +90,7 @@ static int gDescriptions, gMenuBuilds;
 @property (nonatomic) BOOL pinnedRow;
 @end
 @implementation _TtC5TabUI7TabView
+@synthesize viewModel;
 - (id)safeSwiftValueForKey:(NSString *)key { return [key isEqual:@"viewModel"] ? self.viewModel : nil; }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     gMenuBuilds++;
@@ -272,6 +293,18 @@ static _TtC5TabUI7TabView *MakeTabRow(NSView *parent, NSString *contentID, NSStr
     tab.viewModel = vm;
     [parent addSubview:tab];
     return tab;
+}
+
+static void ShowCoalescedPage(_TtC5TabUI7TabView *row, NSString *pageID) {
+    row.viewModel.delegate.coalescedContentController.paneControllers = @{ pageID: @"pane controller" };
+}
+
+static _TtC5TabUI7TabView *MakeCoalescedRow(NSView *parent, NSString *pageID, NSString *style) {
+    _TtC5TabUI7TabView *row = MakeTabRow(parent, nil, style);
+    row.viewModel.delegate = [DPFakeTabController new];
+    row.viewModel.delegate.coalescedContentController = [DPFakeCoalescedContent new];
+    ShowCoalescedPage(row, pageID);
+    return row;
 }
 
 static _TtC5TabUI15TabDockItemView *MakePinnedTile(NSView *parent, NSString *style) {
@@ -754,6 +787,30 @@ int main(void) {
         [NSThread sleepForTimeInterval:0.6];
         Check(!DPPageInPinnedRow(pinWindow, pinPage) && gMenuBuilds == 2, "a remembered answer expires, so unpinning is seen");
         [pinWindow close];
+
+        {
+            DPPeekTabWindow *coalescedWindow = [[DPPeekTabWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 600, 400)
+                styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+            coalescedWindow.releasedWhenClosed = NO;
+            NSString *shown = @"55555555-5555-5555-5555-555555555555", *other = @"66666666-6666-6666-6666-666666666666",
+                     *background = @"77777777-7777-7777-7777-777777777777";
+            _TtC5TabUI7TabView *selectedRow = MakeCoalescedRow(coalescedWindow.contentView, shown, @"selected");
+            _TtC5TabUI7TabView *backgroundRow = MakeCoalescedRow(coalescedWindow.contentView, background, @"none");
+            Check(DPTabShowing(coalescedWindow, background, NO) == backgroundRow,
+                  "a Dia 1.62 row whose state lists no pages is still found by the page it shows");
+            DPNativeBadgeOwner *owner = [DPNativeBadgeOwner new];
+            owner.window = coalescedWindow;
+            DPPeekShowTabBadgeOnTab(owner, nil);
+            Check(owner.tabBadge.superview == selectedRow, "a 👀 lands on the selected Dia 1.62 row");
+            ShowCoalescedPage(selectedRow, other);
+            DPPeekRefreshTabBadge(owner);
+            Check(owner.tabBadge.superview == nil, "a 👀 leaves a Dia 1.62 row recycled for another tab");
+            ShowCoalescedPage(selectedRow, shown);
+            DPPeekRefreshTabBadge(owner);
+            Check(owner.tabBadge.superview == selectedRow, "a 👀 returns to the Dia 1.62 row showing its page again");
+            DPPeekHideTabBadge(owner);
+            [coalescedWindow close];
+        }
 
         [window close];
         [window2 close];

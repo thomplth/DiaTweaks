@@ -52,7 +52,7 @@ static BOOL DPPinnedCmdClickWanted(NSInteger disposition) {
 static NSView *DPPinnedCmdClickTabForPage(NSWindow *window, id page) {
     NSString *pageID = DPPageID(page);
     if (!pageID) return nil;
-    return DPFindTabIn(window, ^BOOL(NSView *tab) { return [[DPTabState(tab) description] containsString:pageID]; });
+    return DPFindTabIn(window, ^BOOL(NSView *tab) { return DPTabShowsPage(tab, pageID); });
 }
 
 static NSView *DPPinnedCmdClickTabInAnyWindow(id page, NSWindow **owner) {
