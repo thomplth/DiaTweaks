@@ -1,7 +1,6 @@
 #import "SyncBridge.h"
 #import "Patches/CommandBar/Tabs.h"
 #import "SafeMode/SafeMode.h"
-#import <objc/message.h>
 #import <fcntl.h>
 #import <sys/file.h>
 #import <unistd.h>
@@ -51,18 +50,83 @@ static NSInteger DPBridgeProfileMatch(id profile, NSDictionary *ids, NSString *r
     return sameName && (!requestedID.length || [identifier isEqualToString:name]) ? 1 : 0;
 }
 
-static void DPBridgeMakeTab(id profile, NSURL *url, BOOL focus, uint64_t startGen, DPBridgeCommandDone done) {
-    Class tabClass = NSClassFromString(@"DiaAppleScriptTab");
-    SEL make = @selector(newScriptingObjectOfClass:forValueForKey:withContentsValue:properties:);
-    if (!tabClass || ![profile respondsToSelector:make]) return done(DPBridgeFailed, @"Dia does not support opening a tab in this profile");
+static NSSet<NSString *> *DPBridgeTabIDs(id profile) {
+    NSMutableSet *ids = [NSMutableSet new];
+    for (id tab in DPAppleScriptTabs(profile)) {
+        NSString *identifier = DPBridgeText(tab, @selector(tabId));
+        if (identifier) [ids addObject:identifier];
+    }
+    return ids;
+}
 
-    NSDictionary *properties = @{@"URL": url.absoluteString};
-    id (*create)(id, SEL, Class, NSString *, id, NSDictionary *) = (void *)objc_msgSend;
+static id DPBridgeOpenedTab(id profile, NSSet<NSString *> *existing, NSString *address) {
+    id opened = nil;
+    for (id tab in DPAppleScriptTabs(profile)) {
+        NSString *identifier = DPBridgeText(tab, @selector(tabId));
+        if (!identifier || [existing containsObject:identifier]) continue;
+        if ([DPBridgeText(tab, @selector(URL)) isEqualToString:address]) return tab;
+        opened = opened ?: tab;
+    }
+    return opened;
+}
+
+// A DiaAppleScriptProfile is a snapshot: its appleScriptTabs never gains the tab opened after it was read, so each
+// check evaluates the profile's object specifier again to get a current one.
+static id DPBridgeCurrentProfile(NSScriptObjectSpecifier *specifier, NSString *name) {
+    id profile = specifier.objectsByEvaluatingSpecifier;
+    return [DPBridgeText(profile, @selector(name)) isEqualToString:name] ? profile : nil;
+}
+
+static void DPBridgeFindOpenedTab(NSScriptObjectSpecifier *specifier, NSString *name, NSSet<NSString *> *existing,
+                                  NSString *address, BOOL focus, uint64_t startGen, NSTimeInterval deadline,
+                                  DPBridgeCommandDone done) {
+    if (!DPBridgeIsServing() || DPBridgeGeneration != startGen) return done(DPBridgeFailed, @"Sync Bridge stopped before Dia confirmed the tab");
+    id tab = DPBridgeOpenedTab(DPBridgeCurrentProfile(specifier, name), existing, address);
+    if (tab) {
+        if (focus) DPFocusTab(tab);
+        return done(DPBridgeExecuted, nil);
+    }
+    if (NSProcessInfo.processInfo.systemUptime >= deadline) return done(DPBridgeFailed, @"Dia could not open the tab");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        DPBridgeFindOpenedTab(specifier, name, existing, address, focus, startGen, deadline, done);
+    });
+}
+
+// Don't call -[DiaAppleScriptProfile newScriptingObjectOfClass:forValueForKey:withContentsValue:properties:] directly:
+// since Dia 1.62 it only creates the tab by suspending NSScriptCommand.currentCommand, which Foundation sets only while
+// dispatching an Apple event, and otherwise returns nil without opening anything ("Dia could not open the tab").
+static NSAppleEventDescriptor *DPBridgeMakeTabEvent(NSScriptObjectSpecifier *specifier, NSString *address) {
+    NSAppleEventDescriptor *container = specifier.descriptor;
+    if (!container) return nil;
+    NSAppleEventDescriptor *location = [NSAppleEventDescriptor recordDescriptor];
+    [location setDescriptor:container forKeyword:keyAEObject];
+    [location setDescriptor:[NSAppleEventDescriptor descriptorWithEnumCode:kAEEnd] forKeyword:keyAEPosition];
+    NSAppleEventDescriptor *properties = [NSAppleEventDescriptor recordDescriptor];
+    [properties setDescriptor:[NSAppleEventDescriptor descriptorWithString:address] forKeyword:'URL '];
+    NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:kAECoreSuite eventID:kAECreateElement
+        targetDescriptor:[NSAppleEventDescriptor descriptorWithProcessIdentifier:getpid()] returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+    [event setParamDescriptor:[NSAppleEventDescriptor descriptorWithTypeCode:'DiaT'] forKeyword:keyAEObjectClass];
+    [event setParamDescriptor:[location coerceToDescriptorType:typeInsertionLoc] forKeyword:keyAEInsertHere];
+    [event setParamDescriptor:properties forKeyword:keyAEPropData];
+    return event;
+}
+
+static void DPBridgeMakeTab(id profile, NSURL *url, BOOL focus, uint64_t startGen, DPBridgeCommandDone done) {
+    NSString *address = url.absoluteString, *name = DPBridgeText(profile, @selector(name));
+    NSScriptObjectSpecifier *specifier = [profile respondsToSelector:@selector(objectSpecifier)] ? [profile objectSpecifier] : nil;
+    NSAppleEventDescriptor *event = DPBridgeMakeTabEvent(specifier, address);
+    if (!event || !name) return done(DPBridgeFailed, @"Dia does not support opening a tab in this profile");
     if (!DPBridgeIsServing() || DPBridgeGeneration != startGen) return done(DPBridgeNotAttempted, @"Sync Bridge is disabled");
-    id tab = create(profile, make, tabClass, @"appleScriptTabs", nil, properties);
-    if (!tab) return done(DPBridgeFailed, @"Dia could not open the tab");
-    if (focus) DPFocusTab(tab);
-    done(DPBridgeExecuted, nil);
+    NSSet<NSString *> *existing = DPBridgeTabIDs(profile);
+    NSAppleEventDescriptor *reply = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass eventID:kAEAnswer
+        targetDescriptor:nil returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+    OSErr dispatched = [NSAppleEventManager.sharedAppleEventManager dispatchRawAppleEvent:event.aeDesc
+        withRawReply:(AppleEvent *)reply.aeDesc handlerRefCon:0];
+    if (dispatched != noErr) {
+        NSLog(@"DiaPatches: Sync Bridge could not dispatch make new tab: %d", (int)dispatched);
+        return done(DPBridgeFailed, @"Dia could not open the tab");
+    }
+    DPBridgeFindOpenedTab(specifier, name, existing, address, focus, startGen, NSProcessInfo.processInfo.systemUptime + 5, done);
 }
 
 static void DPBridgeOpenWhenReady(NSString *name, NSString *identifier, NSURL *url, BOOL focus,

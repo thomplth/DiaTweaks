@@ -1,0 +1,104 @@
+#!/bin/bash
+# End-to-end test that Sync Bridge's openInProfile opens the URL as a tab in the requested profile.
+#
+# Usage: tests/sync-bridge-open-e2e
+#
+# Runs only on the isolated Dia copy on the CI Mac, never on this Mac's Dia. It opens example.com/?dp-open-e2e=*
+# tabs in up to two of the signed-in test account's profiles and closes them again.
+#
+# Environment:
+#   DIATWEAKS_CI_HOST  host with the Dia copy set up by scripts/remote-test.sh (default: mbp-ci)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+host="${DIATWEAKS_CI_HOST:-mbp-ci}"
+remote="ci-work/diatweaks/sync-bridge-open"
+ssh -o BatchMode=yes "$host" "rm -rf ~/$remote/src && mkdir -p ~/$remote/src"
+git ls-files -z --cached --others --exclude-standard | rsync -az --from0 --files-from=- ./ "$host:~/$remote/src/"
+ssh -o BatchMode=yes "$host" "ci-lock run build --label 'diatweaks sync bridge open build' -- bash -lc 'cd ~/$remote/src && make -j\$(sysctl -n hw.ncpu) build/diapatch build/DiaPatches.dylib >/dev/null'"
+ssh -o BatchMode=yes "$host" "ci-lock run desktop --label 'diatweaks sync bridge open e2e' -- bash -s" <<'REMOTE'
+set -euo pipefail
+dir="$HOME/ci-work/diatweaks/sync-bridge-open"
+support="$HOME/ci-work/diatweaks/support"
+app="$HOME/Applications/Dia.app"
+dia="$app/Contents/MacOS/Dia"
+socket="$HOME/Library/Application Support/DiaPatches/sync.sock"
+[[ -x "$dia" ]] || { echo "FAIL: run scripts/remote-test.sh once to set up $app" >&2; exit 1; }
+nonce="$(uuidgen)"
+cleanup() {
+    osascript -e "tell application \"Dia\" to repeat with p in profiles of windows
+        close (tabs of p whose URL contains \"$nonce\")
+    end repeat" >/dev/null 2>&1 || true
+    pkill -u "$(id -u)" -f "$app/Contents/" 2>/dev/null || true
+}
+trap cleanup EXIT
+pkill -u "$(id -u)" -f "$app/Contents/" 2>/dev/null || true
+for _ in $(seq 20); do pgrep -u "$(id -u)" -f "$app/Contents/" >/dev/null || break; sleep 0.5; done
+security unlock-keychain -p "$(cat "$support/keychain-password")" login.keychain-db
+export DIAPATCH_APP="$app" DIAPATCH_HOME="$support" DIAPATCH_CACHE="$HOME/ci-work/diatweaks/cache"
+export DIAPATCH_NO_AGENT=1 DIAPATCH_NO_RELAUNCH=1 DIAPATCH_KEYCHAIN_PASSWORD_FILE="$support/keychain-password"
+cp "$dir/src/build/diapatch" "$support/bin/.diapatch.$$"
+mv -f "$support/bin/.diapatch.$$" "$support/bin/diapatch"
+cp "$dir/src/build/DiaPatches.dylib" "$support/.DiaPatches.dylib.$$"
+mv -f "$support/.DiaPatches.dylib.$$" "$support/DiaPatches.dylib"
+plutil -replace launching -bool NO "$support/safe-mode.plist" 2>/dev/null || true
+"$support/bin/diapatch" build >/dev/null
+"$support/bin/diapatch" apply >/dev/null
+rm -f "$socket"
+nohup "$dia" >/dev/null 2>&1 &
+for _ in $(seq 120); do [[ -S "$socket" ]] && break; sleep 0.5; done
+[[ -S "$socket" ]] || { echo "FAIL: Dia opened no bridge socket" >&2; exit 1; }
+python3 -I - "$socket" "$nonce" <<'PY'
+import json, socket, sys, time
+
+path, nonce = sys.argv[1], sys.argv[2]
+
+def call(method, **params):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(30)
+        s.connect(path)
+        s.sendall((json.dumps({"id": method, "method": method, "params": params}) + "\n").encode())
+        buffer = b""
+        while True:
+            chunk = s.recv(1 << 20)
+            if not chunk: raise SystemExit(f"FAIL: socket closed before {method} replied")
+            buffer += chunk
+            *lines, buffer = buffer.split(b"\n")
+            for line in lines:
+                message = json.loads(line)
+                if message.get("type") == "response": return message
+
+def profiles():
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        snapshot = call("snapshot")["snapshot"]
+        found = [p for w in snapshot["windows"] for p in w["profiles"]]
+        if found: return found
+        time.sleep(1)
+    raise SystemExit("FAIL: the test Dia shows no profiles")
+
+available = profiles()
+targets = sorted(available, key=lambda p: not p["isActive"])[:1] + [p for p in available if not p["isActive"]][:1]
+failures = []
+for index, target in enumerate({p["profileId"]: p for p in targets}.values()):
+    url = f"https://example.com/?dp-open-e2e={nonce}&profile={index}"
+    focus = target["isActive"]
+    reply = call("openInProfile", profileId=target["profileId"], profileName=target["name"], url=url,
+                 focus="1" if focus else "0", commandId=f"{nonce}-{index}")
+    if not reply.get("ok"):
+        failures.append(f"opening in {target['name']} ({target['profileId']}) replied {reply.get('error')!r}")
+        continue
+    deadline, opened = time.time() + 10, []
+    while time.time() < deadline and not opened:
+        opened = [(p["profileId"], t) for p in profiles() for t in p["tabs"] if t.get("url") == url]
+        time.sleep(0.5)
+    holders = [profile for profile, _ in opened]
+    if holders != [target["profileId"]]:
+        failures.append(f"{url} is open in {holders or 'no profile'}, expected once in {target['profileId']}")
+    elif focus and not opened[0][1].get("isFocused"):
+        failures.append(f"{url} opened in {target['name']} without focus")
+    else:
+        print(f"ok: openInProfile opened the tab in {target['name']} ({target['profileId']}), focused={focus}")
+if failures: raise SystemExit("FAIL: " + "; ".join(failures))
+PY
+REMOTE

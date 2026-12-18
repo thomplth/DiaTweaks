@@ -803,6 +803,10 @@ test: build/DiaPatches.dylib
 test-sync-bridge-session:
 	tests/sync-bridge-session-e2e
 
+.PHONY: test-sync-bridge-open
+test-sync-bridge-open:
+	tests/sync-bridge-open-e2e
+
 patch:
 	@scripts/new-patch "$(NAME)"
 
