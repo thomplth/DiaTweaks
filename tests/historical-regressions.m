@@ -1,5 +1,4 @@
 #import "StdPatch/StdPatch.h"
-#import "Patches/Peek/Peek.h"
 #import "Patches/LittleDia/LittleDia.h"
 #import "Patches/HideToolbar/HideToolbar.h"
 #import "Patches/CompactTabRows/CompactTabRows.h"
@@ -12,7 +11,7 @@
 static int failures;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } } while (0)
 
-DPPatch DPPeek = { .on = YES }, DPLittleDia = { .on = YES }, DPHideToolbar = { .on = NO },
+DPPatch DPLittleDia = { .on = YES }, DPHideToolbar = { .on = NO },
         DPRevealToolbarOnHover = { .on = YES }, DPShowLoadingProgress = { .on = NO }, DPLittleDiaFollowRules = { .on = NO };
 BOOL DPLittleDiaReady(void) { return YES; }
 NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
@@ -29,68 +28,6 @@ static void DPApp_removeMonitor(id self, SEL _cmd, id monitor) {
     [gMouseMonitors removeObject:monitor];
     [gKeyMonitors removeObject:monitor];
 }
-
-static int gNavBackCalls;
-@interface DPFakePeekPage : NSObject <DPPeekPage>
-@property (nonatomic) BOOL canGoBack, canGoForward, isLoading;
-@property (nonatomic) double loadProgress;
-- (id)navigationController;
-- (void)goBack;
-@end
-@implementation DPFakePeekPage
-- (NSView *)createPaneHostView { return [NSView new]; }
-- (void)attachToPaneHostView:(NSView *)host {}
-- (void)detachFromPaneHostView:(NSView *)host {}
-- (void)close {}
-- (id)navigationController { return self; }
-- (id)load:(NSURL *)url initiatorOrigin:(NSURL *)origin { return nil; }
-- (NSURL *)url { return [NSURL URLWithString:@"https://example.test/"]; }
-- (void)goBack { gNavBackCalls++; }
-@end
-
-@implementation DPPeekCard
-- (NSRect)cardFrame { return self.bounds; }
-- (void)close:(DPPeekExit)exit {}
-- (void)handOverTo:(NSView *)destination attach:(void (^)(void))attach {}
-@end
-
-// A real NSButton tracks a click until a mouse-up that a synthetic event never delivers, and whether it returns first depends on the macOS build.
-static int gBarButtonMouseDowns;
-@interface DPTestBarButton : NSButton
-@end
-@implementation DPTestBarButton
-- (void)mouseDown:(NSEvent *)event { gBarButtonMouseDowns++; }
-@end
-
-// Overlays that let clicks through, so a click on a bar button always reaches it.
-@interface DPClearView : NSView
-@end
-@implementation DPClearView
-- (NSView *)hitTest:(NSPoint)point { return nil; }
-@end
-
-NSButton *DPMakeBarButton(NSString *symbol, NSString *label, NSString *key, void (^action)(void)) {
-    NSButton *b = [[DPTestBarButton alloc] initWithFrame:NSZeroRect];
-    b.title = label;
-    if (action) {
-        id target = [NSBlockOperation blockOperationWithBlock:action];
-        b.target = target;
-        b.action = @selector(main);
-        objc_setAssociatedObject(b, @selector(main), target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return b;
-}
-NSView *DPMakeDivider(void) { return [DPClearView new]; }
-void DPMatchPage(NSView *row, id page) {}
-NSView *DPPeekAddressFor(id page) { return [DPClearView new]; }
-void DPPeekRefreshAddress(NSView *address) {}
-void DPPeekEditAddress(NSView *address) {}
-BOOL DPPeekEditingAddress(NSView *address) { return NO; }
-NSView *DPPeekGlowFor(id page) { return [DPClearView new]; }
-BOOL DPKeptInPlace(NSView *pane) { return NO; }
-void DPShowProgressLine(NSView *pane, CGFloat fraction) {}
-void DPFinishProgressLine(NSView *pane) {}
-void DPRemoveProgressLine(NSView *pane) {}
 
 NSView *DPBookmarksUnder(NSView *pane, NSView *bar) { return nil; }
 void DPApplyToolbar(NSView *pane) {}
@@ -211,6 +148,30 @@ BOOL DPShortcutMatches(NSEvent *event, DPPatch *patch) {
 }
 @end
 
+// Dia 1.62 draws a tab's panes in one coalesced view whose controller holds a wrapper per pane in paneControllers.
+@interface DPPinCoalescedController : NSObject {
+@public
+    id paneControllers;
+    NSString *tabID;
+}
+@end
+@implementation DPPinCoalescedController
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"paneControllers"]) return paneControllers;
+    if ([key isEqualToString:@"tabID"]) return tabID;
+    return nil;
+}
+@end
+
+@interface DPPinPaneEntry : NSObject {
+@public
+    id controller;
+}
+@end
+@implementation DPPinPaneEntry
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"controller"] ? controller : nil; }
+@end
+
 @interface DPPinContentViewModel : NSObject {
 @public
     id delegate;
@@ -253,22 +214,30 @@ BOOL DPShortcutMatches(NSEvent *event, DPPatch *patch) {
 
 @interface _TtC5TabUI7TabView : NSView
 @property (nonatomic, strong) NSDictionary *contentViews;
+@property (nonatomic, strong) NSView *coalescedContentView;
 @property (nonatomic, strong) DPPinTabViewModel *viewModel;
 @property (nonatomic) BOOL pinned;
 @property (nonatomic) BOOL omitPinItems;
 @property (nonatomic) NSInteger folderDepth;
+@property (nonatomic) BOOL menu161;     // Dia 1.61 lists "Pin" (to the dock) before "Pin as Tab"
+@property (nonatomic) BOOL cannotPin;   // 1.61 disables the pin items on a new tab page
+@property (nonatomic) NSInteger dockCalls;
 @property (nonatomic) NSInteger pinCalls;
 @property (nonatomic) NSInteger replaceCalls;
 @end
 @implementation _TtC5TabUI7TabView
 - (id)safeSwiftValueForKey:(NSString *)key {
     if ([key isEqualToString:@"contentViews"]) return self.contentViews;
+    if ([key isEqualToString:@"coalescedContentView"]) return self.coalescedContentView;
     if ([key isEqualToString:@"viewModel"]) return self.viewModel;
     return nil;
 }
 - (void)dpTestPin:(id)sender {
     self.pinCalls++;
     self.pinned = YES;
+}
+- (void)dpTestDockPin:(id)sender {
+    self.dockCalls++;
 }
 - (void)dpTestUnpin:(id)sender {
     self.pinned = NO;
@@ -278,6 +247,7 @@ BOOL DPShortcutMatches(NSEvent *event, DPPatch *patch) {
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+    menu.autoenablesItems = NO;
     if (self.omitPinItems) return menu;
     if (self.pinned && self.folderDepth) {
         NSMenuItem *edit = [[NSMenuItem alloc] initWithTitle:@"Edit Pinned Page" action:nil keyEquivalent:@""];
@@ -293,8 +263,15 @@ BOOL DPShortcutMatches(NSEvent *event, DPPatch *patch) {
         replace.target = self;
         [menu addItem:replace];
     } else {
+        if (self.menu161) {
+            NSMenuItem *dock = [[NSMenuItem alloc] initWithTitle:@"Pin" action:@selector(dpTestDockPin:) keyEquivalent:@""];
+            dock.target = self;
+            dock.enabled = !self.cannotPin;
+            [menu addItem:dock];
+        }
         NSMenuItem *pin = [[NSMenuItem alloc] initWithTitle:@"Pin as Tab" action:@selector(dpTestPin:) keyEquivalent:@""];
         pin.target = self;
+        pin.enabled = !self.cannotPin;
         [menu addItem:pin];
     }
     return menu;
@@ -343,8 +320,6 @@ static NSArray<NSWindow *> *gTestWindows;
 static NSArray<NSWindow *> *DPApp_windows(NSApplication *self, SEL _cmd) { return gTestWindows ?: @[]; }
 static NSArray<NSWindow *> *DPApp_orderedWindows(NSApplication *self, SEL _cmd) { return gTestWindows ?: @[]; }
 
-#import "Patches/Peek/Toolbar.m"
-#import "Patches/Peek/ToolbarRules.m"
 #import "Patches/LittleDia/Over.m"
 #import "Patches/LittleDia/Stack.m"
 #import "Patches/PinnedTabCloseButton/PinnedTabs.m"
@@ -353,69 +328,6 @@ static NSArray<NSWindow *> *DPApp_orderedWindows(NSApplication *self, SEL _cmd) 
 
 extern DPPatch DPCompactTabRows, DPCollapsePinned, DPPullRequestRepo;
 void DPInstallPRRows(void);
-
-static void TestPeekToolbarZOrderAndBarZoneDealloc(void) {
-    NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 1000, 700)
-                                                styleMask:NSWindowStyleMaskBorderless
-                                                  backing:NSBackingStoreBuffered defer:NO];
-    win.releasedWhenClosed = NO;
-
-    DPFakePeekPage *page = [DPFakePeekPage new];
-    page.canGoBack = YES;
-    gNavBackCalls = 0;
-
-    DPPeekCard *peek = [[DPPeekCard alloc] initWithFrame:NSMakeRect(0, 0, 1000, 700)];
-    peek.page = page;
-    peek.clip = [[NSView alloc] initWithFrame:NSMakeRect(100, 100, 800, 500)];
-    [peek addSubview:peek.clip];
-    DPPeekAddToolbar(peek);
-    [win.contentView addSubview:peek];
-    DPPeekPlaceToolbar(peek);
-    [peek.toolbar layoutSubtreeIfNeeded];
-
-    NSButton *backBtn = ((DPPeekToolbar *)peek.toolbar).buttons[0];
-    NSPoint backInWin = [backBtn convertPoint:NSMakePoint(NSMidX(backBtn.bounds), NSMidY(backBtn.bounds)) toView:nil];
-    NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:backInWin modifierFlags:0 timestamp:1
-                                    windowNumber:win.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
-
-    NSView *overlayAbove = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1000, 700)];
-    [win.contentView addSubview:overlayAbove positioned:NSWindowAbove relativeTo:nil];
-    NSEvent *(^toolbarMonitor)(NSEvent *) = gMouseMonitors.lastObject;
-    CHECK(toolbarMonitor != nil, "DPPeekToolbar registered mouse monitor");
-    DPStage("Peek toolbar click monitor");
-    gBarButtonMouseDowns = 0;
-    NSEvent *resCovered = toolbarMonitor ? toolbarMonitor(click) : nil;
-    CHECK(resCovered == click && gBarButtonMouseDowns == 0, "covering overlay above Peek prevents DPPeekToolbar from stealing click");
-
-    [overlayAbove removeFromSuperview];
-    NSEvent *resUncovered = toolbarMonitor ? toolbarMonitor(click) : click;
-    CHECK(resUncovered == nil && gBarButtonMouseDowns == 1, "uncovered DPPeekToolbar intercepts click and hands it to the Back button");
-
-    __weak DPPeekBarZone *weakZone = nil;
-    @autoreleasepool {
-        DPPeekCard *tempPeek = [[DPPeekCard alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
-        tempPeek.page = page;
-        tempPeek.clip = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
-        [tempPeek addSubview:tempPeek.clip];
-        DPPeekAddToolbar(tempPeek);
-        weakZone = (DPPeekBarZone *)tempPeek.toolbarZone;
-        [win.contentView addSubview:tempPeek];
-        CHECK(!weakZone.watch && weakZone.patches != nil, "DPPeekBarZone polls nothing while Hide Toolbar is off, but listens for settings");
-        DPHideToolbar.on = YES;
-        [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
-        CHECK(weakZone.watch.valid, "DPPeekBarZone starts watching once Hide Toolbar turns on");
-        DPHideToolbar.on = NO;
-        [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
-        CHECK(!weakZone.watch, "DPPeekBarZone stops watching once Hide Toolbar turns off");
-        // Remove directly without letting timers fire on a freed object.
-        [tempPeek removeFromSuperview];
-    }
-    CHECK(weakZone == nil, "DPPeekBarZone deallocates cleanly without retain cycle");
-    [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
-
-    [peek removeFromSuperview];
-    [win close];
-}
 
 static void TestLittleDiaOverAndStackRestore(void) {
     NSUInteger monitorsBefore = gMouseMonitors.count;
@@ -453,18 +365,18 @@ static void TestLittleDiaOverAndStackRestore(void) {
     DPLittleDia.on = NO;
     CHECK(!DPLittleDiaIsOver(mainWin), "DPLittleDiaIsOver immediately returns NO when Little Dia is off/paused");
     DPUncoverAllLittleDia();
-    DPPumpUntil(^BOOL { return fabs(bar.alphaValue - 1.0) < 0.01; });
-    CHECK(fabs(bar.alphaValue - 1.0) < 0.01, "DPUncoverAllLittleDia restores main window toolbar alpha to 1 on off/pause");
+    // The fade's target, not its progress: AppKit advances it with the display, which may be asleep on a test machine.
+    CHECK(fabs(bar.animator.alphaValue - 1.0) < 0.01, "DPUncoverAllLittleDia restores main window toolbar alpha to 1 on off/pause");
 
     DPLittleDia.on = YES;
     DPPutLittleDiaOver(little, mainWin);
-    DPPumpUntil(^BOOL { return bar.alphaValue < 0.05; });
-    CHECK(bar.alphaValue < 0.05, "toolbar faded to 0 under Little Dia");
+    DPPumpUntil(^BOOL { return bar.animator.alphaValue < 0.05; });
+    CHECK(bar.animator.alphaValue < 0.05, "toolbar faded to 0 under Little Dia");
     little.fakeMiniaturized = YES;
     CHECK(!DPLittleDiaIsOver(mainWin), "miniaturized Little Dia is not considered over main window");
     [NSNotificationCenter.defaultCenter postNotificationName:NSWindowWillMiniaturizeNotification object:little];
-    DPPumpUntil(^BOOL { return fabs(bar.alphaValue - 1.0) < 0.01; });
-    CHECK(fabs(bar.alphaValue - 1.0) < 0.01, "miniaturizing Little Dia restores covered window toolbar alpha to 1");
+    DPPumpUntil(^BOOL { return fabs(bar.animator.alphaValue - 1.0) < 0.01; });
+    CHECK(fabs(bar.animator.alphaValue - 1.0) < 0.01, "miniaturizing Little Dia restores covered window toolbar alpha to 1");
     little.fakeMiniaturized = NO;
 
     [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationWillUnhideNotification object:NSApp];
@@ -629,6 +541,24 @@ static void TestPinTabShortcutUnpinsTabsInPinnedFolders(void) {
     [win close];
 }
 
+static DPPinPaneEntry *MakePinPane(id controller) {
+    DPPinPaneEntry *entry = [DPPinPaneEntry new];
+    entry->controller = controller;
+    return entry;
+}
+
+// Dia 1.62: contentViews stays empty and the one coalesced view's controller holds the panes.
+static _TtC5TabUI7TabView *MakePinCoalescedTab(NSString *tabID, NSArray<NSString *> *contentIDs, NSString *coalescedTabID, id paneControllers) {
+    DPPinCoalescedController *coalesced = [DPPinCoalescedController new];
+    coalesced->paneControllers = paneControllers;
+    coalesced->tabID = coalescedTabID;
+    _TtC5TabUI14TabContentView *content = MakePinContent(coalesced);
+    _TtC5TabUI7TabView *tab = MakePinTab(tabID, contentIDs, @{});
+    tab.coalescedContentView = content;
+    [tab addSubview:content];
+    return tab;
+}
+
 static void TestPinTabShortcutURLResolutionAndVerify(void) {
     DPPinTabShortcut.on = YES;
     DPInstallPinTabShortcut();
@@ -728,6 +658,92 @@ static void TestPinTabShortcutURLResolutionAndVerify(void) {
           "DPVerifyPinTabShortcut fails when controller lacks webContentURL and attributesController and no script URL");
     [brokenTab removeFromSuperview];
 
+    // 6. Dia 1.61's menu has "Pin" (to the dock) before "Pin as Tab": Cmd+D runs Pin as Tab only, then unpins.
+    DPPinActiveState *active161 = [DPPinActiveState new];
+    active161.url = url160;
+    _TtC5TabUI33TabWebContentAttributesController *attrs161 = [_TtC5TabUI33TabWebContentAttributesController new];
+    attrs161.active = active161;
+    DPPinController160 *ctrl161 = [DPPinController160 new];
+    ctrl161->attributesController = attrs161;
+    ctrl161->tabID = tabID160;
+    _TtC5TabUI7TabView *tab161 = MakePinTab(tabID160, @[ paneA ], @{ paneA : MakePinContent(ctrl161) });
+    tab161.menu161 = YES;
+    [win.contentView addSubview:tab161];
+    CHECK(DPVerifyPinTabShortcut(&DPPinTabShortcut) == nil, "DPVerifyPinTabShortcut passes for Dia 1.61's Pin and Pin as Tab menu");
+    CHECK(keyMonitor(cmdD) == nil && tab161.pinCalls == 1 && tab161.dockCalls == 0 && tab161.pinned,
+          "Cmd+D runs Pin as Tab, not Dia 1.61's Pin to the dock");
+    CHECK(keyMonitor(cmdD) == nil && !tab161.pinned && tab161.dockCalls == 0, "second Cmd+D unpins on Dia 1.61");
+
+    // 7. A new tab page has both items disabled on 1.61; verify still finds them and Cmd+D does nothing.
+    tab161.cannotPin = YES;
+    CHECK(DPVerifyPinTabShortcut(&DPPinTabShortcut) == nil, "DPVerifyPinTabShortcut passes when Dia 1.61 disables the pin items");
+    CHECK(keyMonitor(cmdD) == cmdD && !tab161.pinned && tab161.pinCalls == 1 && tab161.dockCalls == 0,
+          "Cmd+D passes through when Dia 1.61 disables the pin items");
+    [tab161 removeFromSuperview];
+
+    // 8. Dia 1.62: contentViews is empty and one coalesced view holds the tab's panes.
+    NSString *tabID162 = @"44444444-4444-4444-4444-444444444444";
+    NSURL *url162 = [NSURL URLWithString:@"https://example.test/dia-162"];
+    DPPinActiveState *active162 = [DPPinActiveState new];
+    active162.url = url162;
+    _TtC5TabUI33TabWebContentAttributesController *attrs162 = [_TtC5TabUI33TabWebContentAttributesController new];
+    attrs162.active = active162;
+    DPPinController160 *ctrl162 = [DPPinController160 new];
+    ctrl162->attributesController = attrs162;
+    ctrl162->tabID = tabID162;
+    _TtC5TabUI7TabView *tab162 = MakePinCoalescedTab(tabID162, @[ paneA ], tabID162, @{ paneA : MakePinPane(ctrl162) });
+    [win.contentView addSubview:tab162];
+    CHECK([tab162.contentViews count] == 0 && tab162.coalescedContentView != nil, "Dia 1.62 mock tab has empty contentViews and a coalesced view");
+    CHECK([DPTabURL(tab162) isEqual:url162], "Dia 1.62 single pane resolves DPTabURL through paneControllers");
+    CHECK(DPVerifyPinTabShortcut(&DPPinTabShortcut) == nil, "DPVerifyPinTabShortcut passes for a Dia 1.62 single-pane tab");
+    CHECK(keyMonitor(cmdD) == nil && tab162.pinCalls == 1 && tab162.replaceCalls == 1,
+          "Cmd+D pins and replaces pinned URL on a Dia 1.62 single-pane tab");
+    [tab162 removeFromSuperview];
+
+    // The panes can also come as a list, and a pane's controller as the entry itself rather than a wrapper.
+    _TtC5TabUI7TabView *tab162List = MakePinCoalescedTab(tabID162, @[ paneA ], tabID162, @[ ctrl162 ]);
+    [win.contentView addSubview:tab162List];
+    CHECK([DPTabURL(tab162List) isEqual:url162], "Dia 1.62 paneControllers as a list resolves DPTabURL");
+    [tab162List removeFromSuperview];
+
+    // With no URL on the pane, the coalesced controller's tab ID reaches the script URL, whatever the tab's own view model says.
+    gScriptTabURLs[tabIDScript] = urlScript;
+    DPPinController160 *ctrl162Script = [DPPinController160 new];
+    ctrl162Script->attributesController = attrsEmpty;
+    _TtC5TabUI7TabView *tab162Script = MakePinCoalescedTab(nil, @[ paneA ], tabIDScript, @{ paneA : MakePinPane(ctrl162Script) });
+    [win.contentView addSubview:tab162Script];
+    CHECK([DPTabURL(tab162Script) isEqual:urlScript], "Dia 1.62 coalesced controller's tab ID resolves DPTabURL via DPScriptTabURL");
+    [tab162Script removeFromSuperview];
+
+    // A split reads as no URL, even when the tab's state lists one content ID that would otherwise resolve through the script URL.
+    DPPinController160 *ctrl162Other = [DPPinController160 new];
+    ctrl162Other->attributesController = attrsEmpty;
+    ctrl162Other->tabID = tabIDScript;
+    _TtC5TabUI7TabView *split162 = MakePinCoalescedTab(tabIDScript, @[ paneA ], tabIDScript,
+                                                       @{ paneA : MakePinPane(ctrl162), paneB : MakePinPane(ctrl162Other) });
+    [win.contentView addSubview:split162];
+    CHECK(DPTabURL(split162) == nil, "Dia 1.62 split with two paneControllers returns nil from DPTabURL");
+    CHECK(DPVerifyPinTabShortcut(&DPPinTabShortcut) == nil, "DPVerifyPinTabShortcut passes for a Dia 1.62 split tab");
+    CHECK(keyMonitor(cmdD) == nil && split162.pinCalls == 1 && split162.replaceCalls == 0,
+          "Cmd+D pins a Dia 1.62 split tab without replacing a pinned URL");
+    [split162 removeFromSuperview];
+
+    _TtC5TabUI7TabView *empty162 = MakePinCoalescedTab(tabIDScript, @[ paneA ], tabIDScript, @{});
+    [win.contentView addSubview:empty162];
+    CHECK(DPTabURL(empty162) == nil, "Dia 1.62 tab with no paneControllers returns nil from DPTabURL");
+    [empty162 removeFromSuperview];
+
+    // Verify still fails when the one pane exposes no URL and the script has none.
+    [gScriptTabURLs removeAllObjects];
+    DPPinControllerBroken *ctrl162Broken = [DPPinControllerBroken new];
+    ctrl162Broken->tabID = tabIDScript;
+    _TtC5TabUI7TabView *broken162 = MakePinCoalescedTab(tabIDScript, @[ paneA ], tabIDScript, @{ paneA : MakePinPane(ctrl162Broken) });
+    [win.contentView addSubview:broken162];
+    verifyErr = DPVerifyPinTabShortcut(&DPPinTabShortcut);
+    CHECK([verifyErr isEqualToString:@"can't read a tab's URL"],
+          "DPVerifyPinTabShortcut fails when a Dia 1.62 pane lacks webContentURL and attributesController and no script URL");
+    [broken162 removeFromSuperview];
+
     gScriptTabURLs = nil;
     gTestWindows = nil;
     [win close];
@@ -745,7 +761,6 @@ int main(void) {
         DPHookClass(NSApp.class, @selector(orderedWindows), (IMP)DPApp_orderedWindows);
 
         DPArmTestWatchdog(120);
-        DPRunTest(TestPeekToolbarZOrderAndBarZoneDealloc);
         DPRunTest(TestLittleDiaOverAndStackRestore);
         DPRunTest(TestMultiTweakDragOffsetNoLeak);
         DPRunTest(TestPinTabShortcutURLResolutionAndVerify);

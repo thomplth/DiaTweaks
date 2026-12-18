@@ -9,19 +9,23 @@ BOOL DPClickWithCloseStyle(NSView *content, uint8_t closeStyle, void (^click)(vo
     __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(DPEnclosingTab(content));
     uint8_t *style = DPIvar(controller, "requestedCloseButtonStyle");
     if (!style) return NO;
-    uint8_t dia = *style;
-    *style = closeStyle;
-    // Dia 1.62's coalesced row content sets this on pinned tabs, and then its keep-tab close deletes the pinned tab.
-    __attribute__((objc_precise_lifetime)) id content162 = closeStyle == DPCloseKeepingTabStyle ? DPViewModelDelegate(content) : nil;
-    BOOL *deletesTab = DPIvar(content162, "closeKeepingTabButtonDeletesTab");
+    // Dia 1.62's coalesced row content keeps its own close style, and sets closeKeepingTabButtonDeletesTab on pinned
+    // tabs so that a keep-tab close deletes the pinned tab.
+    __attribute__((objc_precise_lifetime)) id contentController = DPViewModelDelegate(content);
+    uint8_t *contentStyle = DPIvar(contentController, "closeButtonStyle");
+    BOOL *deletesTab = DPIvar(contentController, "closeKeepingTabButtonDeletesTab");
+    uint8_t dia = *style, diaContentStyle = contentStyle ? *contentStyle : 0;
     BOOL diaDeletesTab = deletesTab && *deletesTab;
-    if (deletesTab) *deletesTab = NO;
+    *style = closeStyle;
+    if (contentStyle) *contentStyle = closeStyle;
+    if (deletesTab) *deletesTab = (closeStyle == DPCloseStyle);
     DPOverridingCloseStyle = YES;
     @try {
         click();
     } @finally {
         DPOverridingCloseStyle = NO;
         *style = dia;
+        if (contentStyle) *contentStyle = diaContentStyle;
         if (deletesTab) *deletesTab = diaDeletesTab;
     }
     if (closeStyle == DPCloseKeepingTabStyle) {

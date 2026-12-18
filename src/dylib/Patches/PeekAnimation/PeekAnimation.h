@@ -1,4 +1,4 @@
-#import "Patches/Peek/Peek.h"
+#import "Patches/NativePeek/NativePeek.h"
 
 extern DPPatch DPPeekAnimation;
 
@@ -62,6 +62,7 @@ NSRect DPPeekLink(NSView *host, DPPeekHostInfo *info);
 void DPPeekAway(DPPeekState *state, CGFloat away[3]);
 void DPPeekRetarget(NSView *host, DPPeekHostInfo *info, DPPeekState *state);
 
+void DPPeekNoteDraggedLink(NSWindow *window, NSRect screenLink);
 void DPPeekNoteHidden(NSView *host, BOOL hidden);
 id DPPeekBeginHandoff(NSView *host);
 void DPPeekFinishHandoff(id handoff);

@@ -2,8 +2,7 @@
 #import "Patches/PeekAnimation/PeekAnimation.h"
 #import <objc/message.h>
 
-// Legacy DPPeek warms hovered links itself, so only one of the two runs at a time.
-static BOOL DPPeekPreloadIsOn(void) { return DPPeekPreload.on && !DPPeek.on; }
+static BOOL DPPeekPreloadIsOn(void) { return DPPeekPreload.on; }
 
 static BOOL DPPeekHostKnown(void) {
     static BOOL known;
@@ -33,7 +32,7 @@ static NSWindow *DPPreloadWindowFor(id webContents) {
 }
 
 static void DPPreload_didCreate(id self, SEL _cmd, id webContents, id newWebContent, NSURL *url, NSInteger disposition) {
-    if (!DPPeekPreloadIsOn() || DPPeekGiving || disposition != DPPeekDisposition)
+    if (!DPPeekPreloadIsOn() || disposition != DPPeekDisposition)
         return (void)DPCallOriginal(DPPreload_didCreate, self, webContents, newWebContent, url, disposition);
     NSWindow *window = DPPreloadWindowFor(webContents);
     // Taking the warm page drops it when the link, or the tab it was warmed for, isn't the one clicked.
@@ -75,8 +74,7 @@ static void DPInstallPeekPreload(void) {
         DPPeekPreload.on = NO;
         return (void)NSLog(@"DiaPatches: Preload Peek on Hover doesn't know this Dia's Peek, so it stays off");
     }
-    // The warm page's top band colour and the handoff to Dia's pane come from Peek's own page hooks.
-    DPPeekInstallPages();
+    DPNativePeekInstall();
     DPPeekRegisterNativePreload(DPPeekPreloadIsOn, DPPeekHasVisibleNativeHost);
     DPHook(DPPeekHostViewName(), @selector(viewDidMoveToWindow), (IMP)DPPreloadHost_viewDidMoveToWindow);
     DPHook(DPPeekHostViewName(), @selector(setHidden:), (IMP)DPPreloadHost_setHidden);
@@ -87,7 +85,7 @@ static void DPInstallPeekPreload(void) {
 
 static void DPApplyPeekPreload(DPPatch *patch) {
     DPPeekSyncHoverMonitor();
-    if (!patch->on && !DPPeek.on) DPPeekCool();
+    if (!patch->on) DPPeekCool();
 }
 
 static NSString *DPVerifyPeekPreload(DPPatch *patch) {
@@ -98,7 +96,7 @@ static NSString *DPVerifyPeekPreload(DPPatch *patch) {
     if (host && !DPIsHooked(host, @selector(viewDidMoveToWindow), (IMP)DPPreloadHost_viewDidMoveToWindow))
         return @"a Peek opening doesn't drop its warmed page";
     if (host && !DPIsHooked(host, @selector(setHidden:), (IMP)DPPreloadHost_setHidden)) return @"a Peek showing doesn't drop its warmed page";
-    if (!patch->on && !DPPeek.on && DPPeekHasWarm()) return @"a warmed page is still loading in the background";
+    if (!patch->on && DPPeekHasWarm()) return @"a warmed page is still loading in the background";
     return nil;
 }
 

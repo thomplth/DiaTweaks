@@ -72,6 +72,22 @@ int main(void) {
         check("DPFindSitesIn finds both async sites", DPFindSitesIn(code, stubWords, DPAsyncSignature, DPAsyncSignatureCount, asyncSites, DPAsyncSiteIndex, DPAsyncSites) == DPAsyncSites);
         check("async sites are the absent-site immediate", asyncSites[0] == code + asyncStart + DPAsyncSiteIndex && asyncSites[1] == code + asyncStart + 24 + DPAsyncSiteIndex);
         check("async sites both hold the included immediate", asyncSites[0][0] == DPIncludedAsync && asyncSites[1][0] == DPIncludedAsync);
+        // The coroutine's frame offsets as Dia 1.61 and 1.62 have them; nothing else in the check changed.
+        static const uint32_t offsets[][4] = {
+            {0x910982c0, 0x3dc09ac0, 0x3d80c6c0, 0x910c42c0},
+            {0x910b02c0, 0x3dc0b2c0, 0x3d80dec0, 0x910dc2c0},
+        };
+        static const NSUInteger offsetWords[] = {1, 6, 7, 8};
+        for (NSUInteger release = 0; release < 2; release++) {
+            uint32_t real[64] = {0}, *found[DPAsyncSites] = {NULL, NULL};
+            for (NSUInteger i = 0; i < DPAsyncSignatureCount; i++) real[i] = DPAsyncSignature[i].value;
+            for (NSUInteger i = 0; i < 4; i++) real[offsetWords[i]] = offsets[release][i];
+            check("async check matches Dia 1.61's and 1.62's frame offsets",
+                  DPFindSitesIn(real, 64, DPAsyncSignature, DPAsyncSignatureCount, found, DPAsyncSiteIndex, DPAsyncSites) == 1 && found[0] == real + DPAsyncSiteIndex);
+            real[offsetWords[0]] ^= 1 << 5;  // Another base register.
+            check("async check rejects other registers",
+                  DPFindSitesIn(real, 64, DPAsyncSignature, DPAsyncSignatureCount, found, DPAsyncSiteIndex, DPAsyncSites) == 0);
+        }
         check("DPFindSitesIn rejects a short buffer", DPFindSitesIn(code, DPSyncSignatureCount - 1, DPSyncSignature, DPSyncSignatureCount, syncSites, DPSyncSiteIndex, 1) == 0);
         check("DPFindSitesIn rejects a NULL buffer", DPFindSitesIn(NULL, 64, DPSyncSignature, DPSyncSignatureCount, syncSites, DPSyncSiteIndex, 1) == 0);
         check("DPFindSitesIn rejects a NULL signature", DPFindSitesIn(code, stubWords, NULL, 0, syncSites, DPSyncSiteIndex, 1) == 0);

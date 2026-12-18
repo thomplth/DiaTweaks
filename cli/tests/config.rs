@@ -719,39 +719,6 @@ fn legacy_launch_flag_arrays_export_as_the_text_the_tweak_reads() {
 }
 
 #[test]
-fn imports_that_set_launch_flags_warn_about_trust() {
-    let sandbox = Sandbox::new("trust");
-    let on = sandbox.import(&json!({"version": 1, "tweaks": {"launchFlags": true}}), &[]);
-    assert!(on.status.success(), "{}", err(&on));
-    assert!(
-        err(&on).contains("Only import launch flags from someone you trust"),
-        "{}",
-        err(&on)
-    );
-
-    let args = sandbox.import(
-        &json!({"version": 1, "settings": {"launchFlagsArgs": "--disable-gpu"}}),
-        &[],
-    );
-    assert!(args.status.success(), "{}", err(&args));
-    assert!(err(&args).contains("Only import launch flags from someone you trust"));
-
-    let note = sandbox.import(
-        &json!({"version": 1, "settings": {"launchFlagsArgs": "# only a note"}}),
-        &[],
-    );
-    assert!(note.status.success(), "{}", err(&note));
-    assert!(!err(&note).contains("trust"), "{}", err(&note));
-
-    let off = sandbox.import(
-        &json!({"version": 1, "tweaks": {"launchFlags": false}}),
-        &[],
-    );
-    assert!(off.status.success(), "{}", err(&off));
-    assert!(!err(&off).contains("trust"), "{}", err(&off));
-}
-
-#[test]
 fn odd_saved_values_never_block_export_or_import() {
     let sandbox = Sandbox::new("odd-values");
     for args in [

@@ -110,7 +110,6 @@ static void DPInstallCloseFromTabSwitcher(void) {
 
 DP_PATCH(DPCloseFromTabSwitcher) {
     .key = @"closeFromTabSwitcher",
-    .defaultOn = YES,
     .order = 86,
     .title = @"Close Tabs from Tab Switcher",
     .detail = @"Press W or ⌘W while the tab switcher (⌃⇥) is open to close the highlighted tab and keep switching.",

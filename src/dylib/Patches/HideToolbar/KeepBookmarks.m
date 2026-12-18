@@ -18,7 +18,7 @@ DP_PATCH(DPKeepBookmarksBar) {
     .order = 44,
     .title = @"Keep Bookmarks Bar",
     .detail = @"Keep Dia’s bookmarks bar at the top of the page while hiding the address bar above it.",
-    .symbol = @"bookmark",
+    .symbol = @"bookmark.fill",
     .tint = @"systemIndigoColor",
     .requires = @"hideToolbar",
     .section = @"Showing the Toolbar",

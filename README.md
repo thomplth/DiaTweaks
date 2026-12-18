@@ -10,16 +10,16 @@ Each tweak changes one thing about Dia: it hides something you don't use, change
 
 | Section | What the tweaks there change |
 |---|---|
-| Page | The padding and corners around web pages, saving them, and the mouse's back and forward buttons |
+| Page | The padding and corners around web pages, and saving them |
 | Toolbar | The toolbar, its buttons and the address field |
 | Sidebar & Tab Bar | The sidebar, pinned tabs and tab groups |
-| Profiles | Profile emoji and colors, the private window theme, switching with ⌘1–9, and deleting profiles from the sidebar |
+| Profiles | Profile emoji and colors, and switching with ⌘1–9 |
 | Tabs | Grouping, unloading, closing and reopening tabs |
 | Command Bar | The command bar and what it suggests |
 | New Tab Page | What the new tab page shows |
 | AI | Turning off Dia's AI, all at once or one part at a time |
 | Window | How the window looks and behaves |
-| App | Launch flags, the Dock icon and the tweaks you write yourself |
+| App | The Dock icon and the tweaks you write yourself |
 | Passwords | Password managers and passkeys |
 | Links | Opening links in Little Dia or Peek, and the address shown on hover |
 | Network | Getting past networks that block sites by name |
@@ -127,6 +127,19 @@ Patching Dia changes what protects it:
 - Split TLS ClientHello, while it's on, runs Dia's network code inside Dia instead of its sandboxed helper, so a bug in that code reaches everything Dia can reach. Switch it off and relaunch Dia to get the helper back.
 - Dia's own updater is off. DiaTweaks looks for a new Dia when Dia opens or you open Software Update, so if you rarely quit Dia, security fixes can arrive late.
 - **Restore** puts the original Dia back but keeps the certificate. To remove it, delete "DiaPatches Local Signing" in Keychain Access.
+
+</details>
+
+<details>
+<summary><strong>macOS says "Apple could not verify 'DiaPatches.dylib' is free of malware"</strong></summary>
+
+macOS marks files that come from a browser download, and Dia's own downloads, with `com.apple.quarantine`, and refuses to load an unnotarized file that carries the mark. Clear it with this one line in Terminal, then reopen Dia:
+
+```sh
+xattr -dr com.apple.quarantine "$HOME/Library/Application Support/DiaPatches"
+```
+
+Don't use **Open Anyway** in System Settings: it only clears the mark on that one file, and the next file macOS stops on shows the same alert. If you clicked **Move to Bin**, run `~/DiaTweaks/install.sh` (or `diapatch install` if you still have it) and the dylib comes back from the Bin or is built again. If you installed from a folder you downloaded in a browser, `install.sh` clears the mark from that folder too. `diapatch status` shows `quarantined yes` while any file still has the mark, and `diapatch repair`, `diapatch install` and `diapatch apply` remove it.
 
 </details>
 

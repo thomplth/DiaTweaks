@@ -25,6 +25,13 @@ static NSMenuItem *DPPinItem(NSMenu *menu) {
     return DPShownItem([menu itemWithTitle:@"Pin as Tab"]) ?: DPShownItem([menu itemWithTitle:@"Unpin"]);
 }
 
+// Dia 1.61 adds a "Pin" item beside "Pin as Tab" and disables both on a tab that can't be pinned, such as a new tab page.
+// The items have no identifier (they all run one callback action), so match "Pin as Tab" by title, never plain "Pin",
+// and have the check ask only that one exists.
+static BOOL DPHasPinItem(NSMenu *menu) {
+    return [menu itemWithTitle:@"Pin as Tab"] || [menu itemWithTitle:@"Unpin"];
+}
+
 static NSMenuItem *DPFindShownItem(NSMenu *menu, NSString *title) {
     for (NSMenuItem *item in menu.itemArray) {
         if (item.hidden) continue;
@@ -41,25 +48,55 @@ static id DPContentController(NSView *contentView) {
     return DPViewModelDelegate(contentView) ?: DPSwiftValue(DPSwiftValue(contentView, @"viewModel"), @"delegate");
 }
 
-static NSURL *DPTabURL(NSView *tab) {
+// A tab's one pane, whether Dia 1.61 and earlier hold it in contentViews or 1.62 in one coalesced view with a controller per pane.
+// hasViews says the tab has panes to read, so a split reads as no URL rather than as an empty tab.
+static BOOL DPSinglePaneTabContent(NSView *tab, NSView **outView, id *outController, BOOL *outHasViews) {
     NSDictionary *views = DPSwiftValue(tab, @"contentViews");
-    if ([views isKindOfClass:NSDictionary.class]) {
-        if (views.count > 1) return nil;
-        if (views.count == 1) {
-            NSView *contentView = views.allValues.firstObject;
-            id controller = DPContentController(contentView);
-            id url = DPSwiftValue(controller, @"webContentURL");
-            if ([url isKindOfClass:NSURL.class]) return url;
-            id attributes = DPAttributes(contentView);
-            id active = attributes ? DPSwiftValue(attributes, @"active") : nil;
-            url = active ? DPSwiftValue(active, @"url") : nil;
-            if ([url isKindOfClass:NSURL.class]) return url;
-            NSString *tabID = DPUUIDsIn([DPSwiftValue(controller, @"tabID") description]).firstObject
-                ?: DPUUIDsIn([DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID") description]).firstObject;
-            if (tabID && tab.window) return DPScriptTabURL(tab.window, tabID);
-            return nil;
+    NSView *contentView = nil;
+    if ([views isKindOfClass:NSDictionary.class] && views.count > 0) {
+        *outHasViews = YES;
+        if (views.count != 1) return NO;
+        contentView = views.allValues.firstObject;
+    } else {
+        id coalesced = DPSwiftValue(tab, @"coalescedContentView");
+        if (![coalesced isKindOfClass:NSView.class]) {
+            *outHasViews = NO;
+            return NO;
         }
+        *outHasViews = YES;
+        contentView = coalesced;
     }
+    id controller = DPContentController(contentView);
+    if (controller && DPIvar(controller, "paneControllers")) {
+        id panes = DPSwiftValue(controller, @"paneControllers");
+        NSArray *values = [panes isKindOfClass:NSDictionary.class] ? [panes allValues] : ([panes isKindOfClass:NSArray.class] ? panes : nil);
+        if (values.count != 1) return NO;
+        id entry = values.firstObject;
+        controller = DPSwiftValue(entry, @"controller") ?: entry;
+    }
+    *outView = contentView;
+    *outController = controller;
+    return YES;
+}
+
+static NSURL *DPTabURL(NSView *tab) {
+    NSView *contentView = nil;
+    id controller = nil;
+    BOOL hasViews = NO;
+    if (DPSinglePaneTabContent(tab, &contentView, &controller, &hasViews)) {
+        id url = DPSwiftValue(controller, @"webContentURL");
+        if ([url isKindOfClass:NSURL.class]) return url;
+        id attributes = DPAttributes(contentView) ?: DPSwiftValue(controller, @"attributesController");
+        id active = attributes ? DPSwiftValue(attributes, @"active") : nil;
+        url = active ? DPSwiftValue(active, @"url") : nil;
+        if ([url isKindOfClass:NSURL.class]) return url;
+        NSString *tabID = DPUUIDsIn([DPSwiftValue(controller, @"tabID") description]).firstObject
+            ?: DPUUIDsIn([DPSwiftValue(DPContentController(contentView), @"tabID") description]).firstObject
+            ?: DPUUIDsIn([DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID") description]).firstObject;
+        if (tabID && tab.window) return DPScriptTabURL(tab.window, tabID);
+        return nil;
+    }
+    if (hasViews) return nil;
     id vm = DPSwiftValue(tab, @"viewModel");
     id state = DPSwiftValue(DPSwiftValue(vm, @"stateSubject"), @"currentValue");
     if (DPUUIDsIn([DPSwiftValue(state, @"contentIDs") description]).count != 1) return nil;
@@ -143,17 +180,17 @@ static NSString *DPVerifyPinTabShortcut(DPPatch *patch) {
     for (NSView *tab in DPFindViews(DPDiaTabView)) {
         if (!DPTabShown(tab)) continue;
         any = YES;
-        if (!hasPinItem && DPPinItem(DPTabContextMenu(tab))) hasPinItem = YES;
-        NSDictionary *views = DPSwiftValue(tab, @"contentViews");
-        if (![views isKindOfClass:NSDictionary.class] || views.count != 1) continue;
-        NSView *contentView = views.allValues.firstObject;
-        id controller = DPContentController(contentView);
-        if (!controller) continue;
+        if (!hasPinItem && DPHasPinItem(DPTabContextMenu(tab))) hasPinItem = YES;
+        NSView *contentView = nil;
+        id controller = nil;
+        BOOL hasViews = NO;
+        if (!DPSinglePaneTabContent(tab, &contentView, &controller, &hasViews) || !controller) continue;
         BOOL hasWebURL = DPIvar(controller, "webContentURL") || [controller respondsToSelector:NSSelectorFromString(@"webContentURL")];
         BOOL hasAttrs = DPIvar(controller, "attributesController") || [controller respondsToSelector:NSSelectorFromString(@"attributesController")];
         if (!hasWebURL && !hasAttrs && !DPTabURL(tab)) return @"can't read a tab's URL";
         if (DPTabSelected(tab)) {
-            NSString *tabID = DPUUIDsIn([DPSwiftValue(controller, @"tabID") description]).firstObject;
+            NSString *tabID = DPUUIDsIn([DPSwiftValue(controller, @"tabID") description]).firstObject
+                ?: DPUUIDsIn([DPSwiftValue(DPContentController(contentView), @"tabID") description]).firstObject;
             NSURL *scriptURL = tabID && tab.window ? DPScriptTabURL(tab.window, tabID) : nil;
             if ([scriptURL.scheme hasPrefix:@"http"] && !DPTabURL(tab)) return @"can't read the selected tab's URL";
         }

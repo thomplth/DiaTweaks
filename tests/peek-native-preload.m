@@ -1,4 +1,4 @@
-#import "Patches/Peek/Peek.h"
+#import "Patches/NativePeek/NativePeek.h"
 #import "Patches/PeekPreload/PeekPreload.h"
 #import "Patches/PeekAnimation/PeekAnimation.h"
 #import "runloop.h"
@@ -8,14 +8,14 @@
 static int failures;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } } while (0)
 
+#define DP_PEEK_LOOK_AHEAD_DELAY
+#define DP_PEEK_WARM_HOST
 static NSTimeInterval gLookAheadDelay = 0.02;
 NSTimeInterval DPPeekLookAheadDelay(void) { return gLookAheadDelay; }
 
-DPPatch DPPeekPinnedLinks, DPPeekAnimation;
-BOOL DPPeekPinnedNative;
+DPPatch DPPeekAnimation;
 static NSInteger gPolicy = DPCurrentTab;
 static int gDecides;
-BOOL DPSamplesProgressColors;
 
 static NSEventModifierFlags gModifiers;
 static NSEventModifierFlags DPEvent_modifierFlags(NSEvent *self, SEL _cmd) { return gModifiers; }
@@ -215,32 +215,9 @@ NSString *DPDomainKey(NSString *url) { return url ? [NSURL URLWithString:url].ho
 NSString *DPRegistrableDomain(NSString *host) { return host; }
 void DPOnLaunch(void (^block)(void)) { block(); }
 
-void DPPeekInstallSelection(void) {}
-void DPPeekInstallZoom(void) {}
-void DPPeekInstallCursor(void) {}
-void DPPeekInstallChat(void) {}
-void DPPeekEnableChatContext(void) {}
-NSString *DPPeekChatContextProblem(void) { return nil; }
-NSString *DPPeekZoomProblem(void) { return nil; }
-NSArray<NSView *> *DPPeekSettingsRows(void) { return @[]; }
-void DPPeekChatAttach(id<DPPeekChatSession> session) {}
-void DPPeekChatDetachQuiet(id<DPPeekChatSession> session) {}
-void DPPeekShowTabBadge(id<DPPeekBadgeOwner> owner, id source) {}
-void DPPeekSyncTabs(NSWindow *window) {}
-void DPPeekPrepareHandoff(DPPeekCard *peek, void (^complete)(void)) {}
-void DPPeekCompleteHandoff(DPPeekCard *peek, NSView *destination) {}
-void DPPeekHandoffSelectionChanged(NSWindow *window, NSString *active) {}
-void DPPeekCancelHandoffs(void) {}
-void DPPeekUpdateSyncTimer(void) {}
-void DPPeekHideDragZone(void) {}
-
-DPPeekCard *DPPeekCardIn(NSWindow *window) { return nil; }
-NSArray<DPPeekCard *> *DPPeekAllCards(NSWindow *window) { return @[]; }
-NSArray<DPPeekCard *> *DPPeekHiddenCards(NSWindow *window) { return @[]; }
-DPPeekCard *DPPeekCardForPage(id page) { return nil; }
-DPPeekCard *DPPeekCardForOrigin(NSWindow *window, NSString *originTabID, id source) { return nil; }
-BOOL DPPeekHasCards(void) { return NO; }
-DPPeekCard *DPPeekShowCard(NSWindow *window, id<DPPeekPage> page, NSView *warmHost, NSRect screenLink) { return nil; }
+BOOL DPEventIsKey(NSEvent *event, NSString *key) { return [event.charactersIgnoringModifiers.lowercaseString isEqualToString:key.lowercaseString]; }
+NSTextField *DPLabel(NSString *text, CGFloat size, NSFontWeight weight, NSColor *color) { return [NSTextField labelWithString:text ?: @""]; }
+NSStackView *DPColumn(NSArray<NSView *> *views, CGFloat spacing) { return [NSStackView stackViewWithViews:views]; }
 
 NSView *DPPeekWarmHost(NSWindow *window, id<DPPeekPage> page) {
     NSView *host = [page createPaneHostView];
@@ -256,13 +233,7 @@ void DPPeekRetarget(NSView *host, DPPeekHostInfo *info, DPPeekState *state) {}
 NSRect DPPeekLink(NSView *host, DPPeekHostInfo *info) { return NSZeroRect; }
 double DPNativePeekDarkness(void) { return 0.45; }
 
-@implementation DPPeekCard
-- (NSRect)cardFrame { return self.bounds; }
-- (void)close:(DPPeekExit)exit {}
-- (void)handOverTo:(NSView *)destination attach:(void (^)(void))attach {}
-@end
-
-#import "Patches/Peek/Pages.m"
+#import "Patches/NativePeek/NativePeek.m"
 #import "Patches/PeekPreload/PeekPreload.m"
 
 static id DPPeekSourcePage;
@@ -277,130 +248,6 @@ static ArcWebContents *DPMakeSource(NSWindow *window, NSString *url) {
 }
 
 static void DPHover(id page, NSString *text) { [gDelegate webContents:page didChangeStatusText:text]; }
-
-// A pinned row, as Dia draws one: a selected tab whose context menu offers Unpin.
-@interface DPPinValue : NSObject
-@property (nonatomic, copy) NSDictionary *values;
-@property (nonatomic, copy) NSString *text;
-@end
-@implementation DPPinValue
-- (id)safeSwiftValueForKey:(NSString *)key { return self.values[key]; }
-- (NSString *)description { return self.text ?: [super description]; }
-@end
-
-@interface DPPinTarget : NSObject
-@end
-@implementation DPPinTarget
-- (void)pinOrUnpin:(id)sender {}
-@end
-
-@interface _TtC5TabUI7TabView : NSView
-@property (nonatomic, strong) DPPinValue *model;
-@property (nonatomic, strong) NSMenu *contextMenu;
-@end
-@implementation _TtC5TabUI7TabView
-- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqual:@"viewModel"] ? self.model : nil; }
-- (NSMenu *)menuForEvent:(NSEvent *)event { return self.contextMenu; }
-@end
-
-// What Dia hands its delegate for a navigation.
-@interface DPPinAction : NSObject
-@property (nonatomic) NSInteger navigationDisposition, navigationType;
-@property (nonatomic, strong) NSURL *url;
-@end
-@implementation DPPinAction
-@end
-
-static DPPinTarget *gPinTarget;
-
-static _TtC5TabUI7TabView *DPShowPinTab(NSString *item) {
-    DPPinValue *state = [DPPinValue new];
-    state.text = @"TabState(contentIDs: [])";
-    state.values = @{ @"selectionStyle" : @"selected" };
-    DPPinValue *subject = [DPPinValue new];
-    subject.values = @{ @"currentValue" : state };
-    DPPinValue *model = [DPPinValue new];
-    model.values = @{ @"stateSubject" : subject };
-    _TtC5TabUI7TabView *tab = [[_TtC5TabUI7TabView alloc] initWithFrame:NSMakeRect(0, 560, 200, 30)];
-    tab.model = model;
-    if (!gPinTarget) gPinTarget = [DPPinTarget new];
-    tab.contextMenu = [[NSMenu alloc] initWithTitle:@"Tab"];
-    [tab.contextMenu addItemWithTitle:item action:@selector(pinOrUnpin:) keyEquivalent:@""].target = gPinTarget;
-    [gWindow.contentView addSubview:tab];
-    return tab;
-}
-
-static ArcWebContents *gDecidedFrom;
-
-// A link clicked in a fresh page each time, so no remembered pinned-row answer carries over.
-static NSInteger DPDecide(NSString *from, NSString *to, NSInteger disposition, NSInteger type, NSInteger policy) {
-    ArcWebContents *page = gDecidedFrom = DPMakeSource(gWindow, from);
-    gOriginalCalls = 0;
-    gOriginalNew = nil;
-    gOriginalURL = nil;
-    gOriginalDisposition = -1;
-    DPPinAction *action = [DPPinAction new];
-    action.navigationDisposition = disposition;
-    action.navigationType = type;
-    action.url = [NSURL URLWithString:to];
-    gPolicy = policy;
-    gDecides = 0;
-    return [gDelegate webContents:page decidePolicyForNavigationAction:action];
-}
-
-// Whether Dia was handed the link as a new page with Peek's disposition, as a Shift-click hands it one.
-static BOOL DPHandedToDia(NSString *to) {
-    DPDrainMainQueue(0);
-    return gOriginalCalls == 1 && gOriginalNew && gOriginalNew != gDecidedFrom && [gOriginalURL isEqual:[NSURL URLWithString:to]] &&
-           gOriginalDisposition == DPPeekDisposition;
-}
-
-// Peek from Pinned Tabs hands a link that leaves a pinned tab's site to Dia's own Peek, through the call Dia's Shift-click ends in.
-static void DPTestPinnedNative(void) {
-    gModifiers = 0;
-    BOOL peekWas = DPPeek.on, pinnedWas = DPPeekPinnedLinks.on;
-    DPPeek.on = NO;
-    DPPeekPinnedLinks.on = YES;
-    DPPeekPinnedNative = YES;
-    _TtC5TabUI7TabView *tab = DPShowPinTab(@"Unpin");
-    NSString *pinned = @"https://pinned.example/a";
-
-    CHECK(DPDecide(pinned, @"https://elsewhere.test/b", DPCurrentTab, 0, DPCurrentTab) == DPIgnoreAction && gDecides == 1,
-          "a link that leaves a pinned tab's site doesn't navigate the tab, asking Dia once");
-    CHECK(DPHandedToDia(@"https://elsewhere.test/b"), "and Dia is handed it as a new page with Peek's disposition, from the pinned tab");
-    CHECK(DPDecide(pinned, @"https://pinned.example/c", DPCurrentTab, 0, DPCurrentTab) == DPCurrentTab && !DPHandedToDia(@"https://pinned.example/c"),
-          "a link on the same site stays in the tab");
-    CHECK(DPDecide(pinned, @"https://elsewhere.test/b", DPForegroundTab, 4, DPForegroundTab) == DPIgnoreAction && DPHandedToDia(@"https://elsewhere.test/b"),
-          "a target=_blank link that leaves the site opens in Dia's own Peek too");
-    CHECK(DPDecide(pinned, @"mailto:someone@elsewhere.test", DPCurrentTab, 0, DPCurrentTab) == DPCurrentTab, "a link that isn't a web page is left to Dia");
-    CHECK(DPDecide(pinned, @"https://elsewhere.test/b", DPCurrentTab, 0, DPPeekDisposition) == DPPeekDisposition && gDecides == 1 &&
-              !DPHandedToDia(@"https://elsewhere.test/b"),
-          "when Dia already opens Peek for the link, its answer goes through untouched and nothing opens twice");
-    gModifiers = NSEventModifierFlagCommand;
-    CHECK(DPDecide(pinned, @"https://elsewhere.test/b", DPCurrentTab, 0, DPCurrentTab) == DPCurrentTab, "a modified click is left to Dia");
-    gModifiers = 0;
-
-    DPPeekPinnedLinks.on = NO;
-    CHECK(DPDecide(pinned, @"https://elsewhere.test/b", DPCurrentTab, 0, DPCurrentTab) == DPCurrentTab, "with the tweak off the link stays in the tab");
-    DPPeekPinnedLinks.on = YES;
-    DPPeekPinnedNative = NO;
-    CHECK(DPDecide(pinned, @"https://elsewhere.test/b", DPCurrentTab, 0, DPCurrentTab) == DPCurrentTab, "a Dia whose Peek isn't known keeps its own answer");
-    DPPeekPinnedNative = YES;
-
-    [tab removeFromSuperview];
-    tab = DPShowPinTab(@"Pin");
-    CHECK(DPDecide(pinned, @"https://elsewhere.test/b", DPCurrentTab, 0, DPCurrentTab) == DPCurrentTab, "a tab that isn't pinned keeps its links");
-    [tab removeFromSuperview];
-
-    tab = DPShowPinTab(@"Unpin");
-    DPPeek.on = YES;
-    DPDecide(pinned, @"https://elsewhere.test/b", DPCurrentTab, 0, DPCurrentTab);
-    CHECK(!DPHandedToDia(@"https://elsewhere.test/b"), "with DiaTweaks' own Peek on, the link goes to its card as before, never to Dia's");
-    [tab removeFromSuperview];
-    DPPeek.on = peekWas;
-    DPPeekPinnedLinks.on = pinnedWas;
-    gPolicy = DPCurrentTab;
-}
 
 static void DPDidCreate(id source, id fresh, NSURL *url, NSInteger disposition) {
     [gDelegate webContents:source didCreateNewWebContent:fresh targetURL:url disposition:disposition];
@@ -435,9 +282,6 @@ int main(void) {
         NSURL *urlB = [NSURL URLWithString:@"https://example.com/b"];
         NSURL *urlC = [NSURL URLWithString:@"https://example.com/c"];
 
-        DPPeek.on = NO;
-        DPPeekPinnedLinks.on = NO;
-        DPPeek.install();
         DPPeekPreload.install();
 
         CHECK(!DPPeekPreload.unavailable, "the tweak finds Dia's Peek");
@@ -541,11 +385,6 @@ int main(void) {
             ArcWebContents *popup = [ArcWebContents new];
             DPDidCreate(source, popup, urlB, DPForegroundTab);
             CHECK(gOriginalCalls == 1 && gOriginalNew == popup && DPPeekHasWarm(), "a new tab keeps its own page and leaves the warm one alone");
-            DPPeekGiving = YES;
-            ArcWebContents *given = [ArcWebContents new];
-            DPDidCreate(source, given, urlB, DPPeekDisposition);
-            DPPeekGiving = NO;
-            CHECK(gOriginalNew == given && DPPeekHasWarm(), "a page Dia gives itself doesn't take the warm one");
             DPPeekCoolIn(gWindow);
         }
 
@@ -609,11 +448,7 @@ int main(void) {
             DPPeekPreload.apply(&DPPeekPreload);
             CHECK(DPPeekPreload.verify(&DPPeekPreload) == nil, "verify passes with the tweak on");
 
-            DPPeek.on = YES;
-            CHECK(!DPPeekPreloadIsOn(), "DiaTweaks' own Peek owns hover preloading while it's on");
-            DPPeek.on = NO;
-            DPPeekPreload.apply(&DPPeekPreload);
-            CHECK(gMonitorHandler != nil, "the tweak watches the keyboard again once DiaTweaks' Peek is off");
+            CHECK(gMonitorHandler != nil, "turning the tweak back on watches the keyboard again");
         }
 
         {
@@ -742,18 +577,6 @@ int main(void) {
             CHECK(rewarmed && slot.page != warm && warm.closes == 1 && gFactoryCreates == 1,
                   "hovering the same link from another tab warms a page of its own rather than reusing the first tab's");
             DPPeekCoolIn(gWindow);
-
-            // Opening from the card path takes the same care.
-            DPPeekSourcePage = source;
-            DPPeek.on = YES;
-            CHECK(DPWarmFor(gWindow, urlB.absoluteString, &warm, &warmHost), "the first tab warms for a DiaTweaks card");
-            gFactoryCreates = 0;
-            gOriginalNew = nil;
-            DPPeekOpen(gWindow, @"tab-1", urlB, NSZeroPoint, gDelegate, tab2);
-            CHECK(gOriginalNew != nil && gOriginalNew != warm && warm.closes == 1 && gFactoryCreates == 1 && !DPPeekHasWarm(),
-                  "a card opened from another tab discards the warm page and builds its own");
-            DPPumpFor(0.05);
-            DPPeek.on = NO;
         }
 
         {
@@ -786,7 +609,6 @@ int main(void) {
             ArcWebContents *far = DPMakeSource(second, @"https://example.com/far");
             gBrowserAskedFor = nil;
             CHECK(DPPeekCanOpen(far) && gBrowserAskedFor == second, "a page in another window asks for that window's browser, not the key window's");
-            CHECK(DPPeekSearchURL(far, @"x") != nil && gBrowserAskedFor == second, "and so does a search typed for it");
 
             ArcWebContents *warmHere = nil, *warmFar = nil;
             DPPeekSourcePage = source;
@@ -807,6 +629,19 @@ int main(void) {
             DPPeekSourcePage = source;
         }
 
+        {
+            ArcWebContents *native = DPPeekMakeNativePage(gWindow, source, urlB);
+            CHECK(native != nil && [native.url isEqual:urlB] && native.attachedHost == nil, "DPPeekMakeNativePage creates and loads an unattached page from the source's factory");
+            CHECK(objc_getAssociatedObject(native, NSSelectorFromString(@"dp_nonTabWebContents")) == nil, "DPPeekMakeNativePage leaves the page marked as a tab page for Dia");
+            CHECK([DPPeekKnownWebContents() containsObject:native], "DPPeekMakeNativePage tracks the new page in DPPeekKnownWebContents");
+
+            DPTopBandDelegate *diaSubscriber = [DPTopBandDelegate new];
+            DPTestColor *sampledColor = [DPTestColor new];
+            [(DPPeekTopBandCatcher *)native.topBandDelegate webContents:native didSampleTopBandColor:sampledColor shouldCrossfade:YES];
+            [native setTopBandColorDelegate:diaSubscriber];
+            CHECK(diaSubscriber.colours == 1 && diaSubscriber.color == sampledColor, "DPPeekMakeNativePage's page hands Dia's subscriber the colour sampled before it subscribed");
+        }
+
         Class delegateClass = objc_getClass(DPDiaWebContent);
         CHECK(DPIsHooked(delegateClass, @selector(webContents:didCreateNewWebContent:targetURL:disposition:), (IMP)DPPreload_didCreate),
               "Dia's new-page hook keeps the tweak outermost, so it sees a warm page first");
@@ -820,7 +655,6 @@ int main(void) {
 
         if (failures) printf("%d FAILURES\n", failures);
         else printf("all peek-preload checks passed\n");
-        DPTestPinnedNative();
         return failures != 0;
     }
 }

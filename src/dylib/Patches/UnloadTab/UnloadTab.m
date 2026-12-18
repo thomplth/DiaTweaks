@@ -15,28 +15,80 @@ static BOOL DPIsClosedPinned(NSView *content) {
     return activeURL && !*activeURL;
 }
 
+// Dia 1.62 holds a tab's panes in one controller whose paneControllers wrap one controller per pane. NO when it holds more or fewer than one.
+static BOOL DPSinglePaneOf(id content, id *outController, NSString **outKey) {
+    id panes = DPSwiftValue(content, @"paneControllers");
+    id entry = nil;
+    if ([panes isKindOfClass:NSDictionary.class]) {
+        if ([panes count] != 1) return NO;
+        entry = [[panes allValues] firstObject];
+        *outKey = DPUUIDsIn([[[panes allKeys] firstObject] description]).firstObject;
+    } else if ([panes isKindOfClass:NSArray.class]) {
+        if ([panes count] != 1) return NO;
+        entry = [panes firstObject];
+    } else {
+        return NO;
+    }
+    *outController = DPSwiftValue(entry, @"controller") ?: entry;
+    return *outController != nil;
+}
+
+static BOOL DPResolveTabPane(NSView *paneView, NSString *fallbackKey, id *outController, NSString **outContentID) {
+    id content = DPControllerOf(paneView);
+    if (!content) return NO;
+    NSString *contentID = fallbackKey;
+    if (DPIvar(content, "paneControllers")) {
+        NSString *paneKey = nil;
+        id inner = nil;
+        if (!DPSinglePaneOf(content, &inner, &paneKey)) return NO;
+        content = inner;
+        contentID = paneKey ?: fallbackKey;
+    }
+    if (!contentID && (DPIvar(content, "contentID") || [content respondsToSelector:NSSelectorFromString(@"contentID")]))
+        contentID = DPUUIDsIn([DPSwiftValue(content, @"contentID") description]).firstObject;
+    *outController = content;
+    *outContentID = contentID;
+    return YES;
+}
+
 static BOOL DPTabViewInfo(NSView *tab, NSString **outTabID, NSString **outContentID, NSURL **outURL) {
     id views = DPSwiftValue(tab, @"contentViews");
-    if ([views isKindOfClass:NSDictionary.class]) {
+    NSView *paneView = nil;
+    NSString *viewKey = nil;
+    BOOL hasViews = NO;
+    if ([views isKindOfClass:NSDictionary.class] && [views count] > 0) {
+        hasViews = YES;
         if ([views count] > 1) return NO;
-        if ([views count] == 1) {
-            NSView *paneView = [[views allValues] firstObject];
-            id content = DPControllerOf(paneView);
-            if (!content) return NO;
-            *outTabID = DPUUIDsIn([DPSwiftValue(content, @"tabID") description]).firstObject;
-            if (!*outTabID) *outTabID = DPUUIDsIn([DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID") description]).firstObject;
-            *outContentID = DPUUIDsIn([[[views allKeys] firstObject] description]).firstObject;
-            if (!*outContentID && (DPIvar(content, "contentID") || [content respondsToSelector:NSSelectorFromString(@"contentID")]))
-                *outContentID = DPUUIDsIn([DPSwiftValue(content, @"contentID") description]).firstObject;
-            id rawURL = DPSwiftValue(content, @"webContentURL");
-            if (![rawURL isKindOfClass:NSURL.class]) {
-                id attributes = DPAttributes(paneView);
-                id active = attributes ? DPSwiftValue(attributes, @"active") : nil;
-                rawURL = active ? DPSwiftValue(active, @"url") : nil;
-            }
-            *outURL = [rawURL isKindOfClass:NSURL.class] ? rawURL : (*outTabID ? DPScriptTabURL(tab.window, *outTabID) : nil);
-            return *outTabID != nil || *outContentID != nil;
+        paneView = [[views allValues] firstObject];
+        viewKey = DPUUIDsIn([[[views allKeys] firstObject] description]).firstObject;
+    } else {
+        // Dia 1.62 keeps contentViews empty and draws every pane in one coalesced view.
+        id coalesced = DPSwiftValue(tab, @"coalescedContentView");
+        if (![coalesced isKindOfClass:NSView.class]) {
+            NSView *found = DPFindView(tab, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaTabContentView); });
+            if (found && DPIvar(DPControllerOf(found), "paneControllers")) coalesced = found;
         }
+        if ([coalesced isKindOfClass:NSView.class]) {
+            hasViews = YES;
+            paneView = coalesced;
+        }
+    }
+    if (hasViews) {
+        id content = nil;
+        NSString *contentID = nil;
+        if (!DPResolveTabPane(paneView, viewKey, &content, &contentID)) return NO;
+        *outTabID = DPUUIDsIn([DPSwiftValue(content, @"tabID") description]).firstObject
+            ?: DPUUIDsIn([DPSwiftValue(DPControllerOf(paneView), @"tabID") description]).firstObject
+            ?: DPUUIDsIn([DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID") description]).firstObject;
+        *outContentID = contentID;
+        id rawURL = DPSwiftValue(content, @"webContentURL");
+        if (![rawURL isKindOfClass:NSURL.class]) {
+            id attributes = DPAttributes(paneView);
+            id active = attributes ? DPSwiftValue(attributes, @"active") : nil;
+            rawURL = active ? DPSwiftValue(active, @"url") : nil;
+        }
+        *outURL = [rawURL isKindOfClass:NSURL.class] ? rawURL : (*outTabID ? DPScriptTabURL(tab.window, *outTabID) : nil);
+        return *outTabID != nil || *outContentID != nil;
     }
     id viewModel = DPSwiftValue(tab, @"viewModel");
     id state = DPSwiftValue(DPSwiftValue(viewModel, @"stateSubject"), @"currentValue");
@@ -48,6 +100,11 @@ static BOOL DPTabViewInfo(NSView *tab, NSString **outTabID, NSString **outConten
     return YES;
 }
 
+static NSString *DPPaneContentID(id pane, NSString *key) {
+    return key ?: DPUUIDsIn([DPSwiftValue(pane, @"contentID") description]).firstObject
+        ?: DPUUIDsIn([DPSwiftValue(pane, @"contentPaneID") description]).firstObject;
+}
+
 static BOOL DPPinnedTabInfo(NSView *dock, NSString **outTabID, NSString **outContentID) {
     id state = DPSwiftValue(DPSwiftValue(DPSwiftValue(dock, @"viewModel"), @"stateSubject"), @"currentValue");
     if ([[[DPSwiftValue(state, @"icon") description] lowercaseString] containsString:@"split"]) return NO;
@@ -57,15 +114,24 @@ static BOOL DPPinnedTabInfo(NSView *dock, NSString **outTabID, NSString **outCon
     if (!tabID) return NO;
     NSString *contentID = nil;
     id controllers = DPSwiftValue(controller, @"contentControllers");
-    if ([controllers isKindOfClass:NSDictionary.class]) {
-        if ([controllers count] > 1) return NO;
-        if ([controllers count] == 1) {
-            id first = [[controllers allValues] firstObject];
-            contentID = DPUUIDsIn([[[controllers allKeys] firstObject] description]).firstObject
-                ?: DPUUIDsIn([DPSwiftValue(first, @"contentID") description]).firstObject
-                ?: DPUUIDsIn([DPSwiftValue(first, @"contentPaneID") description]).firstObject;
+    BOOL empty = !controllers || ([controllers isKindOfClass:NSDictionary.class] && ![controllers count]);
+    if (empty) {
+        // Dia 1.62 keeps contentControllers empty and holds every pane in one coalesced controller.
+        id coalesced = DPSwiftValue(controller, @"coalescedContentController");
+        if (coalesced && DPIvar(coalesced, "paneControllers")) {
+            NSString *paneKey = nil;
+            id inner = nil;
+            if (!DPSinglePaneOf(coalesced, &inner, &paneKey)) return NO;
+            contentID = DPPaneContentID(inner, paneKey);
         }
-    } else if (controllers) {
+    } else if ([controllers isKindOfClass:NSDictionary.class]) {
+        if ([controllers count] > 1) return NO;
+        id first = [[controllers allValues] firstObject];
+        NSString *paneKey = nil;
+        id inner = first;
+        if (DPIvar(first, "paneControllers") && !DPSinglePaneOf(first, &inner, &paneKey)) return NO;
+        contentID = paneKey ?: DPUUIDsIn([[[controllers allKeys] firstObject] description]).firstObject ?: DPPaneContentID(inner, nil);
+    } else {
         NSOrderedSet<NSString *> *ids = [NSOrderedSet orderedSetWithArray:DPUUIDsIn([controllers description])];
         if (ids.count > 1) return NO;
         contentID = ids.firstObject;
@@ -261,8 +327,10 @@ static NSString *DPVerifyTab(NSView *tab, BOOL on, BOOL dock, NSCountedSet<NSURL
         if (pane && DPIsClosedPinned(pane)) return item ? @"closed pinned tab still offers Unload Tab" : nil;
         if (!DPTabViewInfo(tab, &tabID, &contentID, &url)) return nil;
         if (pane) {
-            id content = DPControllerOf(pane);
-            if (content && !DPIvar(content, "webContentURL") && ![content respondsToSelector:NSSelectorFromString(@"webContentURL")]
+            id content = nil;
+            NSString *unusedID = nil;
+            if (DPResolveTabPane(pane, nil, &content, &unusedID) && content
+                && !DPIvar(content, "webContentURL") && ![content respondsToSelector:NSSelectorFromString(@"webContentURL")]
                 && !DPIvar(content, "attributesController") && ![content respondsToSelector:NSSelectorFromString(@"attributesController")]
                 && !url)
                 return @"can't read tab URLs";

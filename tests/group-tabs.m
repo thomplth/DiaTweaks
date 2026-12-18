@@ -12,9 +12,13 @@ NSArray<NSView *> *DPFindViews(const char *className) {
 }
 id DPSwiftValue(id object, NSString *key) { return [object respondsToSelector:NSSelectorFromString(key)] ? [object valueForKey:key] : nil; }
 NSWindow *DPBrowserWindow(id browser) { return gWindow; }
-NSArray<NSString *> *DPSelectionIDKeys(id selection) { return @[]; }
-NSString *DPIDKey(id value) { return nil; }
-void DPEachValue(id collection, void (^visit)(id value)) {}
+static NSArray<NSString *> *gSelectionKeys;
+NSArray<NSString *> *DPSelectionIDKeys(id selection) { return gSelectionKeys ?: @[]; }
+NSString *DPIDKey(id value) { return [value isKindOfClass:NSString.class] ? value : nil; }
+void DPEachValue(id collection, void (^visit)(id value)) {
+    NSArray *values = [collection isKindOfClass:NSDictionary.class] ? [collection allValues] : ([collection isKindOfClass:NSArray.class] ? collection : @[]);
+    for (id value in values) visit(value);
+}
 #import "Commands/GroupTabs/Selection.m"
 
 NSMenuItem *DPMenuItem(NSString *title, void (^action)(void)) { return [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""]; }
@@ -25,11 +29,14 @@ void DPUngroupDomain(void) {}
 void DPUngroupAllDomains(void) {}
 id DPCommandBrowser(void) { return nil; }
 static id tidyBrowser, tidyDelegate;
-static NSArray *tidyContents;
+static NSArray *tidyContents, *gTracked;
 id DPBrowserOfWindow(NSWindow *window) { return tidyBrowser; }
 id DPGroupingDelegate(id browser) { return tidyDelegate; }
-NSArray *DPTrackedContents(id browser) { return tidyContents ?: @[]; }
-long long DPSessionOf(id contents) { return [[contents valueForKey:@"session"] longLongValue]; }
+NSArray *DPTrackedContents(id browser) { return tidyContents ?: gTracked ?: @[]; }
+long long DPSessionOf(id contents) {
+    NSString *key = [contents respondsToSelector:NSSelectorFromString(@"sid")] ? @"sid" : @"session";
+    return [[contents valueForKey:key] longLongValue];
+}
 void DPInstallGroupTabs(void) {}
 NSDictionary *DPDefaultGroupTabsShortcut(void) { return @{}; }
 BOOL DPShortcutRecording(void) { return NO; }
@@ -55,7 +62,7 @@ BOOL DPEventIsKey(NSEvent *event, NSString *key) { return [event.charactersIgnor
 @end
 
 @interface DPFakeTabListController : NSObject
-@property id selectionState;
+@property id selectionState, tabControllers;
 @end
 @implementation DPFakeTabListController
 @end
@@ -65,6 +72,81 @@ BOOL DPEventIsKey(NSEvent *event, NSString *key) { return [event.charactersIgnor
 @end
 @implementation DPFakeTabList
 @end
+
+@interface DPFakeContents : NSObject
+@property long long sid;
+@property NSString *url;
+@end
+@implementation DPFakeContents
+@end
+
+// Dia 1.62's tab holds its panes in one coalesced controller; each pane's controller reads its URL from attributesController.active.url.
+@interface DPFakeActive : NSObject
+@property NSURL *url;
+@end
+@implementation DPFakeActive
+@end
+
+@interface DPFakeAttributes : NSObject
+@property id active;
+@end
+@implementation DPFakeAttributes
+@end
+
+@interface DPFakePaneController : NSObject
+@property id tabSessionID, attributesController;
+@end
+@implementation DPFakePaneController
+@end
+
+@interface DPFakePaneEntry : NSObject
+@property id controller;
+@end
+@implementation DPFakePaneEntry
+@end
+
+@interface DPFakeCoalescedController : NSObject
+@property id paneControllers;
+@end
+@implementation DPFakeCoalescedController
+@end
+
+@interface DPFakeTab : NSObject
+@property NSString *tabID;
+@property id contentControllers, contentViews, coalescedContentController;
+@end
+@implementation DPFakeTab
+@end
+
+static DPFakePaneController *paneController(NSNumber *session, NSURL *url) {
+    DPFakePaneController *inner = [DPFakePaneController new];
+    inner.tabSessionID = session;
+    if (url) {
+        DPFakeActive *active = [DPFakeActive new];
+        active.url = url;
+        DPFakeAttributes *attributes = [DPFakeAttributes new];
+        attributes.active = active;
+        inner.attributesController = attributes;
+    }
+    return inner;
+}
+
+static DPFakePaneEntry *paneEntry(NSNumber *session, NSURL *url) {
+    DPFakePaneEntry *entry = [DPFakePaneEntry new];
+    entry.controller = paneController(session, url);
+    return entry;
+}
+
+static DPFakeTab *coalescedTab(NSString *tabID, NSDictionary *panes) {
+    DPFakeCoalescedController *coalesced = [DPFakeCoalescedController new];
+    coalesced.paneControllers = panes;
+    DPFakeTab *tab = [DPFakeTab new];
+    tab.tabID = tabID;
+    tab.contentControllers = @{};
+    tab.contentViews = @{};
+    tab.coalescedContentController = coalesced;
+    return tab;
+}
 
 static DPFakeWindow *fakeWindow(void) {
     return [[DPFakeWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
@@ -320,6 +402,50 @@ int main(void) {
         expect(gFinds == 0, [NSString stringWithFormat:@"a window proven readable isn't walked again: %d finds", gFinds]);
         gWindow = fakeWindow();
         expect(!DPCanReadSelection(reader), @"another window is checked on its own");
+        gWindow = nil;
+        gViews = nil;
+
+        // Dia 1.62 leaves contentControllers and contentViews empty, so a tab's sessions and URLs come from its coalesced controller's panes.
+        window = fakeWindow();
+        gWindow = window;
+        list = [[DPFakeTabList alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
+        [window.contentView addSubview:list];
+        controller = [DPFakeTabListController new];
+        listModel = [DPFakeState new];
+        listModel.presenter = controller;
+        list.viewModel = listModel;
+        controller.selectionState = [NSObject new];
+        gViews = @[ list ];
+
+        DPFakeTab *oldTab = [DPFakeTab new];
+        oldTab.tabID = @"tab-old";
+        oldTab.contentControllers = @{ @"p5": paneController(@15, nil) };
+        DPFakeTab *viewsTab = [DPFakeTab new];
+        viewsTab.tabID = @"tab-views";
+        viewsTab.contentControllers = @{};
+        viewsTab.contentViews = @[ paneController(@16, nil) ];
+        controller.tabControllers = @[ coalescedTab(@"tab-one", @{ @"p1": paneEntry(@11, nil) }),
+                                       coalescedTab(@"tab-url", @{ @"p2": paneEntry(nil, [NSURL URLWithString:@"https://b.test/"]) }),
+                                       coalescedTab(@"tab-split", @{ @"p3": paneEntry(@13, nil), @"p4": paneEntry(@14, nil) }),
+                                       coalescedTab(@"tab-untracked", @{ @"p6": paneEntry(@99, nil) }),
+                                       oldTab, viewsTab ];
+        NSMutableArray *contents = [NSMutableArray array];
+        for (NSNumber *sid in @[ @11, @12, @13, @14, @15, @16 ]) {
+            DPFakeContents *page = [DPFakeContents new];
+            page.sid = sid.longLongValue;
+            page.url = sid.integerValue == 12 ? @"https://b.test/" : [NSString stringWithFormat:@"https://other%@.test/", sid];
+            [contents addObject:page];
+        }
+        gTracked = contents;
+        gSelectionKeys = @[ @"tab-one", @"tab-url", @"tab-split", @"tab-old", @"tab-views" ];
+        expectEqual(DPSelectedSessions(reader), ([NSSet setWithArray:@[ @11, @12, @13, @14, @15, @16 ]]),
+                    @"a Dia 1.62 tab's sessions and URLs are read through its coalesced controller's paneControllers");
+        gSelectionKeys = @[ @"tab-one", @"tab-untracked" ];
+        expectEqual(DPSelectedSessions(reader), nil, @"a pane whose session Dia isn't tracking isn't selected");
+        gSelectionKeys = @[ @"tab-url", @"tab-split" ];
+        expectEqual(DPSelectedSessions(reader), ([NSSet setWithArray:@[ @12, @13, @14 ]]), @"a tab selects the sessions of every pane it holds");
+        gSelectionKeys = nil;
+        gTracked = nil;
         gWindow = nil;
         gViews = nil;
 

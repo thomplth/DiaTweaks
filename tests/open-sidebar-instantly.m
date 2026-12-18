@@ -19,7 +19,7 @@ static id DPTrackLocalMonitor(id self, SEL sel, NSEventMask mask, NSEvent *(^han
     return origAddLocalMonitor(self, sel, mask, handler);
 }
 
-#import "Patches/OpenSidebarInstantly/OpenSidebarInstantly.m"
+#import "OpenSidebarInstantly/OpenSidebarInstantly.m"
 
 // Executable ARM64 mirror of WindowController's hover visibility decision (1.58.0 @ 0x1063b1580, 1.59.0 @ 0x1064026d8)
 // whose 27-instruction tail matches DPSignature verbatim:

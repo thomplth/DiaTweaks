@@ -59,6 +59,8 @@ void DPTestTextureHosts(void) {
     NSView *footer = DPTestHostView(DPDiaSidebarFooter, NSMakeRect(0, 0, 200, 40));
     NSView *strip = DPTestHostView(DPDiaTabStrip, NSMakeRect(0, 460, 600, 40));
     NSView *content = DPTestHostView(DPDiaContentContainer, NSMakeRect(0, 0, 600, 480));
+    // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
+    DPTestHostView(DPDiaSpaceSwitcher, NSZeroRect);
     [window.contentView addSubview:content];
     [window.contentView addSubview:sidebar]; [sidebar addSubview:footer];
     [window.contentView addSubview:strip];

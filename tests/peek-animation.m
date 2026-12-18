@@ -8,13 +8,10 @@ static int failures;
 
 #define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL: %s\n", [NSString stringWithFormat:@__VA_ARGS__].UTF8String); failures++; } } while (0)
 
-NSArray<DPPeekCard *> *DPPeekAllCards(NSWindow *window) { return @[]; }
-CATransform3D DPPeekScaled(NSView *view, CGFloat scale) { return CATransform3DMakeScale(scale, scale, 1); }
-@implementation DPPeekCard
-- (NSRect)cardFrame { return self.bounds; }
-- (void)close:(DPPeekExit)exit {}
-- (void)handOverTo:(NSView *)destination attach:(void (^)(void))attach {}
-@end
+NSString *DPActiveTabID(NSWindow *window) { return nil; }
+id DPBrowserOfWindow(NSWindow *window) { return nil; }
+BOOL DPEventIsKey(NSEvent *event, NSString *key) { return NO; }
+void DPOnLaunch(void (^block)(void)) {}
 
 // AppKit sets a flipped view's layer back to unflipped once it has no flipped children, and the warp reads which it is.
 @interface DPTestFlippedLayer : CALayer

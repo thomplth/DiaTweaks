@@ -43,7 +43,7 @@ static void uncapture(id self, SEL cmd, id token) {
 @synthesize deltaX = _deltaX, deltaY = _deltaY, phase = _phase;
 @end
 
-#import "Patches/MouseBackForward/MouseBackForward.m"
+#import "MouseBackForward/MouseBackForward.m"
 
 static ArcWebContents *page(NSWindow *window, NSRect frame) {
     ArcWebContents *page = [ArcWebContents new];

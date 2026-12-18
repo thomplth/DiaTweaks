@@ -42,6 +42,14 @@ static NSArray<NSView *> *DPAllViews(NSView *root) {
     return views;
 }
 
+// Collects root's subtree and, apart, the views inside a toggle: one walk down, not a walk up to the window per view.
+static void DPCollectViews(NSView *view, BOOL inside, Class toggle, NSMutableArray<NSView *> *all, NSMutableArray<NSView *> *inToggle) {
+    inside = inside || (toggle && [view isKindOfClass:toggle]);
+    [all addObject:view];
+    if (inside) [inToggle addObject:view];
+    for (NSView *sub in view.subviews) DPCollectViews(sub, inside, toggle, all, inToggle);
+}
+
 static NSString *DPTextOf(NSView *view) {
     if ([view isKindOfClass:NSTextField.class]) return ((NSTextField *)view).stringValue;
     if ([view isKindOfClass:NSTextView.class]) return ((NSTextView *)view).string;
@@ -161,13 +169,13 @@ static void DPInvalidate(NSView *view) {
 
 BOOL DPRelabelEngineText(NSView *root, NSString *name) {
     if (!root) return NO;
-    NSArray<NSView *> *views = DPAllViews(root);
     Class toggle = objc_getClass(DPDiaToggleControl);
+    NSMutableArray<NSView *> *views = [NSMutableArray new], *inToggle = [NSMutableArray new];
+    DPCollectViews(root, toggle && DPInside(root.superview, toggle), toggle, views, inToggle);
     // The Chat/Search dropdown is the only view that lists both halves; the address field never is, and its page title can read "Google" too.
     BOOL menu = !DPIsKind(root, DPDiaAddressField) && DPHasText(views, DPChat) && (DPHasText(views, DPGoogle) || DPAnyOverride(views));
     NSMutableArray<NSView *> *changed = [NSMutableArray new];
-    for (NSView *view in views) {
-        if (!menu && !DPInside(view, toggle)) continue;
+    for (NSView *view in menu ? views : inToggle) {
         BOOL text = DPRelabelText(view, name);
         BOOL chrome = (menu || (toggle && [view isKindOfClass:toggle])) && DPRelabelChrome(view, name);
         if (text || chrome) [changed addObject:view];

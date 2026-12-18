@@ -131,7 +131,7 @@ DP_PATCH(DPLittleDiaFollowRules) {
     .title = @"Follow Link Rules",
     .detail = @"Hands links from other apps to Dia untouched, so its Link Rules pick the profile and they open as tabs, not in Little Dia. "
               @"Right-clicking a link and choosing Open Link in Little Dia still works.",
-    .symbol = @"signpost.right.and.left",
+    .symbol = @"signpost.right.and.left.fill",
     .tint = @"systemMintColor",
     .requires = @"littleDia",
 };

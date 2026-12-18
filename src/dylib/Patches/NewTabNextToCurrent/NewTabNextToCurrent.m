@@ -361,7 +361,7 @@ DP_PATCH(DPNewTabNextToCurrent) {
     .order = 86,
     .title = @"Open New Tabs Next to Current",
     .detail = @"A new tab opens right after the tab you’re on, not at the end, as in Arc and Chrome. Close it and you’re back on the tab you came from. On a pinned tab, it opens at the top of the unpinned tabs.",
-    .symbol = @"rectangle.badge.plus",
+    .symbol = @"rectangle.fill.badge.plus",
     .tint = @"systemPinkColor",
     .section = @"Tabs",
     .classes = DPClasses(DPDiaContentPane, DPDiaNewTabPage, DPDiaNewTabButton),

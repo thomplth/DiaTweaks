@@ -376,7 +376,7 @@ int main(int argc, const char *argv[]) {
         DPLoadPatches();
         DPPatch *tweak = DPPatchNamed(@"myTweak");
         expect(tweak != NULL, @"a single .m tweak loads");
-        expect(DPPatchCount == 126, @"the table holds the 125 official tweaks and the local one");
+        expect(DPPatchCount == 118, @"the table holds the 117 official tweaks and the local one");
         expect(DPIsLocalPatch(tweak), @"the tweak is marked local");
         expectEqual(tweak->section, @"Local", @"a local tweak defaults to the Local section");
         expectEqual(tweak->tint, @"systemOrangeColor", @"a local tweak defaults to the orange tint");
@@ -787,6 +787,40 @@ int main(int argc, const char *argv[]) {
         expect(gServed == 2 && gServedConditional == 1, @"the second fetch asks with If-None-Match");
         expectEqual(identity(catalogPath), cachedCatalog, @"a 304 leaves catalog.json alone");
         setenv("DIAPATCH_CATALOG_URL", catalogDir.fileSystemRepresentation, 1);
+
+        [NSFileManager.defaultManager removeItemAtPath:gLocal error:NULL];
+        DPLocalWriteState(@[]);
+        DPLocalReset();
+        writeFile([catalogDir stringByAppendingPathComponent:@"NarrowerSidebar.m"], tweakSource(@"NarrowerSidebar", @"narrowerSidebar", @"Narrower Sidebar", @"Moved out."));
+        writeFile([catalogDir stringByAppendingPathComponent:@"PrivateWindowTheme.m"],
+                  tweakSource(@"PrivateWindowTheme", @"privateWindowTheme", @"Private Window Theme", @"Moved out, and was off."));
+        writeCatalog(catalogDir, @[
+            entry(@"NarrowerSidebar", @[ @"NarrowerSidebar.m" ], @[ listing(@"narrowerSidebar", @"Narrower Sidebar", @"Moved out.", nil) ]),
+            entry(@"PrivateWindowTheme", @[ @"PrivateWindowTheme.m" ], @[ listing(@"privateWindowTheme", @"Private Window Theme", @"Moved out, and was off.", nil) ]),
+            entry(@"PrevOn", @[ @"PrevOn.m" ], @[ listing(@"prevOn", @"Prev On", @"Was on before.", nil) ]),
+        ]);
+        [defaults setBool:YES forKey:@"narrowerSidebar"];
+        [defaults setBool:NO forKey:@"privateWindowTheme"];
+        expect([defaults boolForKey:@"prevOn"], @"an optional tweak that never was built in is still on from before");
+        expect(DPLocalAdoptPending(), @"a moved tweak that was on is pending before the catalog lists it");
+        output = captured(^{ ok = DPLocalBuildMain(@[ @"diapatch", @"local", @"adopt" ]); });
+        expect(ok, [@"`local adopt` succeeds: " stringByAppendingString:output]);
+        expectEqual(output, @"Moved Narrower Sidebar to your local tweaks.\n", @"`local adopt` says what it moved, and only that");
+        expectEqual(stateItem(@"NarrowerSidebar")[@"status"], @"ready", @"a moved tweak that was on is installed and built");
+        expect([defaults boolForKey:@"narrowerSidebar"], @"and stays on");
+        expect(!exists([gLocal stringByAppendingPathComponent:@"PrivateWindowTheme.m"]), @"a moved tweak that was off isn’t installed");
+        expect(!exists([gLocal stringByAppendingPathComponent:@"PrevOn.m"]), @"a tweak that was never built in isn’t installed by adopt");
+        expectEqual([defaults arrayForKey:@"adoptedOptionalTweaks"], @[ @"NarrowerSidebar" ], @"the adopted tweak is recorded");
+        expect(!DPLocalAdoptPending(), @"nothing is pending once it’s installed");
+        builds = count(gClangLog);
+        output = captured(^{ ok = DPLocalBuildMain(@[ @"diapatch", @"local", @"adopt" ]); });
+        expect(ok && !output.length && count(gClangLog) == builds, [@"adopting again does nothing: " stringByAppendingString:output]);
+        expectEqual([defaults arrayForKey:@"adoptedOptionalTweaks"], @[ @"NarrowerSidebar" ], @"and records nothing new");
+        [NSFileManager.defaultManager removeItemAtPath:[gLocal stringByAppendingPathComponent:@"NarrowerSidebar.m"] error:NULL];
+        expect(!DPLocalAdoptPending(), @"a moved tweak you removed isn’t pending");
+        output = captured(^{ ok = DPLocalBuildMain(@[ @"diapatch", @"local", @"adopt" ]); });
+        expect(ok && !output.length && !exists([gLocal stringByAppendingPathComponent:@"NarrowerSidebar.m"]), @"adopt never puts back a tweak you removed");
+        for (NSString *key in @[ @"narrowerSidebar", @"privateWindowTheme", @"adoptedOptionalTweaks" ]) [defaults removeObjectForKey:key];
 
         [NSFileManager.defaultManager removeItemAtPath:gLocal error:NULL];
         writeFile([gLocal stringByAppendingPathComponent:@"pr-900.patch"],

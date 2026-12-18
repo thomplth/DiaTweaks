@@ -181,6 +181,11 @@ int main(void) {
         gHidden = [NSMutableSet setWithObjects:@"tab-1", @"tab-2", nil];
         gCancelled = [NSMutableArray array];
         gPosted = [NSMutableArray array];
+        // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
+        Class listCls = objc_allocateClassPair(DPFakeList.class, DPDiaTabListCollection, 0);
+        objc_registerClassPair(listCls);
+        Class tabCls = objc_allocateClassPair(DPFakeTabView.class, DPDiaTabView, 0);
+        objc_registerClassPair(tabCls);
 
         DPTestWindow *window = [[DPTestWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 100, 100)
                                                                styleMask:NSWindowStyleMaskBorderless
@@ -271,10 +276,6 @@ int main(void) {
         [bg layout];
         CHECK(gGiveBackCalls == 1, "subsequent layouts while off do nothing");
 
-        Class listCls = objc_allocateClassPair(DPFakeList.class, DPDiaTabListCollection, 0);
-        objc_registerClassPair(listCls);
-        Class tabCls = objc_allocateClassPair(DPFakeTabView.class, DPDiaTabView, 0);
-        objc_registerClassPair(tabCls);
         DPTestWindow *pages = [[DPTestWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 500, 300) styleMask:NSWindowStyleMaskBorderless
                                                                 backing:NSBackingStoreBuffered defer:NO];
         pages.fakeVisible = YES;

@@ -6,9 +6,8 @@ id DPViewModelDelegate(NSView *view);
 NSView *DPEnclosingTab(NSView *view);
 void DPRelayoutTabContents(void);
 
-id DPPageController(NSView *content);
-NSUInteger DPTabPageCount(NSView *tab);
 id DPAttributes(NSView *content);
+BOOL DPIsSinglePaneContent(NSView *tab, NSView *content);
 BOOL DPIsOpenPinned(NSView *content);
 BOOL DPClickWithCloseStyle(NSView *content, uint8_t closeStyle, void (^click)(void));
 BOOL DPClickKeepingTab(NSView *content, void (^click)(void));

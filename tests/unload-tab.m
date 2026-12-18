@@ -230,6 +230,30 @@ static void Check(BOOL ok, NSString *msg) {
 }
 @end
 
+// Dia 1.62 draws a tab's panes in one coalesced view whose controller holds a wrapper per pane in paneControllers.
+@interface DPTestCoalescedController : NSObject {
+@public
+    id paneControllers;
+}
+@property (nonatomic, copy) NSString *tabID;
+@end
+@implementation DPTestCoalescedController
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"paneControllers"]) return paneControllers;
+    if ([key isEqualToString:@"tabID"]) return self.tabID;
+    return nil;
+}
+@end
+
+@interface DPTestPaneEntry : NSObject {
+@public
+    id controller;
+}
+@end
+@implementation DPTestPaneEntry
+- (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"controller"] ? controller : nil; }
+@end
+
 @interface DPTestTabController : NSObject {
 @public
     uint8_t requestedCloseButtonStyle;
@@ -249,6 +273,7 @@ static void Check(BOOL ok, NSString *msg) {
 @property (nonatomic, copy) NSDictionary *paneControllers;
 @end
 @implementation DPTestCoalescedContent
+@synthesize paneControllers = paneControllers;
 - (id)safeSwiftValueForKey:(NSString *)key { return [key isEqualToString:@"paneControllers"] ? self.paneControllers : nil; }
 @end
 
@@ -281,6 +306,7 @@ static void Check(BOOL ok, NSString *msg) {
     NSButton *$__lazy_storage_$_closeButton;
 }
 @property (nonatomic, strong) _TtC5TabUI20TabContentController *retainedController;
+@property (nonatomic, strong) DPTestCoalescedController *retainedCoalesced;
 @property (nonatomic) NSInteger closeClicks;
 @property (nonatomic) uint8_t styleAtClose;
 @property (nonatomic) BOOL deletedTabAtClose;
@@ -303,6 +329,7 @@ static void Check(BOOL ok, NSString *msg) {
     id viewModel;
 }
 @property (nonatomic, copy) NSDictionary *contentViews;
+@property (nonatomic, strong) NSView *coalescedContentView;
 @property (nonatomic, strong) DPTestTabController *retainedController;
 @property (nonatomic, copy) NSArray<NSString *> *baseMenuTitles;
 @end
@@ -310,6 +337,7 @@ static void Check(BOOL ok, NSString *msg) {
 - (id)safeSwiftValueForKey:(NSString *)key {
     if ([key isEqualToString:@"viewModel"]) return viewModel;
     if ([key isEqualToString:@"contentViews"]) return self.contentViews;
+    if ([key isEqualToString:@"coalescedContentView"]) return self.coalescedContentView;
     return nil;
 }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
@@ -330,11 +358,13 @@ static void Check(BOOL ok, NSString *msg) {
 @interface _TtC5TabUI21TabDockItemController : NSObject
 @property (nonatomic, copy) NSString *itemID;
 @property (nonatomic, strong) id contentControllers;
+@property (nonatomic, strong) id coalescedContentController;
 @end
 @implementation _TtC5TabUI21TabDockItemController
 - (id)safeSwiftValueForKey:(NSString *)key {
     if ([key isEqualToString:@"itemID"]) return self.itemID;
     if ([key isEqualToString:@"contentControllers"]) return self.contentControllers;
+    if ([key isEqualToString:@"coalescedContentController"]) return self.coalescedContentController;
     return nil;
 }
 @end
@@ -555,6 +585,60 @@ static _TtC5TabUI15TabDockItemView *MakeDockItem(DPTestWindow *win, NSString *it
     dock.retainedController = ctrl;
     [win.contentView addSubview:dock];
     return dock;
+}
+
+// A Dia 1.62 coalesced controller holding one pane per ID, each a TabContentController that reads its URL from attributesController.active.url.
+static DPTestCoalescedController *MakeCoalescedController(NSString *tabID, NSArray<NSString *> *paneIDs, NSArray<NSString *> *urls, BOOL pinned) {
+    NSMutableDictionary *panes = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < paneIDs.count; i++) {
+        DPActive160 *active = [DPActive160 new];
+        active.url = [NSURL URLWithString:urls[i]];
+        DPAttributes160 *attrs = [DPAttributes160 new];
+        attrs->isPinned = pinned;
+        attrs.activeValue = active;
+        _TtC5TabUI20TabContentController *inner = [_TtC5TabUI20TabContentController new];
+        inner->attributesController = attrs;
+        inner.tabID = tabID;
+        inner.contentID = paneIDs[i];
+        DPTestPaneEntry *entry = [DPTestPaneEntry new];
+        entry->controller = inner;
+        panes[paneIDs[i]] = entry;
+    }
+    DPTestCoalescedController *coalesced = [DPTestCoalescedController new];
+    coalesced.tabID = tabID;
+    coalesced->paneControllers = panes;
+    return coalesced;
+}
+
+// Dia 1.62: contentViews is empty and the tab holds one coalesced view for every pane.
+static _TtC5TabUI7TabView *MakeCoalescedTabView(DPTestWindow *win, NSString *tabID, NSArray<NSString *> *paneIDs, NSArray<NSString *> *urls,
+                                                BOOL pinned, NSString *selectionStyle, _TtC5TabUI14TabContentView **outPane) {
+    DPTestCoalescedController *coalesced = MakeCoalescedController(tabID, paneIDs, urls, pinned);
+    DPTestViewModel *cvm = [DPTestViewModel new];
+    cvm->delegate = coalesced;
+    _TtC5TabUI14TabContentView *pane = [[_TtC5TabUI14TabContentView alloc] initWithFrame:NSMakeRect(0, 0, 180, 32)];
+    pane->viewModel = cvm;
+    pane.retainedCoalesced = coalesced;
+
+    DPTestTabController *tabCtrl = [DPTestTabController new];
+    DPTestTabState *state = [DPTestTabState new];
+    state.selectionStyle = selectionStyle;
+    DPTestSubject *subject = [DPTestSubject new];
+    subject.currentValue = state;
+    DPTestViewModel *tvm = [DPTestViewModel new];
+    tvm->delegate = tabCtrl;
+    tvm.stateSubject = subject;
+    tvm.tabID = tabID;
+
+    _TtC5TabUI7TabView *tab = [[_TtC5TabUI7TabView alloc] initWithFrame:NSMakeRect(0, 0, 200, 36)];
+    tab->viewModel = tvm;
+    tab.retainedController = tabCtrl;
+    tab.contentViews = @{};
+    tab.coalescedContentView = pane;
+    [tab addSubview:pane];
+    [win.contentView addSubview:tab];
+    if (outPane) *outPane = pane;
+    return tab;
 }
 
 static ArcWebContents *MakePage(DPTestWindow *win, NSString *paneID, NSString *urlStr, NSInteger visibility,
@@ -1576,6 +1660,118 @@ static void TestDia160URLFallbacksAndVerify(_TtC3ADK18WebContentChromium *chromi
     [win close];
 }
 
+// Dia 1.62 leaves contentViews and contentControllers empty and holds every pane in one coalesced view or controller.
+static void TestDia162CoalescedPaneControllers(_TtC3ADK18WebContentChromium *chromium) {
+    DPTestWindow *win = MakeWindow(@"WIN-162");
+    NSString *oneTabID = @"91111111-1111-1111-1111-111111111111";
+    NSString *onePaneID = @"91111111-1111-1111-1111-111111111112";
+    NSString *pinnedTabID = @"92222222-2222-2222-2222-222222222221";
+    NSString *pinnedPaneID = @"92222222-2222-2222-2222-222222222222";
+    NSString *splitTabID = @"93333333-3333-3333-3333-333333333331";
+    NSString *splitPaneA = @"93333333-3333-3333-3333-333333333332";
+    NSString *splitPaneB = @"93333333-3333-3333-3333-333333333333";
+    NSString *dockOneTabID = @"94444444-4444-4444-4444-444444444441";
+    NSString *dockOnePaneID = @"94444444-4444-4444-4444-444444444442";
+    NSString *dockSplitTabID = @"95555555-5555-5555-5555-555555555551";
+    NSString *dockSplitPaneA = @"95555555-5555-5555-5555-555555555552";
+    NSString *dockSplitPaneB = @"95555555-5555-5555-5555-555555555553";
+    NSString *dockWrappedTabID = @"96666666-6666-6666-6666-666666666661";
+    NSString *dockWrappedPaneID = @"96666666-6666-6666-6666-666666666662";
+    NSString *frontTabID = @"97777777-7777-7777-7777-777777777771";
+
+    _TtC5TabUI14TabContentView *onePane = nil, *pinnedPane = nil, *splitPane = nil;
+    _TtC5TabUI7TabView *oneTab = MakeCoalescedTabView(win, oneTabID, @[ onePaneID ], @[ @"https://one162.test/" ], NO, @"none", &onePane);
+    _TtC5TabUI7TabView *pinnedTab = MakeCoalescedTabView(win, pinnedTabID, @[ pinnedPaneID ], @[ @"https://pinned162.test/" ], YES, @"none", &pinnedPane);
+    _TtC5TabUI7TabView *splitTab = MakeCoalescedTabView(win, splitTabID, @[ splitPaneA, splitPaneB ],
+                                                        @[ @"https://splita162.test/", @"https://splitb162.test/" ], NO, @"none", &splitPane);
+    Check([oneTab.contentViews count] == 0 && oneTab.coalescedContentView == onePane, @"1.62 mock tab has empty contentViews and a coalesced view");
+    // Were the split read as one pane, its state's one content ID would lead to a page.
+    DPTestSubject *splitSubject = ((DPTestViewModel *)splitTab->viewModel).stateSubject;
+    ((DPTestTabState *)splitSubject.currentValue).contentIDs = [NSString stringWithFormat:@"[%@]", splitPaneA];
+
+    // The tile holds its panes in a coalesced controller next to an empty contentControllers, or wraps that controller in contentControllers.
+    _TtC5TabUI15TabDockItemView *dockOne = MakeDockItem(win, [NSString stringWithFormat:@"tab(%@)", dockOneTabID], @{}, nil, @"favicon");
+    dockOne.retainedController.coalescedContentController = MakeCoalescedController(dockOneTabID, @[ dockOnePaneID ], @[ @"https://dockone162.test/" ], YES);
+    _TtC5TabUI15TabDockItemView *dockSplit = MakeDockItem(win, [NSString stringWithFormat:@"tab(%@)", dockSplitTabID], @{}, nil, @"favicon");
+    dockSplit.retainedController.coalescedContentController = MakeCoalescedController(dockSplitTabID, @[ dockSplitPaneA, dockSplitPaneB ],
+                                                                                      @[ @"https://docksplita162.test/", @"https://docksplitb162.test/" ], YES);
+    DPTestCoalescedController *wrapped = MakeCoalescedController(dockWrappedTabID, @[ dockWrappedPaneID ], @[ @"https://dockwrapped162.test/" ], YES);
+    _TtC5TabUI15TabDockItemView *dockWrapped = MakeDockItem(win, [NSString stringWithFormat:@"tab(%@)", dockWrappedTabID],
+                                                            @{ @"coalesced" : wrapped }, nil, @"favicon");
+    DPTestCoalescedController *wrappedSplit = MakeCoalescedController(dockSplitTabID, @[ dockSplitPaneA, dockSplitPaneB ],
+                                                                      @[ @"https://docksplita162.test/", @"https://docksplitb162.test/" ], YES);
+    _TtC5TabUI15TabDockItemView *dockWrappedSplit = MakeDockItem(win, [NSString stringWithFormat:@"tab(%@)", dockSplitTabID],
+                                                                 @{ @"coalesced" : wrappedSplit }, nil, @"favicon");
+
+    DPTestScriptTab *stOne = MakeScriptTab(oneTabID, @"https://one162.test/");
+    DPTestScriptTab *stPinned = MakeScriptTab(pinnedTabID, @"https://pinned162.test/");
+    DPTestScriptTab *stSplit = MakeScriptTab(splitTabID, @"https://splita162.test/");
+    DPTestScriptTab *stDockOne = MakeScriptTab(dockOneTabID, @"https://dockone162.test/");
+    DPTestScriptTab *stDockSplit = MakeScriptTab(dockSplitTabID, @"https://docksplita162.test/");
+    DPTestScriptTab *stDockWrapped = MakeScriptTab(dockWrappedTabID, @"https://dockwrapped162.test/");
+    DPTestScriptTab *stFront = MakeScriptTab(frontTabID, @"https://front162.test/");
+    DPTestScriptWindow *sw = [DPTestScriptWindow new];
+    sw.windowId = @"WIN-162";
+    sw.appleScriptTabs = @[ stOne, stPinned, stSplit, stDockOne, stDockSplit, stDockWrapped, stFront ];
+    sw.activeTab = stFront;
+    DPTestAppDelegate *appDel = [DPTestAppDelegate new];
+    appDel.appleScriptWindows = @[ sw ];
+    NSApp.delegate = appDel;
+
+    ArcWebContents *onePage = MakePage(win, onePaneID, @"https://one162.test/", 0, nil);
+    ArcWebContents *splitPageA = MakePage(win, splitPaneA, @"https://splita162.test/", 0, nil);
+    ArcWebContents *splitPageB = MakePage(win, splitPaneB, @"https://splitb162.test/", 0, nil);
+    // The tiles' pages have navigated away from their saved URLs, so only a tile's pane ID leads to its page, and a split's saved URL still has one.
+    ArcWebContents *dockOnePage = MakePage(win, dockOnePaneID, @"https://dockone-navigated162.test/", 0, nil);
+    ArcWebContents *dockWrappedPage = MakePage(win, dockWrappedPaneID, @"https://dockwrapped-navigated162.test/", 0, nil);
+    ArcWebContents *dockSplitPage = MakePage(win, dockSplitPaneA, @"https://docksplita162.test/", 0, nil);
+
+    NSString *err = DPUnloadTab.verify(&DPUnloadTab);
+    Check(err == nil, [NSString stringWithFormat:@"1.62 coalesced tabs verify (got: %@)", err]);
+
+    NSMenu *oneMenu = DPTabContextMenu(oneTab);
+    NSMenuItem *oneItem = [oneMenu itemWithTitle:@"Unload Tab"];
+    Check(oneItem != nil && oneItem.enabled, @"1.62 single-pane tab offers enabled Unload Tab through paneControllers");
+    Check(oneItem && [oneMenu indexOfItem:oneItem] == [oneMenu indexOfItemWithTitle:@"Close"] - 1, @"1.62 Unload Tab is inserted right before Close");
+    onePage.onDiscard = ^(ArcWebContents *p) { [chromium webContents:p finalizeDiscardRequest:YES]; };
+    Trigger(oneItem);
+    Check(onePage.discardCount == 1, @"1.62 single-pane tab unloads by discarding its page");
+    Check([DPTabContextMenu(oneTab) itemWithTitle:@"Unload Tab"] == nil, @"1.62 discarded tab hides Unload Tab");
+    err = DPUnloadTab.verify(&DPUnloadTab);
+    Check(err == nil, [NSString stringWithFormat:@"1.62 verifies after the page is discarded (got: %@)", err]);
+
+    NSMenuItem *pinnedItem = [DPTabContextMenu(pinnedTab) itemWithTitle:@"Unload Tab"];
+    Check(pinnedItem != nil && pinnedItem.enabled, @"1.62 open pinned single-pane tab without a tracked page offers Unload Tab");
+    Trigger(pinnedItem);
+    Check(pinnedPane.closeClicks == 1 && pinnedPane.styleAtClose == 1 && DPTakeOwnClose(), @"1.62 pinned tab closes its page but keeps the tab pinned");
+
+    Check([DPTabContextMenu(splitTab) itemWithTitle:@"Unload Tab"] == nil, @"1.62 split tab with two paneControllers never offers Unload Tab");
+    Check(splitPageA.discardCount == 0 && splitPageB.discardCount == 0 && splitPane.closeClicks == 0, @"1.62 split tab's pages are left alone");
+
+    NSMenuItem *dockOneItem = [DPTabContextMenu(dockOne) itemWithTitle:@"Unload Tab"];
+    Check(dockOneItem != nil && dockOneItem.enabled, @"1.62 dock tile reads its pane from coalescedContentController");
+    dockOnePage.onDiscard = ^(ArcWebContents *p) { [chromium webContents:p finalizeDiscardRequest:YES]; };
+    Trigger(dockOneItem);
+    Check(dockOnePage.discardCount == 1, @"1.62 dock tile unloads the page of its one pane");
+    Check([DPTabContextMenu(dockOne) itemWithTitle:@"Unload Tab"] == nil, @"1.62 discarded dock tile hides Unload Tab");
+    Check([DPTabContextMenu(dockSplit) itemWithTitle:@"Unload Tab"] == nil, @"1.62 dock tile with two paneControllers never offers Unload Tab");
+
+    NSMenuItem *dockWrappedItem = [DPTabContextMenu(dockWrapped) itemWithTitle:@"Unload Tab"];
+    Check(dockWrappedItem != nil && dockWrappedItem.enabled, @"1.62 dock tile reads its pane from a coalesced controller inside contentControllers");
+    dockWrappedPage.onDiscard = ^(ArcWebContents *p) { [chromium webContents:p finalizeDiscardRequest:YES]; };
+    Trigger(dockWrappedItem);
+    Check(dockWrappedPage.discardCount == 1, @"1.62 wrapped dock tile unloads the page of its one pane");
+    Check([DPTabContextMenu(dockWrappedSplit) itemWithTitle:@"Unload Tab"] == nil, @"1.62 wrapped dock tile with two paneControllers never offers Unload Tab");
+    err = DPUnloadTab.verify(&DPUnloadTab);
+    Check(err == nil, [NSString stringWithFormat:@"1.62 verifies with dock tiles (got: %@)", err]);
+
+    Check(dockSplitPage.discardCount == 0, @"1.62 split dock tiles' pages are left alone");
+    for (ArcWebContents *page in @[ onePage, splitPageA, splitPageB, dockOnePage, dockWrappedPage, dockSplitPage ]) [chromium webContents:page didCloseWithSessionID:@60];
+    NSApp.delegate = nil;
+    win.mockVisible = NO;
+    [win close];
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -1607,6 +1803,8 @@ int main(void) {
         TestTabGroups(chromium);
         DPStage("TestDia160URLFallbacksAndVerify");
         TestDia160URLFallbacksAndVerify(chromium);
+        DPStage("TestDia162CoalescedPaneControllers");
+        TestDia162CoalescedPaneControllers(chromium);
 
         if (failures) {
             printf("%d unload-tab test(s) failed\n", failures);

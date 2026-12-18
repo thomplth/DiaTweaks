@@ -97,7 +97,7 @@ static DPFakeAppDelegate *gDelegate;
 static NSArray<NSWindow *> *gWindows;
 static NSWindow *gKeyWindow;
 static BOOL gAppActive = YES, gSendActionResult = YES;
-static int gSendActionCalls;
+static int gSendActionCalls, gWindowsCalls;
 static NSMutableDictionary<NSString *, NSTextView *> *gBarTexts;
 static NSMutableArray<NSNumber *> *gDismissedHiddenStates;
 static NSMutableArray<NSString *> *gClosedBarTabs;
@@ -188,7 +188,7 @@ void DPInstallPress(void) {}
 
 static BOOL DPApp_isActive(NSApplication *self, SEL _cmd) { return gAppActive; }
 static NSWindow *DPApp_keyWindow(NSApplication *self, SEL _cmd) { return gKeyWindow; }
-static NSArray<NSWindow *> *DPApp_windows(NSApplication *self, SEL _cmd) { return gWindows; }
+static NSArray<NSWindow *> *DPApp_windows(NSApplication *self, SEL _cmd) { gWindowsCalls++; return gWindows; }
 static NSUInteger DPEvent_pressedMouseButtons(id self, SEL _cmd) { return 0; }
 static BOOL DPApp_sendAction(NSApplication *self, SEL _cmd, SEL action, id target, id sender) {
     gSendActionCalls++;
@@ -464,6 +464,19 @@ int main(void) {
 
         DPApplySpares(&DPCommandBarSpare);
         CHECK(DPSpareTimer != nil && DPSpareTimer.valid, "timer active while spares on");
+        DPInstallSpares();
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        gAppActive = NO;
+        [center postNotificationName:NSApplicationDidResignActiveNotification object:NSApp];
+        CHECK(DPSpareTimer == nil, "no spare timer while Dia isn't the active app");
+        gWindowsCalls = 0;
+        DPDrainMainQueue(2.5);
+        CHECK(gWindowsCalls <= 1, "the spare maker doesn't run while Dia isn't the active app"); // AppKit's own quiet-quit check reads windows once
+        DPApplySpares(&DPCommandBarSpare);
+        CHECK(DPSpareTimer == nil, "changing a tweak while Dia is in the background doesn't restart the timer");
+        gAppActive = YES;
+        [center postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+        CHECK(DPSpareTimer != nil && DPSpareTimer.valid, "the spare timer comes back when Dia becomes active");
         DPCommandBar.on = NO;
         DPMakeSpare();
         CHECK(DPSpareTimer == nil, "DPMakeSpare invalidates timer when DPCommandBar turns off");

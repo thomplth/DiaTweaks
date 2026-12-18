@@ -251,6 +251,8 @@ static NSString *DPVerifyWindowCorners(DPPatch *patch) {
         CGFloat radius = DPCornerRadius(window);
         if (radius != DPWindowTarget(window, DPDiaRadius(window, radius)))
             return patch->on ? @"window corners aren't the chosen radius" : @"window corners keep the chosen radius";
+        NSString *pageProblem = DPVerifyWindowPageCorners(window);
+        if (pageProblem) return pageProblem;
     }
     return nil;
 }

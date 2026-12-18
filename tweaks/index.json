@@ -1,3 +1,164 @@
 {
-  "tweaks": []
+  "tweaks": [
+    {
+      "id": "DeleteProfileMenu",
+      "files": [
+        "DeleteProfileMenu/Delete.m",
+        "DeleteProfileMenu/DeleteProfileMenu.h",
+        "DeleteProfileMenu/DeleteProfileMenu.m",
+        "DeleteProfileMenu/Settings.m"
+      ],
+      "patches": [
+        {
+          "key": "deleteProfileMenu",
+          "title": "Delete Profile from Sidebar",
+          "detail": "Add Delete Profile… to Edit Profile when you right-click the sidebar or tab bar. Dia still asks you to type the profile’s name first.",
+          "symbol": "trash.fill",
+          "tint": "systemRedColor",
+          "section": "Profiles",
+          "defaultOn": false,
+          "experimental": false,
+          "requires": null,
+          "disabledBy": null,
+          "coveredBy": null,
+          "relaunch": false
+        }
+      ]
+    },
+    {
+      "id": "DockClickWindow",
+      "files": [
+        "DockClickWindow/DockClickWindow.m"
+      ],
+      "patches": [
+        {
+          "key": "dockClickWindow",
+          "title": "Dock Click Shows Existing Window",
+          "detail": "Clicking Dia’s Dock icon from another Desktop takes you to the window Dia already has, instead of opening a new one. Needs “When switching to an application, switch to a Space with open windows” in Desktop & Dock.",
+          "symbol": "dock.rectangle",
+          "tint": "systemYellowColor",
+          "section": "App",
+          "defaultOn": false,
+          "experimental": false,
+          "requires": null,
+          "disabledBy": null,
+          "coveredBy": null,
+          "relaunch": false
+        }
+      ]
+    },
+    {
+      "id": "LaunchFlags",
+      "files": [
+        "LaunchFlags/LaunchFlags.h",
+        "LaunchFlags/LaunchFlags.m",
+        "LaunchFlags/Parse.m",
+        "LaunchFlags/Rows.m"
+      ],
+      "patches": [
+        {
+          "key": "launchFlags",
+          "title": "Launch Flags",
+          "detail": "Pass extra Chromium flags whenever Dia opens, whether from the Dock, a launcher, a link, or a relaunch. Useful for flags like --force-renderer-accessibility=complete. Relaunch Dia after changing flags.",
+          "symbol": "terminal.fill",
+          "tint": "systemYellowColor",
+          "section": "App",
+          "defaultOn": false,
+          "experimental": false,
+          "requires": null,
+          "disabledBy": null,
+          "coveredBy": null,
+          "relaunch": true
+        }
+      ]
+    },
+    {
+      "id": "MouseBackForward",
+      "files": [
+        "MouseBackForward/MouseBackForward.m"
+      ],
+      "patches": [
+        {
+          "key": "mouseBackForward",
+          "title": "Mouse Back and Forward Buttons",
+          "detail": "Use your mouse’s side buttons to go back and forward, even on sites that block them. In split tabs, navigate the page under the pointer.",
+          "symbol": "computermouse.fill",
+          "tint": "systemBlueColor",
+          "section": "Page",
+          "defaultOn": false,
+          "experimental": false,
+          "requires": null,
+          "disabledBy": null,
+          "coveredBy": null,
+          "relaunch": false
+        }
+      ]
+    },
+    {
+      "id": "NarrowerSidebar",
+      "files": [
+        "NarrowerSidebar/NarrowerSidebar.m"
+      ],
+      "patches": [
+        {
+          "key": "narrowerSidebar",
+          "title": "Narrower Sidebar",
+          "detail": "Let the sidebar shrink to 164 points, so favorites sit two to a row.",
+          "symbol": "arrow.left.and.right.square.fill",
+          "tint": "systemTealColor",
+          "section": "Sidebar & Tab Bar",
+          "defaultOn": false,
+          "experimental": false,
+          "requires": null,
+          "disabledBy": null,
+          "coveredBy": null,
+          "relaunch": false
+        }
+      ]
+    },
+    {
+      "id": "OpenSidebarInstantly",
+      "files": [
+        "OpenSidebarInstantly/OpenSidebarInstantly.m"
+      ],
+      "patches": [
+        {
+          "key": "openSidebarInstantly",
+          "title": "Open Sidebar Instantly",
+          "detail": "With the sidebar hidden, open it the moment the pointer reaches the left edge instead of after Dia’s short wait. A hidden tab bar at the top shows sooner too. Dia’s animation and how it closes stay as they are. May need an update after some Dia releases.",
+          "symbol": "arrow.right.to.line.circle.fill arrow.right.to.line",
+          "tint": "systemTealColor",
+          "section": "Sidebar & Tab Bar",
+          "defaultOn": false,
+          "experimental": false,
+          "requires": null,
+          "disabledBy": null,
+          "coveredBy": null,
+          "relaunch": false
+        }
+      ]
+    },
+    {
+      "id": "PrivateWindowTheme",
+      "files": [
+        "PrivateWindowTheme/PrivateWindowTheme.m"
+      ],
+      "patches": [
+        {
+          "key": "privateWindowTheme",
+          "title": "Private Window Theme",
+          "detail": "Give private windows the theme of your other windows instead of Dia’s blue. The Incognito label stays.",
+          "symbol": "theatermasks.fill",
+          "tint": "systemRedColor",
+          "section": "Profiles",
+          "defaultOn": false,
+          "experimental": false,
+          "requires": null,
+          "disabledBy": null,
+          "coveredBy": null,
+          "relaunch": false
+        }
+      ]
+    }
+  ]
 }

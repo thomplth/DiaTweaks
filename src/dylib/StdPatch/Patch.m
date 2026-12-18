@@ -251,7 +251,15 @@ static void DPReadPatches(BOOL includeLocal) {
 }
 
 void DPMigrateSettings(NSUserDefaults *defaults) {
-    if (!defaults || [defaults boolForKey:@"peekTurnedOffForNative"]) return;
+    if (!defaults) return;
+    // diaFeed marks an earlier install; keep the four tweaks that used to default on.
+    if (![defaults objectForKey:@"tweaksStartOff"]) {
+        [defaults setBool:YES forKey:@"tweaksStartOff"];
+        if ([defaults objectForKey:@"diaFeed"])
+            for (NSString *key in @[ @"closeFromTabSwitcher", @"profileEmoji", @"edgeToEdge", @"groupTabsByDomain" ])
+                if (![defaults objectForKey:key]) [defaults setBool:YES forKey:key];
+    }
+    if ([defaults boolForKey:@"peekTurnedOffForNative"]) return;
     [defaults setBool:YES forKey:@"peekTurnedOffForNative"];
     if ([defaults boolForKey:@"peek"]) [defaults setBool:NO forKey:@"peek"];
 }

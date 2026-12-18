@@ -251,6 +251,7 @@ NSView *DPIconTileOfSize(NSString *symbol, NSColor *color, CGFloat size) {
     tile.layer.cornerRadius = size / 4;
     tile.layer.cornerCurve = kCACornerCurveContinuous;
     NSImageView *glyph = DPSymbol(symbol, size * 0.6, NSColor.whiteColor);
+    glyph.imageScaling = NSImageScaleProportionallyDown;
     glyph.translatesAutoresizingMaskIntoConstraints = NO;
     tile.translatesAutoresizingMaskIntoConstraints = NO;
     [tile addSubview:glyph];
@@ -259,6 +260,8 @@ NSView *DPIconTileOfSize(NSString *symbol, NSColor *color, CGFloat size) {
         [tile.heightAnchor constraintEqualToConstant:size],
         [glyph.centerXAnchor constraintEqualToAnchor:tile.centerXAnchor],
         [glyph.centerYAnchor constraintEqualToAnchor:tile.centerYAnchor],
+        [glyph.widthAnchor constraintLessThanOrEqualToConstant:size * 0.9],
+        [glyph.heightAnchor constraintLessThanOrEqualToConstant:size * 0.9],
     ]];
     return tile;
 }

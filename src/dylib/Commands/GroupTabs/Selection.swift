@@ -29,12 +29,13 @@ private func DPIDNormalized(_ text: String) -> String? {
     return trimmed.count <= 120 ? trimmed : nil
 }
 
+@_silgen_name("DPSwiftValue")
+private func DPObjCSwiftValue(_ object: AnyObject, _ key: NSString) -> Unmanaged<AnyObject>?
+
 private func DPSwiftValue(_ object: Any?, _ key: String) -> Any? {
     guard let object else { return nil }
-    let obj = object as AnyObject
-    let sel = NSSelectorFromString("safeSwiftValueForKey:")
-    if obj.responds?(to: sel) == true, let value = obj.perform?(sel, with: key) {
-        return value.takeUnretainedValue()
+    if let value = DPObjCSwiftValue(object as AnyObject, key as NSString)?.takeUnretainedValue() {
+        return value
     }
     return Mirror(reflecting: object).children.first { $0.label == key }?.value
 }

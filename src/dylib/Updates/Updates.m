@@ -183,7 +183,8 @@ typedef NS_ENUM(NSInteger, DPCheckPhase) { DPCheckIdle, DPCheckRunning, DPCheckR
 @implementation DPUpdates {
     NSDictionary<NSString *, DPPartState *> *_parts;
     DPCheckPhase _check;
-    NSMutableArray<void (^)(void)> *_checked;
+    BOOL _freshNext;
+    NSMutableArray<void (^)(void)> *_checked, *_afterRecheck;
     NSTimer *_progress;
     NSDictionary *_found;
     CFTimeInterval _lastAutoCheck;
@@ -200,6 +201,7 @@ typedef NS_ENUM(NSInteger, DPCheckPhase) { DPCheckIdle, DPCheckRunning, DPCheckR
     if (!(self = [super init])) return nil;
     _parts = @{ DPDia : [DPPartState new], DPTweaks : [DPPartState new] };
     _checked = [NSMutableArray new];
+    _afterRecheck = [NSMutableArray new];
     return self;
 }
 
@@ -212,7 +214,9 @@ typedef NS_ENUM(NSInteger, DPCheckPhase) { DPCheckIdle, DPCheckRunning, DPCheckR
     if (_check != DPCheckIdle) return;
     _check = DPCheckRunning;
     [self changed];
-    DPRunCLI(@[@"check", @"--json"], ^(NSString *output) {
+    NSArray *command = _freshNext ? @[@"check", @"--json", @"--fresh"] : @[@"check", @"--json"];
+    _freshNext = NO;
+    DPRunCLI(command, ^(NSString *output) {
         NSData *json = [output dataUsingEncoding:NSUTF8StringEncoding];
         id raw = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
         NSMutableDictionary *parsed = nil;
@@ -231,6 +235,8 @@ typedef NS_ENUM(NSInteger, DPCheckPhase) { DPCheckIdle, DPCheckRunning, DPCheckR
         if (recheck) {
             [self changed];
             for (void (^block)(void) in waiting) block();
+            [self->_checked addObjectsFromArray:self->_afterRecheck];
+            [self->_afterRecheck removeAllObjects];
             return [self check:nil];
         }
         [self settleAfterCheck];
@@ -255,6 +261,14 @@ typedef NS_ENUM(NSInteger, DPCheckPhase) { DPCheckIdle, DPCheckRunning, DPCheckR
     } else if (dia.phase == DPPartUnpatchable) {
         [dia settle:DPPartIdle reason:nil];
     }
+}
+
+- (void)checkNow:(void (^)(void))done {
+    _freshNext = YES;
+    if (_check == DPCheckIdle) return [self check:done];
+    // A check already running may have reused a saved answer, so run another once it ends.
+    _check = DPCheckRunningThenRecheck;
+    if (done) [_afterRecheck addObject:[done copy]];
 }
 
 - (void)checkAutomatically:(void (^)(void))done {
@@ -427,7 +441,7 @@ static void DPInstallDownloaded(DPUpdates *updates, NSArray<NSString *> *parts) 
 
 static void DPShowUpdateAlert(void) {
     DPUpdates *updates = DPUpdates.shared;
-    [updates check:^{
+    [updates checkNow:^{
         NSMutableArray<NSString *> *parts = [NSMutableArray new], *names = [NSMutableArray new];
         for (NSString *part in DPParts()) {
             BOOL staged = [updates staged:part];

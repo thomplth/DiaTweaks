@@ -556,6 +556,24 @@ static void testProtonPass(void) {
     chmod(hostBin.fileSystemRepresentation, 0755);
     NSCAssert([DPExecutableHostInApp(fakeApp) isEqualToString:hostBin], @"executable host binary discovered inside app");
 
+    NSString *helperApp = [gAppSupportRoot stringByAppendingPathComponent:@"Proton Pass 1.45.app"];
+    NSString *helperBin = [helperApp stringByAppendingPathComponent:@"Contents/Helpers/proton_pass_nm_host.app/Contents/MacOS/proton_pass_nm_host"];
+    NSCAssert(DPExecutableHostInApp(helperApp) == nil, @"1.45 app without helper yields nil");
+    [NSFileManager.defaultManager createDirectoryAtPath:helperBin.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [@"#!/bin/sh\n" writeToFile:helperBin atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    chmod(helperBin.fileSystemRepresentation, 0644);
+    NSCAssert(DPExecutableHostInApp(helperApp) == nil, @"non-executable 1.45 helper host yields nil");
+    chmod(helperBin.fileSystemRepresentation, 0755);
+    NSCAssert([DPExecutableHostInApp(helperApp) isEqualToString:helperBin], @"executable 1.45 helper host discovered inside app");
+
+    NSString *bothApp = [gAppSupportRoot stringByAppendingPathComponent:@"ProtonPassBoth.app"];
+    NSString *bothHelper = [bothApp stringByAppendingPathComponent:@"Contents/Helpers/proton_pass_nm_host.app/Contents/MacOS/proton_pass_nm_host"];
+    NSString *bothLegacy = [bothApp stringByAppendingPathComponent:@"Contents/Resources/assets/proton_pass_nm_host"];
+    writeExecutable(bothLegacy);
+    NSCAssert([DPExecutableHostInApp(bothApp) isEqualToString:bothLegacy], @"legacy host still found when it is the only one");
+    writeExecutable(bothHelper);
+    NSCAssert([DPExecutableHostInApp(bothApp) isEqualToString:bothHelper], @"1.45 helper host preferred over legacy host");
+
     gProtonPassHost = hostBin;
     DPProtonPass.on = NO;
     DPProtonPass.install();
@@ -702,6 +720,21 @@ static void testProtonPass(void) {
     gProtonPassHost = nil;
     DPProtonPass.apply(&DPProtonPass);
     NSCAssert(![NSFileManager.defaultManager fileExistsAtPath:chromePp], @"uninstalling Proton Pass cleans up stale DiaTweaks manifest");
+
+    NSString *removedLegacyHost = [helperApp stringByAppendingPathComponent:@"Contents/Resources/assets/proton_pass_nm_host"];
+    NSCAssert(!DPIsExecutableRegularFile(removedLegacyHost), @"legacy host is gone from the 1.45 app");
+    writeJSON(chromePp, @{
+        @"name" : @"me.proton.pass.nm",
+        @"description" : @"DiaTweaks link to the Proton Pass app",
+        @"path" : removedLegacyHost,
+        @"type" : @"stdio",
+        @"allowed_origins" : expectedOrigins,
+    });
+    gProtonPassHost = helperBin;
+    DPProtonPass.on = YES;
+    DPProtonPass.apply(&DPProtonPass);
+    NSCAssert([readJSON(chromePp)[@"path"] isEqual:helperBin], @"stale DiaTweaks manifest rewritten to the 1.45 helper host, got: %@", readJSON(chromePp)[@"path"]);
+    NSCAssert(DPProtonPass.ready(&DPProtonPass) == nil, @"Proton Pass ready after upgrading to 1.45, got: %@", DPProtonPass.ready(&DPProtonPass));
 
     unlockAndRemove(gAppSupportRoot);
 }

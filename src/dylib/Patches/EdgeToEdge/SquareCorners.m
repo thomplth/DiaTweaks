@@ -1,6 +1,6 @@
 #import "EdgeToEdge.h"
 
-static char DPPathKey, DPShadowPathKey, DPPastPathsKey, DPCornersTouchedKey, DPCornerCurveKey, DPControlCornerKey;
+static char DPPathKey, DPShadowPathKey, DPPastPathsKey, DPCornersTouchedKey, DPCornerCurveKey, DPControlCornerKey, DPPaneCornersKey;
 static NSMapTable<CALayer *, NSView *> *DPPathOwners;
 
 typedef struct CACornerRadii { CGSize topLeft, topRight, bottomRight, bottomLeft; } CACornerRadii;
@@ -129,18 +129,28 @@ BOOL DPCornersRound(CALayer *layer, BOOL right) {
     return layer.cornerRadius > 0 && (layer.maskedCorners & (right ? DPRightCorners : DPLeftCorners));
 }
 
+static NSView *DPContentContainerFor(NSView *container) {
+    for (NSView *view = container; view; view = view.superview)
+        if (DPIsKind(view, DPDiaContentContainer)) return view;
+    return container;
+}
+
 BOOL DPBesideSidebar(NSView *container) {
-    return NSMinX(container.frame) > DPWindowPadding + 1 && !DPChatCard(container);
+    NSView *owner = DPContentContainerFor(container);
+    if (DPChatCard(container)) return NO;
+    NSRect rect = owner.window ? [owner convertRect:owner.bounds toView:nil] : owner.frame;
+    return NSMinX(rect) > DPWindowPadding + 1;
 }
 
 // In the sidebar layout the page spans the window's height even while the sidebar is hidden, whereas top tabs sit above it.
 BOOL DPSidebarPage(NSView *container) {
     if (DPChatCard(container)) return NO;
-    if (DPBesideSidebar(container)) return YES;
-    NSView *superview = container.superview;
+    NSView *owner = DPContentContainerFor(container);
+    if (DPBesideSidebar(owner)) return YES;
+    NSView *superview = owner.superview;
     if (!superview) return NO;
-    NSValue *requested = DPRequestedFrame(container);
-    NSRect frame = requested ? requested.rectValue : container.frame, bounds = superview.bounds;
+    NSValue *requested = DPRequestedFrame(owner);
+    NSRect frame = requested ? requested.rectValue : owner.frame, bounds = superview.bounds;
     return NSMinY(frame) - NSMinY(bounds) <= DPWindowPadding + 1 && NSMaxY(bounds) - NSMaxY(frame) <= DPWindowPadding + 1;
 }
 
@@ -184,6 +194,81 @@ static void DPRestoreCornerCurve(CALayer *layer) {
     if (layer.cornerCurve != saved) layer.cornerCurve = saved;
 }
 
+static void DPUseContinuousCurve(CALayer *layer) {
+    if (!layer || layer.cornerCurve == kCACornerCurveContinuous) return;
+    if (!DPGet(layer, &DPCornerCurveKey)) DPSet(layer, &DPCornerCurveKey, layer.cornerCurve ?: kCACornerCurveCircular);
+    layer.cornerCurve = kCACornerCurveContinuous;
+}
+
+// Dia 1.61 rounds each tab pane again inside the page, which would show through a square page corner. Dia 1.62 rounds only the panes.
+static void DPEachPaneClip(NSView *view, Class pane, void (^block)(NSView *, CALayer *)) {
+    for (NSView *sub in view.subviews) {
+        if (![sub isKindOfClass:pane]) {
+            DPEachPaneClip(sub, pane, block);
+            continue;
+        }
+        for (NSView *clip in sub.subviews)
+            if (clip.layer.masksToBounds && (clip.layer.cornerRadius > 0 || DPLayerHasSavedRadius(clip.layer))) {
+                block(sub, clip.layer);
+                break;
+            }
+    }
+}
+
+static BOOL DPInsidePaneFrame(NSView *view, NSView *stop) {
+    Class pane = objc_getClass(DPDiaPaneFrame);
+    for (NSView *v = view; v && v != stop; v = v.superview)
+        if (pane && [v isKindOfClass:pane]) return YES;
+    return NO;
+}
+
+static void DPRestorePaneCorners(CALayer *clip) {
+    NSNumber *dia = DPGet(clip, &DPPaneCornersKey);
+    if (!dia) return;
+    DPSet(clip, &DPPaneCornersKey, nil);
+    DPRestoreCornerCurve(clip);
+    DPClearCornerRadii(clip);
+    if (clip.mask) clip.mask = nil;
+    if (clip.maskedCorners != dia.unsignedIntegerValue) clip.maskedCorners = dia.unsignedIntegerValue;
+}
+
+// Dia 1.62 rounds each pane of a split on its own, so each squares only the corners it shares with the page's edges.
+static void DPSquarePaneCorners(NSView *container, CGFloat left, CGFloat right, BOOL restore) {
+    Class pane = objc_getClass(DPDiaPaneFrame);
+    NSView *content = DPRoundedContent(container);
+    if (!pane || !content) return;
+    NSView *root = DPInsidePaneFrame(content, container) ? container : content;
+    CGFloat width = NSWidth(container.bounds);
+    DPEachPaneClip(root, pane, ^(NSView *frame, CALayer *clip) {
+        NSRect rect = [frame convertRect:frame.bounds toView:container];
+        CGFloat l = !restore && NSMinX(rect) <= 0.5 ? left : 0, r = !restore && NSMaxX(rect) >= width - 0.5 ? right : 0;
+        if (l == 0 && r == 0) return DPRestorePaneCorners(clip);
+        DPUseContinuousCurve(clip);
+        if (!DPGet(clip, &DPPaneCornersKey)) DPSet(clip, &DPPaneCornersKey, @(clip.maskedCorners));
+        DPMaskCorners(container, clip, l, r);
+    });
+    // A split also shows Dia 1.62's platter behind its panes; square it on the sides Dia rounded.
+    Class platterCls = objc_getClass(DPDiaWorkspacePlatter), dropCls = objc_getClass(DPDiaDropContainer);
+    if (!platterCls || !dropCls) return;
+    NSView *drop = [container.superview isKindOfClass:dropCls]
+        ? container.superview
+        : DPFindView(container, ^BOOL(NSView *v) { return [v isKindOfClass:dropCls]; });
+    for (NSView *platter in drop.subviews) {
+        CALayer *layer = platter.layer;
+        if (![platter isKindOfClass:platterCls] || !layer.masksToBounds) continue;
+        if (restore || platter.hidden || (left == 0 && right == 0)) {
+            DPRestorePaneCorners(layer);
+            continue;
+        }
+        NSNumber *saved = DPGet(layer, &DPPaneCornersKey);
+        CACornerMask diaMask = saved ? saved.unsignedIntegerValue : layer.maskedCorners;
+        if (!saved) DPSet(layer, &DPPaneCornersKey, @(diaMask));
+        DPUseContinuousCurve(layer);
+        CGFloat pl = (diaMask & DPLeftCorners) ? left : 1, pr = (diaMask & DPRightCorners) ? right : 1;
+        DPMaskCorners(container, layer, pl, pr);
+    }
+}
+
 static void DPRestoreSquareCorners(NSView *container, CALayer *layer) {
     DPSet(container, &DPCornersTouchedKey, nil);
     DPWithoutAnimation(^{
@@ -193,6 +278,7 @@ static void DPRestoreSquareCorners(NSView *container, CALayer *layer) {
         DPClearCornerRadii(layer);
         if (layer.mask) layer.mask = nil;
         if (layer.maskedCorners != (DPLeftCorners | DPRightCorners)) layer.maskedCorners = DPLeftCorners | DPRightCorners;
+        DPSquarePaneCorners(container, 0, 0, YES);
         for (NSView *sub in container.subviews)
             for (CALayer *sublayer in sub.layer.sublayers) {
                 DPRestorePath(DPShapeOf(sublayer), &DPPathKey, @"path");
@@ -236,12 +322,6 @@ void DPRoundCornerControls(NSView *container) {
     });
 }
 
-static void DPUseContinuousCurve(CALayer *layer) {
-    if (!layer || layer.cornerCurve == kCACornerCurveContinuous) return;
-    if (!DPGet(layer, &DPCornerCurveKey)) DPSet(layer, &DPCornerCurveKey, layer.cornerCurve ?: kCACornerCurveCircular);
-    layer.cornerCurve = kCACornerCurveContinuous;
-}
-
 void DPApplySquareCorners(NSView *container) {
     BOOL active = DPEdgeToEdgeActive();
     if (!active && !DPGet(container, &DPCornersTouchedKey)) return;
@@ -250,10 +330,13 @@ void DPApplySquareCorners(NSView *container) {
     if (!layer) return;
     if (!active) return DPRestoreSquareCorners(container, layer);
     DPSet(container, &DPCornersTouchedKey, @YES);
+    // Dia 1.62's page layer is one pane's clip, which DPSquarePaneCorners masks along with the other panes' by their own edges.
+    BOOL paneIsContent = DPInsidePaneFrame(DPRoundedContent(container), container);
     DPWithoutAnimation(^{
         DPUseContinuousCurve(layer);
         DPUseContinuousCurve(DPChatCard(container).layer);
-        DPMaskCorners(container, layer, left, right);
+        if (!paneIsContent) DPMaskCorners(container, layer, left, right);
+        DPSquarePaneCorners(container, left, right, NO);
         DPReshapePaths(container, base, grow, left, right);
     });
     DPRoundCornerControls(container);
@@ -285,12 +368,32 @@ CAAnimation *DPReshapeDiaAnimation(CALayer *layer, CAAnimation *animation) {
     return reshaped;
 }
 
+// The clips that round the page's left and right edges. One layer unless a Dia 1.62 split clips each pane on its own.
+void DPEdgeClips(NSView *container, CALayer **left, CALayer **right) {
+    NSView *content = DPRoundedContent(container);
+    Class pane = objc_getClass(DPDiaPaneFrame);
+    __block CALayer *first = content.layer, *last = content.layer;
+    if (pane && content) {
+        NSRect own = [content convertRect:content.bounds toView:container];
+        __block CGFloat minX = NSMinX(own), maxX = NSMaxX(own);
+        NSView *root = DPInsidePaneFrame(content, container) ? container : content;
+        DPEachPaneClip(root, pane, ^(NSView *frame, CALayer *clip) {
+            NSRect rect = [frame convertRect:frame.bounds toView:container];
+            if (NSMinX(rect) < minX - 0.5) first = clip, minX = NSMinX(rect);
+            if (NSMaxX(rect) > maxX + 0.5) last = clip, maxX = NSMaxX(rect);
+        });
+    }
+    *left = first;
+    *right = last;
+}
+
 static NSString *DPVerifySquareCorners(DPPatch *patch) {
     for (NSView *container in DPFindViews(DPDiaContentContainer)) {
-        CALayer *layer = DPRoundedContent(container).layer;
-        if (!layer) return @"no rounded web content found";
+        if (!DPRoundedContent(container).layer) return @"no rounded web content found";
         if (!DPSidebarPage(container)) continue;
         BOOL square = (patch->on && DPEdgeToEdgeAmount(container) > 0.5) || (!DPBesideSidebar(container) && DPEdgeToEdge.on && DPFullScreen(container));
+        CALayer *layer = nil, *unused = nil;
+        DPEdgeClips(container, &layer, &unused);
         if (DPCornersRound(layer, NO) == square) return square ? @"corners by the sidebar are round" : @"corners by the sidebar are square";
     }
     return nil;

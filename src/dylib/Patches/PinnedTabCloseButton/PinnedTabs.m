@@ -28,24 +28,28 @@ void DPRelayoutTabContents(void) {
     for (NSView *content in views) content.needsLayout = YES;
 }
 
-// Dia 1.62 gives each row one coalesced content view, whose controller keeps each page's own controller in paneControllers.
-id DPPageController(NSView *content) {
-    id controller = DPViewModelDelegate(content);
-    if (!controller || DPIvar(controller, "attributesController")) return controller;
+static id DPPaneController(id controller) {
+    if (!controller || !DPIvar(controller, "paneControllers")) return nil;
     id panes = DPSwiftValue(controller, @"paneControllers");
-    if (![panes isKindOfClass:NSDictionary.class] || [panes count] != 1) return nil;
-    return DPSwiftValue([panes allValues].firstObject, @"controller");
+    NSArray *values = [panes isKindOfClass:NSDictionary.class] ? [panes allValues]
+                    : ([panes isKindOfClass:NSArray.class] ? panes : nil);
+    if (values.count != 1) return nil;
+    id entry = values.firstObject;
+    return DPSwiftValue(entry, @"controller") ?: entry;
 }
 
-NSUInteger DPTabPageCount(NSView *tab) {
-    NSUInteger views = [DPSwiftValue(tab, @"contentViews") count];
-    return views ?: DPCoalescedPageIDs(tab).count;
+BOOL DPIsSinglePaneContent(NSView *tab, NSView *content) {
+    __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(content);
+    if (DPIvar(controller, "paneControllers")) return DPPaneController(controller) != nil;
+    return [DPSwiftValue(tab, @"contentViews") count] == 1;
 }
 
 // Swift enum tags set top bits; only a web page's attributes pass.
 id DPAttributes(NSView *content) {
-    __attribute__((objc_precise_lifetime)) id controller = DPPageController(content);
-    void **slot = DPIvar(controller, "attributesController");
+    __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(content);
+    __attribute__((objc_precise_lifetime)) id owner = DPIvar(controller, "attributesController") ? controller : DPPaneController(controller);
+    if (DPIsKind(owner, DPDiaTabPageAttributes)) return owner;
+    void **slot = DPIvar(owner, "attributesController");
     uintptr_t raw = slot ? (uintptr_t)*slot : 0;
     if (!raw || (raw & 0xF000000000000007)) return nil;
     id attributes = (__bridge id)(void *)raw;

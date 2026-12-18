@@ -135,7 +135,7 @@ build/discard-tab-tracking: tests/discard-tab-tracking.m src/dylib/Patches/Disca
 build/group-tabs: tests/group-tabs.m $(GROUP_TABS) $(O_MESSAGES) $(addprefix src/dylib/Patches/TidyTabs/,Action.m Run.m Run.h TidyTabs.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/group-tabs.m $(GROUP_TABS) $(O_MESSAGES)
 
-build/mouse-back-forward: tests/mouse-back-forward.m src/dylib/Patches/MouseBackForward/MouseBackForward.m $(O_HOOK) $(wildcard src/dylib/StdPatch/*.h) | build
+build/mouse-back-forward: tests/mouse-back-forward.m tweaks/MouseBackForward/MouseBackForward.m $(O_HOOK) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/mouse-back-forward.m $(O_HOOK)
 
 SPLIT := src/dylib/Patches/SplitClientHello
@@ -147,11 +147,6 @@ build/split-client-hello: tests/split-client-hello.m $(wildcard $(SPLIT)/Split.[
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework Foundation -o $@ \
 		tests/split-client-hello.m $(SPLIT)/Split.m $(SPLIT)/Write.m
 
-build/vertical-tab-glow: tests/vertical-tab-glow.m $(wildcard src/dylib/Patches/HideVerticalTabGlow/*.[hm]) | build
-	clang $(CFLAGS) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ $<
-
-build/peek-cursor: tests/peek-cursor.m src/dylib/Patches/Peek/Cursor.m src/dylib/Patches/Peek/Peek.h src/dylib/StdPatch/Hook.m $(wildcard src/dylib/StdPatch/*.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
 
 build/link-key: tests/link-key.m src/dylib/Patches/LittleDia/LinkKey.m src/dylib/Patches/LittleDia/LittleDia.h $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ tests/link-key.m src/dylib/Patches/LittleDia/LinkKey.m
@@ -211,7 +206,7 @@ build/little-dia-route: tests/little-dia-route.m src/dylib/Patches/LittleDia/Rou
 build/chat-card: tests/chat-card.m src/dylib/Patches/EdgeToEdge/ChatCard.m src/dylib/Patches/EdgeToEdge/EdgeToEdge.h $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/chat-card.m $(O_VIEWS)
 
-EDGE_TO_EDGE_SAN := $(call OBJSAN,$(wildcard src/dylib/Patches/EdgeToEdge/*.m))
+EDGE_TO_EDGE_SAN := $(call OBJSAN,$(wildcard src/dylib/Patches/EdgeToEdge/*.m) src/dylib/Patches/WindowControlsInSidebar/CornerGap.m)
 
 build/edge-to-edge-fullscreen: tests/edge-to-edge-fullscreen.m $(EDGE_TO_EDGE_SAN) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/edge-to-edge-fullscreen.m $(EDGE_TO_EDGE_SAN) $(S_HOOK) $(S_VIEWS)
@@ -263,6 +258,9 @@ check: check-turn-off-ai-rows
 build/hide-chat-button: tests/hide-chat-button.m src/dylib/Patches/HideChatButton/HideChatButton.m src/dylib/Patches/TurnOffAI/TurnOffAI.m src/dylib/Patches/TurnOffAI/TurnOffAI.h src/dylib/StdPatch/Hide.m src/dylib/StdPatch/HideHosts.m $(O_HOOK) $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/hide-chat-button.m $(O_HOOK) $(O_VIEWS)
 
+build/class-lookup: tests/class-lookup.m $(O_HOOK) $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) -Isrc/dylib -framework AppKit -o $@ tests/class-lookup.m $(O_HOOK) $(O_VIEWS)
+
 CHAT_MODEL := src/dylib/Patches/DiaChatModel
 AGENT_TRANSPORT := $(addprefix src/dylib/Patches/AgentTransport/,AgentRelay.m AgentSocket.m AgentFilters.m AgentFrames.m AgentWriter.m)
 CHAT_MODEL_OBJS := $(call OBJSAN,$(CHAT_MODEL)/DiaChatModel.m $(CHAT_MODEL)/Fallback.m $(CHAT_MODEL)/AgentRequest.m $(AGENT_TRANSPORT)) $(S_HOOK)
@@ -311,9 +309,9 @@ check-hide-setup-suggestions: build/hide-setup-suggestions
 check: check-hide-setup-suggestions
 .PHONY: check-hide-setup-suggestions
 
-LAUNCH_FLAGS := src/dylib/Patches/LaunchFlags/Parse.m src/dylib/Patches/LaunchFlags/LaunchFlags.m src/dylib/Patches/LaunchFlags/Rows.m
+LAUNCH_FLAGS := tweaks/LaunchFlags/Parse.m tweaks/LaunchFlags/LaunchFlags.m tweaks/LaunchFlags/Rows.m
 
-build/launch-flags: tests/launch-flags.m src/dylib/StdPatch/Extensions.m $(LAUNCH_FLAGS) src/dylib/Patches/LaunchFlags/LaunchFlags.h src/dylib/Settings/Controls.m src/dylib/Settings/Settings.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+build/launch-flags: tests/launch-flags.m src/dylib/StdPatch/Extensions.m $(LAUNCH_FLAGS) tweaks/LaunchFlags/LaunchFlags.h src/dylib/Settings/Controls.m src/dylib/Settings/Settings.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/launch-flags.m $(S_HOOK) $(S_VIEWS)
 
 build/command-bar-swap: tests/command-bar-swap.m src/dylib/Patches/CommandBar/CommandBarSwap.m src/dylib/Patches/CommandBar/HideTabButton.m src/dylib/Patches/CommandBar/HideTabRows.m src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
@@ -322,8 +320,8 @@ build/command-bar-swap: tests/command-bar-swap.m src/dylib/Patches/CommandBar/Co
 build/command-bar-spare: tests/command-bar-spare.m tests/runloop.h src/dylib/Patches/CommandBar/CommandBarSpare.m src/dylib/Patches/CommandBar/CommandBarSpareMaker.m src/dylib/Patches/CommandBar/HideTab.m src/dylib/Patches/CommandBar/HideTabButton.m $(S_BARTABS) src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h src/dylib/Patches/CommandBar/Tabs.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/command-bar-spare.m $(S_BARTABS) $(S_HOOK) $(S_VIEWS)
 
-build/command-bar-lifecycle: tests/command-bar-lifecycle.m src/dylib/Patches/CommandBar/CommandBar.m $(S_BARTABS) src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h src/dylib/Patches/CommandBar/Tabs.h src/dylib/Patches/CommandBar/AutoPip.h src/dylib/Patches/CompactCommandBar/CompactCommandBar.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/command-bar-lifecycle.m $(S_BARTABS) $(S_HOOK) $(S_VIEWS)
+build/command-bar-lifecycle: tests/command-bar-lifecycle.m src/dylib/StdPatch/Shortcut.m src/dylib/Patches/CommandBar/CommandBar.m $(S_BARTABS) src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h src/dylib/Patches/CommandBar/Tabs.h src/dylib/Patches/CommandBar/AutoPip.h src/dylib/Patches/CompactCommandBar/CompactCommandBar.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/command-bar-lifecycle.m src/dylib/StdPatch/Shortcut.m $(S_BARTABS) $(S_HOOK) $(S_VIEWS)
 
 SIDEBAR_GRAIN_DIR := src/dylib/Patches/SidebarGrain
 SIDEBAR_GRAIN := $(call OBJ,$(addprefix $(SIDEBAR_GRAIN_DIR)/,GrainView.m GrainAppearance.m GrainMaterial.m TextureMaterial.m TexturePatterns.m GrainSettings.m GrainControls.m GrainHosts.m GrainMenu.m) \
@@ -350,7 +348,7 @@ build/diapatch-tests: tests/diapatch.m $(wildcard src/diapatch/*.[hm]) | build
 build/ai-history-search: tests/ai-history-search.m src/dylib/Patches/AIHistorySearch/AIHistorySearch.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ tests/ai-history-search.m
 
-build/open-sidebar-instantly: tests/open-sidebar-instantly.m src/dylib/Patches/OpenSidebarInstantly/OpenSidebarInstantly.m $(wildcard src/dylib/StdPatch/*.h) | build
+build/open-sidebar-instantly: tests/open-sidebar-instantly.m tweaks/OpenSidebarInstantly/OpenSidebarInstantly.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ tests/open-sidebar-instantly.m
 
 build/native-messaging: tests/native-messaging.m src/dylib/StdPatch/Hosts.m src/dylib/Patches/Passkeys/Passkeys.m src/dylib/Patches/ICloudPasswords/ICloudPasswords.m src/dylib/Patches/Bitwarden/Bitwarden.m src/dylib/Patches/ProtonPass/ProtonPass.m src/dylib/Patches/OnePassword/OnePassword.m src/diapatch/PasswordsHost.m $(wildcard src/dylib/StdPatch/*.h src/diapatch/Passwords*.h $(PASSKEYS)/*) $(ICP_PRELUDE) | build
@@ -388,22 +386,10 @@ build/app-icon-tile: tests/app-icon-tile.m src/dylib/Patches/AppIcon/DockTile.m 
 build/app-icon-signing: tests/app-icon-signing.m $(addprefix src/diapatch/,AppIcon.m IconCatalog.m TweakPrefs.m AppIcon.h IconCatalog.h TweakPrefs.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc -framework Foundation -framework CoreGraphics -framework Security -o $@ tests/app-icon-signing.m $(addprefix src/diapatch/,AppIcon.m IconCatalog.m TweakPrefs.m)
 
-PEEK_LIFE := $(addprefix src/dylib/Patches/Peek/,Peek.h Glow.m Tab.m Selection.m Motion.m Keys.m Visibility.m Chat.m ChatContext.m Card.m Pages.m Handoff.m Zoom.m DragLinks.m)
-build/peek-lifecycle: tests/peek-lifecycle.m src/dylib/Patches/HideToolbar/ProgressLine.m src/dylib/Patches/HideToolbar/GlowPhase.h src/dylib/Patches/Peek/ToolbarRules.m $(PEEK_LIFE) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-lifecycle.m $(S_HOOK) $(S_VIEWS)
-
-PEEK_TABS := $(addprefix src/dylib/Patches/Peek/,Peek.h Controls.m Address.m Find.m Tab.m Selection.m Motion.m Keys.m Visibility.m Chat.m ChatContext.m Card.m Pages.m Handoff.m Zoom.m)
-build/peek-tabs: tests/peek-tabs.m $(PEEK_TABS) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-tabs.m $(S_HOOK) $(S_VIEWS)
-
-PEEK_CHAT := $(addprefix src/dylib/Patches/Peek/,Peek.h Chat.m ChatContext.m Keys.m Visibility.m Selection.m Card.m Pages.m Handoff.m Motion.m Tab.m)
-build/peek-chat: tests/peek-chat.m $(PEEK_CHAT) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-chat.m $(S_HOOK) $(S_VIEWS)
-
-PEEK_ANIMATION := $(call OBJSAN,src/dylib/StdPatch/Hint.m src/dylib/Settings/Controls.m src/dylib/Patches/Peek/Motion.m src/dylib/Patches/Peek/Settings.m \
+PEEK_ANIMATION := $(call OBJSAN,src/dylib/StdPatch/Hint.m src/dylib/Settings/Controls.m src/dylib/Patches/NativePeek/NativePeek.m \
 	$(wildcard src/dylib/Patches/PeekAnimation/*.m)) $(S_HOOK) $(S_VIEWS)
 
-build/peek-animation: tests/peek-animation.m tests/peek-classes.h tests/runloop.h tests/watchdog.h $(PEEK_ANIMATION) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/PeekAnimation/*.h src/dylib/Settings/Settings.h) | build
+build/peek-animation: tests/peek-animation.m tests/peek-classes.h tests/runloop.h tests/watchdog.h $(PEEK_ANIMATION) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/NativePeek/NativePeek.h src/dylib/Patches/PeekAnimation/*.h src/dylib/Settings/Settings.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-animation.m $(PEEK_ANIMATION)
 
 check-peek-animation: build/peek-animation
@@ -412,9 +398,9 @@ check-peek-animation: build/peek-animation
 check: check-peek-animation
 .PHONY: check-peek-animation
 
-PEEK_NATIVE_CHAT := $(addprefix src/dylib/Patches/Peek/,Peek.h Chat.m ChatContext.m Keys.m Visibility.m Selection.m Card.m Pages.m Handoff.m Motion.m Tab.m) \
+PEEK_NATIVE_CHAT := $(addprefix src/dylib/Patches/NativePeek/,NativePeek.h NativePeek.m) \
 	$(addprefix src/dylib/Patches/PeekAnimation/,PeekAnimation.h Host.m) $(addprefix src/dylib/Patches/PeekChat/,PeekChat.h PeekChat.m) \
-	$(addprefix src/dylib/Patches/PeekTabIndicator/,PeekTabIndicator.h PeekTabIndicator.m) $(addprefix src/dylib/Patches/PeekPreload/,PeekPreload.h PeekPreload.m)
+	$(addprefix src/dylib/Patches/PeekPreload/,PeekPreload.h PeekPreload.m)
 
 build/peek-native-chat: tests/peek-native-chat.m tests/peek-classes.h $(PEEK_NATIVE_CHAT) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-native-chat.m $(S_HOOK) $(S_VIEWS)
@@ -425,9 +411,9 @@ check-peek-native-chat: build/peek-native-chat
 check: check-peek-native-chat
 .PHONY: check-peek-native-chat
 
-PEEK_NATIVE_PRELOAD := $(call OBJSAN,src/dylib/Patches/Peek/Peek.m src/dylib/Patches/PeekAnimation/Host.m) $(S_HOOK) $(S_VIEWS)
+PEEK_NATIVE_PRELOAD := $(call OBJSAN,src/dylib/Patches/PeekAnimation/Host.m) $(S_HOOK) $(S_VIEWS)
 
-build/peek-native-preload: tests/peek-native-preload.m tests/peek-classes.h tests/runloop.h $(PEEK_NATIVE_PRELOAD) $(addprefix src/dylib/Patches/,Peek/Pages.m PeekPreload/PeekPreload.m PeekPreload/PeekPreload.h) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/PeekAnimation/*.h) | build
+build/peek-native-preload: tests/peek-native-preload.m tests/peek-classes.h tests/runloop.h $(PEEK_NATIVE_PRELOAD) $(addprefix src/dylib/Patches/,NativePeek/NativePeek.m PeekPreload/PeekPreload.m PeekPreload/PeekPreload.h) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/NativePeek/NativePeek.h src/dylib/Patches/PeekAnimation/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-native-preload.m $(PEEK_NATIVE_PRELOAD)
 
 check-peek-native-preload: build/peek-native-preload
@@ -436,7 +422,7 @@ check-peek-native-preload: build/peek-native-preload
 check: check-peek-native-preload
 .PHONY: check-peek-native-preload
 
-build/peek-drag-links: tests/peek-drag-links.m tests/peek-classes.h tests/runloop.h src/dylib/Patches/Peek/DragLinks.m src/dylib/Patches/Peek/PinnedLinks.m $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/PeekAnimation/*.h) | build
+build/peek-drag-links: tests/peek-drag-links.m tests/peek-classes.h tests/runloop.h src/dylib/Patches/PeekDragLinks/PeekDragLinks.m src/dylib/Patches/PeekDragLinks/PeekDragLinks.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/NativePeek/NativePeek.h src/dylib/Patches/PeekAnimation/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-drag-links.m $(S_HOOK) $(S_VIEWS)
 
 check-peek-drag-links: build/peek-drag-links
@@ -444,17 +430,6 @@ check-peek-drag-links: build/peek-drag-links
 
 check: check-peek-drag-links
 .PHONY: check-peek-drag-links
-
-PEEK_TAB_INDICATOR := $(call OBJSAN,src/dylib/Patches/Peek/Tab.m src/dylib/Patches/PeekAnimation/Host.m src/dylib/Patches/PeekTabIndicator/PeekTabIndicator.m) $(S_HOOK) $(S_VIEWS)
-
-build/peek-tab-indicator: tests/peek-tab-indicator.m tests/peek-classes.h $(PEEK_TAB_INDICATOR) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/PeekAnimation/*.h src/dylib/Patches/PeekTabIndicator/*.h) | build
-	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/peek-tab-indicator.m $(PEEK_TAB_INDICATOR)
-
-check-peek-tab-indicator: build/peek-tab-indicator
-	$(call CLEAN_PLIST,com.diapatches.peek-tab-indicator-test.%s,build/peek-tab-indicator)
-
-check: check-peek-tab-indicator
-.PHONY: check-peek-tab-indicator
 
 HIDE_TOOLBAR_OFF := $(addprefix $(HIDE_TOOLBAR_DIR)/,HideToolbar.h HideToolbar.m Layout.m Hover.m Permission.m KeepBookmarks.m PlainTab.m ProgressLine.m ProgressColors.m LoadingProgress.m) src/dylib/Patches/PeekURLBar/PeekURLBar.h
 build/hide-toolbar-off: tests/hide-toolbar-off.m $(HIDE_TOOLBAR_OFF) $(O_HOOK) $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
@@ -464,7 +439,7 @@ HIDE_TOOLBAR_FOCUS := $(addprefix $(HIDE_TOOLBAR_DIR)/,HideToolbar.h HideToolbar
 build/hide-toolbar-focus-bookmarks: tests/hide-toolbar-focus-bookmarks.m $(HIDE_TOOLBAR_FOCUS) $(O_HOOK) $(O_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/hide-toolbar-focus-bookmarks.m $(O_HOOK) $(O_VIEWS)
 
-WINDOW_PATCHES := $(call OBJSAN,src/dylib/Patches/WindowCorners/WindowCorners.m src/dylib/Patches/WindowMaterial/WindowMaterial.m src/dylib/Patches/PrivateWindowTheme/PrivateWindowTheme.m src/dylib/Patches/HideTrafficLights/HideTrafficLights.m src/dylib/Patches/CompactCommandBar/CompactCommandBar.m src/dylib/Patches/CompactCommandBar/Layout.m src/dylib/Patches/CompactCommandBar/NewTab.m src/dylib/Patches/CommandBar/HideTabParked.m src/dylib/Patches/CommandBar/HideTabLayout.m)
+WINDOW_PATCHES := $(call OBJSAN,src/dylib/Patches/WindowCorners/WindowCorners.m src/dylib/Patches/WindowMaterial/WindowMaterial.m tweaks/PrivateWindowTheme/PrivateWindowTheme.m src/dylib/Patches/HideTrafficLights/HideTrafficLights.m src/dylib/Patches/WindowControlsInSidebar/CornerGap.m src/dylib/Patches/WindowControlsInSidebar/WindowControlsInSidebar.m src/dylib/Patches/HideSidebarButton/HideSidebarButton.m src/dylib/Patches/CompactCommandBar/CompactCommandBar.m src/dylib/Patches/CompactCommandBar/Layout.m src/dylib/Patches/CompactCommandBar/NewTab.m src/dylib/Patches/CommandBar/HideTabParked.m src/dylib/Patches/CommandBar/HideTabLayout.m)
 build/window-patches: tests/window-patches.m $(WINDOW_PATCHES) src/dylib/Patches/DragWindowFromPage/DragWindowFromPage.m $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/CompactCommandBar/*.h src/dylib/Patches/CommandBar/HideTab.h src/dylib/Patches/EdgeToEdge/EdgeToEdge.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/window-patches.m $(WINDOW_PATCHES) $(S_HOOK) $(S_VIEWS)
 
@@ -475,7 +450,17 @@ check-zoom-on-double-click: build/zoom-on-double-click
 	build/zoom-on-double-click
 
 check: check-zoom-on-double-click
-.PHONY: check-zoom-on-double-click
+
+HIDE_SIDEBAR_BUTTON := $(call OBJSAN,src/dylib/Patches/HideSidebarButton/HideSidebarButton.m src/dylib/Patches/WindowControlsInSidebar/CornerGap.m) $(S_HOOK) $(S_VIEWS)
+
+build/hide-sidebar-button: tests/hide-sidebar-button.m $(HIDE_SIDEBAR_BUTTON) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/WindowControlsInSidebar/CornerGap.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/hide-sidebar-button.m $(HIDE_SIDEBAR_BUTTON)
+
+check-hide-sidebar-button: build/hide-sidebar-button
+	build/hide-sidebar-button
+
+check: check-hide-sidebar-button
+.PHONY: check-zoom-on-double-click check-hide-sidebar-button
 
 build/full-screen-in-place: tests/full-screen-in-place.m src/dylib/Patches/FullScreenInPlace/FullScreenInPlace.m $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/full-screen-in-place.m $(S_HOOK) $(S_VIEWS)
@@ -497,6 +482,9 @@ build/sidebar-navigation: tests/sidebar-navigation.m src/dylib/Patches/SidebarNa
 
 build/instant-profile-switch: tests/instant-profile-switch.m src/dylib/Patches/InstantProfileSwitch/InstantProfileSwitch.m src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ $<
+
+build/pinned-tab-minus-button: tests/pinned-tab-minus-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabMinusButton.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
 
 build/pinned-split-close: tests/pinned-split-close.m src/dylib/Patches/PinnedSplitClose/PinnedSplitClose.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/Patches/CommandBar/Tabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
@@ -546,11 +534,11 @@ $(eval $(call DIA_160_TEST,unload-tab,$(UNLOAD_TAB)))
 $(eval $(call DIA_160_TEST,peek-animation,$(PEEK_ANIMATION)))
 $(eval $(call DIA_160_TEST,peek-native-chat,$(S_HOOK) $(S_VIEWS)))
 $(eval $(call DIA_160_TEST,peek-native-preload,$(PEEK_NATIVE_PRELOAD)))
-$(eval $(call DIA_160_TEST,peek-tab-indicator,$(PEEK_TAB_INDICATOR)))
+$(eval $(call DIA_160_TEST,peek-drag-links,$(S_HOOK) $(S_VIEWS)))
 $(eval $(call DIA_160_CHECK,peek-animation,com.diapatches.peek-animation.%s,))
 $(eval $(call DIA_160_CHECK,peek-native-chat,com.diapatches.peek-native-chat-test-dia160,DIATWEAKS_DOMAIN=com.diapatches.peek-native-chat-test-dia160))
 $(eval $(call DIA_160_CHECK,peek-native-preload,com.diapatches.peek-native-preload-test-dia160,DIATWEAKS_DOMAIN=com.diapatches.peek-native-preload-test-dia160))
-$(eval $(call DIA_160_CHECK,peek-tab-indicator,com.diapatches.peek-tab-indicator-test.%s,))
+$(eval $(call DIA_160_CHECK,peek-drag-links,com.diapatches.peek-drag-links.%s,))
 
 # Dia 1.61 made four Peek host view ivars lazy and renamed expanded to isExpanded.
 define DIA_161_TEST
@@ -569,11 +557,16 @@ endef
 $(eval $(call DIA_161_TEST,peek-animation,$(PEEK_ANIMATION)))
 $(eval $(call DIA_161_TEST,peek-native-chat,$(S_HOOK) $(S_VIEWS)))
 $(eval $(call DIA_161_TEST,peek-native-preload,$(PEEK_NATIVE_PRELOAD)))
-$(eval $(call DIA_161_TEST,peek-tab-indicator,$(PEEK_TAB_INDICATOR)))
+$(eval $(call DIA_161_TEST,peek-drag-links,$(S_HOOK) $(S_VIEWS)))
 $(eval $(call DIA_161_CHECK,peek-animation,com.diapatches.peek-animation.%s,))
 $(eval $(call DIA_161_CHECK,peek-native-chat,com.diapatches.peek-native-chat-test-dia161,DIATWEAKS_DOMAIN=com.diapatches.peek-native-chat-test-dia161))
 $(eval $(call DIA_161_CHECK,peek-native-preload,com.diapatches.peek-native-preload-test-dia161,DIATWEAKS_DOMAIN=com.diapatches.peek-native-preload-test-dia161))
-$(eval $(call DIA_161_CHECK,peek-tab-indicator,com.diapatches.peek-tab-indicator-test.%s,))
+$(eval $(call DIA_161_CHECK,peek-drag-links,com.diapatches.peek-drag-links.%s,))
+
+PROFILE_EMOJI := $(call OBJSAN,src/dylib/Patches/ProfileEmoji/ProfileEmoji.m) $(S_HOOK) $(S_VIEWS)
+
+build/profile-emoji: tests/profile-emoji.m $(PROFILE_EMOJI) $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/profile-emoji.m $(PROFILE_EMOJI)
 
 PROFILE_COLOR_PICKER := $(call OBJSAN,$(wildcard src/dylib/Patches/ProfileColorPicker/*.m)) $(S_HOOK) $(S_VIEWS)
 
@@ -584,7 +577,7 @@ HISTORICAL_REGRESSIONS := $(call OBJSAN,src/dylib/Patches/CompactTabRows/Compact
 	src/dylib/Patches/PullRequestRepo/PullRequestRepo.m src/dylib/Patches/PullRequestRepo/Subtitle.m src/dylib/Patches/PullRequestRepo/Rows.m) \
 	$(S_HOOK) $(S_VIEWS)
 
-build/historical-regressions: tests/historical-regressions.m tests/watchdog.h tests/runloop.h src/dylib/Patches/PinTabShortcut/PinTabShortcut.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/Peek/Toolbar.m src/dylib/Patches/Peek/ToolbarRules.m src/dylib/Patches/LittleDia/Over.m src/dylib/Patches/LittleDia/Stack.m $(HISTORICAL_REGRESSIONS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/Peek.h src/dylib/Patches/LittleDia/LittleDia.h src/dylib/Patches/HideToolbar/HideToolbar.h src/dylib/Patches/CompactTabRows/CompactTabRows.h src/dylib/Patches/PullRequestRepo/PullRequestRepo.h) | build
+build/historical-regressions: tests/historical-regressions.m tests/watchdog.h tests/runloop.h src/dylib/Patches/PinTabShortcut/PinTabShortcut.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/LittleDia/Over.m src/dylib/Patches/LittleDia/Stack.m $(HISTORICAL_REGRESSIONS) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/LittleDia/LittleDia.h src/dylib/Patches/HideToolbar/HideToolbar.h src/dylib/Patches/CompactTabRows/CompactTabRows.h src/dylib/Patches/PullRequestRepo/PullRequestRepo.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/historical-regressions.m $(HISTORICAL_REGRESSIONS)
 
 # DiaPatches' constructor skips helper processes, so the suite runs as one and loads the patch table itself.
@@ -602,15 +595,14 @@ build/abi-kvc-kvo-swift.o: src/dylib/Commands/GroupTabs/Selection.swift tests/ab
 
 ABI_KVC_KVO := $(S_HOOK) $(S_VIEWS) $(S_BARTABS) \
 	$(call OBJSAN,src/dylib/Patches/LittleDia/Profile.m src/dylib/Patches/SkipAccount/Code.m \
-	src/dylib/Patches/Peek/Address.m src/dylib/Patches/Peek/CopyURL.m src/dylib/Patches/Peek/Toolbar.m \
-	src/dylib/Patches/Peek/ToolbarRules.m src/dylib/Patches/Peek/ChatContext.m src/dylib/Patches/Peek/Peek.m src/dylib/Patches/Peek/PinnedLinks.m \
+	src/dylib/Patches/NativePeek/NativePeek.m \
 	src/dylib/Settings/Preview.m)
 
-build/abi-kvc-kvo: tests/abi-kvc-kvo.m tests/watchdog.h tests/runloop.h build/abi-kvc-kvo-swift.o $(ABI_KVC_KVO) src/dylib/Patches/ExtensionsShortcut/ExtensionsShortcut.m src/dylib/Patches/HideHistorySuggestions/HideHistorySuggestions.m $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Peek/*.h src/dylib/Patches/LittleDia/*.h src/dylib/Patches/CommandBar/*.h src/dylib/Patches/SkipAccount/*.h src/dylib/Settings/*.h) | build
+build/abi-kvc-kvo: tests/abi-kvc-kvo.m tests/watchdog.h tests/runloop.h build/abi-kvc-kvo-swift.o $(ABI_KVC_KVO) src/dylib/Patches/ExtensionsShortcut/ExtensionsShortcut.m src/dylib/Patches/HideHistorySuggestions/HideHistorySuggestions.m $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/NativePeek/*.h src/dylib/Patches/LittleDia/*.h src/dylib/Patches/CommandBar/*.h src/dylib/Patches/SkipAccount/*.h src/dylib/Settings/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo \
 		-L$(SWIFT_LIB) -Wl,-rpath,/usr/lib/swift -o $@ tests/abi-kvc-kvo.m $(ABI_KVC_KVO) build/abi-kvc-kvo-swift.o
 
-VIEW_REUSE_LAYOUT := $(call OBJSAN,$(wildcard src/dylib/Patches/EdgeToEdge/*.m) src/dylib/Patches/WindowCorners/WindowCorners.m \
+VIEW_REUSE_LAYOUT := $(call OBJSAN,$(wildcard src/dylib/Patches/EdgeToEdge/*.m) src/dylib/Patches/WindowControlsInSidebar/CornerGap.m src/dylib/Patches/WindowCorners/WindowCorners.m \
 	src/dylib/Patches/WindowMaterial/WindowMaterial.m src/dylib/Patches/PullRequestRepo/PullRequestRepo.m \
 	src/dylib/Patches/PullRequestRepo/Subtitle.m src/dylib/Patches/PullRequestRepo/Rows.m \
 	src/dylib/Patches/CompactTabRows/CompactTabRows.m src/dylib/Patches/CollapsePinned/CollapsePinned.m \
@@ -623,8 +615,7 @@ VIEW_REUSE_LAYOUT := $(call OBJSAN,$(wildcard src/dylib/Patches/EdgeToEdge/*.m) 
 	src/dylib/Patches/LittleDia/Over.m src/dylib/Patches/LittleDia/Bar.m src/dylib/Patches/LittleDia/Address.m \
 	src/dylib/Patches/TurnOffAI/TurnOffAI.m src/dylib/Patches/TurnOffAI/Rows.m \
 	src/dylib/Patches/HideSetupSuggestions/HideSetupSuggestions.m \
-	src/dylib/Patches/HideToolbar/PlainTab.m src/dylib/Patches/HideToolbar/ProgressLine.m \
-	$(wildcard src/dylib/Patches/HideVerticalTabGlow/*.m)) \
+	src/dylib/Patches/HideToolbar/PlainTab.m src/dylib/Patches/HideToolbar/ProgressLine.m) \
 	$(S_TIDY_RUN) $(S_HOOK) $(S_VIEWS)
 
 build/view-reuse-layout: tests/view-reuse-layout.m tests/watchdog.h $(VIEW_REUSE_LAYOUT) $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/HideSetupSuggestions/*.h) | build
@@ -644,11 +635,13 @@ COMBINATORIAL := $(S_HOOK) $(S_VIEWS) $(S_APP) $(S_MESSAGES) $(S_BARTABS) \
 	src/dylib/Patches/HideTrialButton/HideTrialButton.m src/dylib/Patches/HideSetupSuggestions/HideSetupSuggestions.m \
 	src/dylib/Patches/HideDefaultBrowserBanner/HideDefaultBrowserBanner.m \
 	src/dylib/Patches/TurnOffAI/TurnOffAI.m src/dylib/Patches/TurnOffAI/Rows.m \
-	src/dylib/Patches/HideTrafficLights/HideTrafficLights.m src/dylib/Patches/CompactSidebarHeader/CompactSidebarHeader.m \
-	src/dylib/Patches/WindowCorners/WindowCorners.m \
+	src/dylib/Patches/HideTrafficLights/HideTrafficLights.m src/dylib/Patches/WindowControlsInSidebar/CornerGap.m src/dylib/Patches/WindowControlsInSidebar/WindowControlsInSidebar.m \
+	src/dylib/Patches/HideSidebarButton/HideSidebarButton.m \
+	src/dylib/Patches/CompactSidebarHeader/CompactSidebarHeader.m \
+	src/dylib/Patches/WindowCorners/WindowCorners.m src/dylib/Patches/KeepFullScreenPreview/KeepFullScreenPreview.m \
 	$(wildcard src/dylib/Patches/EdgeToEdge/*.m) \
 	$(wildcard src/dylib/Patches/ProfileColorPicker/*.m) \
-	src/dylib/Patches/PrivateWindowTheme/PrivateWindowTheme.m \
+	tweaks/PrivateWindowTheme/PrivateWindowTheme.m \
 	src/dylib/Patches/WindowMaterial/WindowMaterial.m src/dylib/Patches/TranslucentSidebar/TranslucentSidebar.m \
 	src/dylib/Patches/HidePinnedTabBorder/HidePinnedTabBorder.m src/dylib/Patches/HideTabGroupBackground/HideTabGroupBackground.m \
 	src/dylib/Patches/UnloadTab/UnloadTab.m src/dylib/Patches/UnloadTab/Pages.m src/dylib/Patches/UnloadTab/Recent.m \
@@ -658,14 +651,11 @@ COMBINATORIAL := $(S_HOOK) $(S_VIEWS) $(S_APP) $(S_MESSAGES) $(S_BARTABS) \
 	src/dylib/Patches/CommandBar/HideTabLayout.m \
 	src/dylib/Patches/LittleDia/LinkMenu.m src/dylib/Patches/LittleDia/Options.m src/dylib/Patches/LittleDia/Launcher.m \
 	src/dylib/Patches/PinnedCmdClick/PinnedCmdClick.m \
-	src/dylib/Patches/Peek/Peek.m src/dylib/Patches/Peek/Card.m src/dylib/Patches/Peek/Pages.m \
-	src/dylib/Patches/Peek/Keys.m src/dylib/Patches/Peek/Chat.m src/dylib/Patches/Peek/ChatContext.m \
-	src/dylib/Patches/Peek/Visibility.m src/dylib/Patches/Peek/Motion.m src/dylib/Patches/Peek/Selection.m \
-	src/dylib/Patches/Peek/Handoff.m \
-	src/dylib/Patches/Peek/Tab.m src/dylib/Patches/Peek/Zoom.m \
+	src/dylib/Patches/NativePeek/NativePeek.m \
 	$(wildcard src/dylib/Patches/PeekAnimation/*.m) src/dylib/Patches/PeekChat/PeekChat.m \
-	src/dylib/Patches/PeekPreload/PeekPreload.m src/dylib/Patches/PeekTabIndicator/PeekTabIndicator.m \
+	src/dylib/Patches/PeekPreload/PeekPreload.m \
 	src/dylib/Patches/PeekURLBar/PeekURLBar.m \
+	src/dylib/Patches/PeekDragLinks/PeekDragLinks.m \
 	$(LAUNCH_FLAGS) src/dylib/Patches/SplitClientHello/SplitClientHello.m \
 	src/dylib/Patches/SplitClientHello/Split.m src/dylib/Patches/SplitClientHello/Write.m src/dylib/Patches/SplitClientHello/Send.m \
 	$(LOCAL_CORE))
@@ -702,9 +692,9 @@ check-config-portability: build/config-portability
 check: check-config-portability
 .PHONY: check-config-portability
 
-DELETE_PROFILE_OBJS := $(call OBJSAN,$(wildcard src/dylib/Patches/DeleteProfileMenu/*.m)) $(S_HOOK) $(S_VIEWS) $(S_APP)
+DELETE_PROFILE_OBJS := $(call OBJSAN,$(wildcard tweaks/DeleteProfileMenu/*.m)) $(S_HOOK) $(S_VIEWS) $(S_APP)
 
-build/delete-profile-menu: tests/delete-profile-menu.m $(DELETE_PROFILE_OBJS) $(wildcard src/dylib/Patches/DeleteProfileMenu/*.h src/dylib/StdPatch/*.h) | build
+build/delete-profile-menu: tests/delete-profile-menu.m $(DELETE_PROFILE_OBJS) $(wildcard tweaks/DeleteProfileMenu/*.h src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/delete-profile-menu.m $(DELETE_PROFILE_OBJS)
 
 check-delete-profile-menu: build/delete-profile-menu
@@ -713,7 +703,7 @@ check-delete-profile-menu: build/delete-profile-menu
 check: check-delete-profile-menu
 .PHONY: check-delete-profile-menu
 
-check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/vertical-tab-glow build/split-client-hello build/split-client-mode build/discard-row-panes build/discard-tab-tracking build/discard-contents build/discard-policy build/color-new-tab-groups build/peek-cursor build/link-key build/peek-tabs build/peek-chat build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-tile build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/peek-lifecycle build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json
+check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-bridge-pin-progress build/sync-bridge-snapshot build/sync-bridge-socket build/group-tabs build/mouse-back-forward build/split-client-hello build/split-client-mode build/discard-row-panes build/discard-tab-tracking build/discard-contents build/discard-policy build/color-new-tab-groups build/link-key build/safe-mode build/pause build/hook-table build/updates-runtime build/settings-preview build/runtime-guards build/tidy-tabs build/drag-offset build/small-tab-shape build/toolbar-permission build/launch-flags build/little-dia-stack build/little-dia-profile build/little-dia-over build/little-dia-focus build/tracking build/hide-toolbar-settle build/command-bar-swap build/command-bar-spare build/tab-titles build/show-address-field build/destination-toggle-engine-name build/hide-chat-button build/hide-connect-app-prompt build/hide-peek-url-bar build/hide-ntp-prompts build/open-sidebar-instantly build/ai-history-search build/native-messaging build/diapatch-passkeys build/passkeys-origin build/app-icon-tile build/app-icon-signing build/little-dia-route build/little-dia-tab-links build/little-dia-tab-links-dia160 build/chat-card build/hide-toolbar-off build/hide-toolbar-focus-bookmarks build/little-dia-launcher build/pinned-cmd-click build/command-bar-lifecycle build/window-patches build/pinned-tab-close-button build/pinned-folder-close-button build/sidebar-navigation build/instant-profile-switch build/pinned-split-close build/sidebar-tab-bugs build/unload-tab build/unload-tab-dia160 build/profile-color-picker build/historical-regressions build/abi-kvc-kvo build/view-reuse-layout build/combinatorial-stability build/local-tweaks build/patches.json build/class-lookup build/pinned-tab-minus-button build/profile-emoji
 	tests/tweaks-update
 	build/diapatch-tests
 	build/sync-bridge-journal
@@ -723,7 +713,6 @@ check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-
 	build/group-tabs
 	build/tidy-tabs
 	build/mouse-back-forward
-	build/vertical-tab-glow
 	build/split-client-hello
 	build/split-client-mode
 	build/discard-row-panes
@@ -731,11 +720,7 @@ check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-
 	build/discard-contents
 	build/discard-policy
 	build/color-new-tab-groups
-	build/peek-cursor
 	build/link-key
-	build/peek-lifecycle
-	build/peek-tabs
-	build/peek-chat
 	build/safe-mode
 	build/pause
 	build/hook-table
@@ -767,6 +752,7 @@ check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-
 	build/show-address-field
 	build/destination-toggle-engine-name
 	build/hide-chat-button
+	build/class-lookup
 	build/hide-connect-app-prompt
 	build/hide-peek-url-bar
 	build/hide-ntp-prompts
@@ -782,11 +768,13 @@ check: build/diapatch build/diapatch-tests build/sync-bridge-journal build/sync-
 	build/pinned-folder-close-button
 	build/sidebar-navigation
 	build/instant-profile-switch
+	build/pinned-tab-minus-button
 	build/pinned-split-close
 	build/sidebar-tab-bugs
 	build/unload-tab
 	build/unload-tab-dia160
 	$(call CLEAN_PLIST,com.diapatches.profile-color-picker.%s,build/profile-color-picker)
+	$(call CLEAN_PLIST,com.diapatches.profile-emoji.%s,build/profile-emoji)
 	build/historical-regressions
 	build/abi-kvc-kvo
 	$(call CLEAN_PLIST,com.diapatches.view-reuse-layout.%s,build/view-reuse-layout)

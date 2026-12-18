@@ -191,7 +191,7 @@ pub fn import(env: &Env, ui: &Ui, path: Option<PathBuf>, replace: bool) -> Resul
     let (manifest, name, plan) = load(env, ui, path)?;
     let _lock = lock::acquire(env, ui)?;
     let prefs = Prefs::new(&env.domain);
-    announce(ui, &manifest, &plan);
+    announce(ui, &plan);
     let prepared = Prepared::new(&manifest, &prefs, &plan, replace);
     if prepared.is_empty() {
         ui.done(format!("Already matches {name}: nothing to change."));
@@ -216,15 +216,12 @@ fn load(env: &Env, ui: &Ui, path: Option<PathBuf>) -> Result<(Manifest, String, 
     Ok((manifest, name, plan))
 }
 
-fn announce(ui: &Ui, manifest: &Manifest, plan: &Plan) {
+fn announce(ui: &Ui, plan: &Plan) {
     for warning in &plan.warnings {
         ui.warn(warning);
     }
     if !plan.unknown.is_empty() {
         ui.warn(format!("Skipped unknown keys: {}", plan.unknown.join(", ")));
-    }
-    if plan.sets_launch_flags(manifest) {
-        ui.warn("This file sets Launch Flags, which open Dia with extra options. Only import launch flags from someone you trust.");
     }
 }
 
@@ -397,7 +394,7 @@ fn preview(env: &Env, ui: &Ui, path: PathBuf, replace: bool) -> Result<()> {
     let (manifest, name, plan) = load(env, ui, Some(path))?;
     let _lock = lock::acquire(env, ui)?;
     let prefs = Prefs::new(&env.domain);
-    announce(ui, &manifest, &plan);
+    announce(ui, &plan);
     let prepared = Prepared::new(&manifest, &prefs, &plan, replace);
     if prepared.is_empty() {
         ui.done(format!("Already matches {name}: nothing to change."));
@@ -451,24 +448,6 @@ fn read_text(path: &Path, name: &str) -> Result<String> {
 }
 
 impl Plan {
-    /// Launch Flags run an arbitrary-args path, so an import that sets them needs a warning.
-    fn sets_launch_flags(&self, manifest: &Manifest) -> bool {
-        let on = manifest
-            .index("launchFlags")
-            .is_some_and(|index| self.tweaks.get(&index) == Some(&true));
-        let args = self
-            .settings
-            .get("launchFlagsArgs")
-            .and_then(Value::as_str)
-            .is_some_and(|text| {
-                text.lines().any(|line| {
-                    let line = line.trim();
-                    !line.is_empty() && !line.starts_with('#')
-                })
-            });
-        on || args
-    }
-
     fn parse(manifest: &Manifest, text: &str, name: &str) -> Result<Self> {
         let top = match serde_json::from_str(text) {
             Ok(Value::Object(top)) => top,

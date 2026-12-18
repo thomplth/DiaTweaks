@@ -740,6 +740,16 @@ BOOL DPLocalBuildMain(NSArray<NSString *> *arguments) {
     if ([action isEqual:@"doctor"]) return DPLocalDoctor();
     if ([action isEqual:@"available"] || [action isEqual:@"catalog"]) return DPLocalPrintAvailable();
     if ([action isEqual:@"install"]) return DPLocalInstallNamed(rest);
+    if ([action isEqual:@"adopt"]) {
+        NSArray<NSString *> *adopted = nil;
+        NSString *error = nil;
+        if (!DPLocalAdopt(&adopted, &error)) {
+            fprintf(stderr, "%s\n", error.UTF8String);
+            return NO;
+        }
+        for (NSString *title in adopted) printf("Moved %s to your local tweaks.\n", title.UTF8String);
+        return YES;
+    }
     NSString *unreadable = DPLocalUnreadable();
     if (unreadable) {
         fprintf(stderr, "%s\n", unreadable.UTF8String);

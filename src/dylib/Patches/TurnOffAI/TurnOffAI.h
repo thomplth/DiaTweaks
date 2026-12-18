@@ -1,6 +1,6 @@
 #import "StdPatch/Hide.h"
 
-extern DPPatch DPTurnOffAI;
+extern DPPatch DPTurnOffAI, DPHideCommandBarChat;
 
 BOOL DPIsAITitle(NSString *title);
 

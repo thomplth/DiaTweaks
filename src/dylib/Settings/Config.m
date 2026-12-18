@@ -22,7 +22,6 @@ typedef enum { DPKeyChoice, DPKeyShortcut, DPKeySetting } DPKeyType;
 @interface DPConfigPreview ()
 @property (nonatomic) NSUInteger changes, resets;
 @property (nonatomic) NSArray<NSString *> *unknownKeys, *warnings;
-@property (nonatomic) BOOL setsLaunchFlags;
 @end
 
 @implementation DPConfigPreview
@@ -32,7 +31,6 @@ typedef enum { DPKeyChoice, DPKeyShortcut, DPKeySetting } DPKeyType;
 @interface DPConfigChanges : NSObject
 @property (nonatomic) NSMutableDictionary<NSString *, id> *writes;
 @property (nonatomic) NSMutableArray<NSString *> *unknownKeys, *warnings;
-@property (nonatomic) BOOL setsLaunchFlags;
 @end
 
 @implementation DPConfigChanges
@@ -67,15 +65,6 @@ static NSString *DPFlagsText(id value) {
         [lines addObject:[NSString stringWithFormat:@"\"%@\"", escaped]];
     }
     return [lines componentsJoinedByString:@"\n"];
-}
-
-// Comment-only text sets nothing, so it needs no trust warning.
-static BOOL DPMentionsFlags(NSString *text) {
-    for (NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
-        NSString *trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-        if (trimmed.length && ![trimmed hasPrefix:@"#"]) return YES;
-    }
-    return NO;
 }
 
 static NSDictionary<NSString *, DPPortableKey *> *DPPortableKeys(void) {
@@ -210,13 +199,6 @@ static NSDictionary *DPSection(NSDictionary *root, NSString *name, NSMutableArra
     return @{};
 }
 
-static BOOL DPSetsLaunchFlags(NSDictionary<NSString *, id> *writes) {
-    DPPatch *flags = DPPatchNamed(@"launchFlags");
-    if (flags && DPFlagValue(writes[flags->key], NO)) return YES;
-    NSString *text = DPFlagsText(writes[DPLaunchFlagsArgs]);
-    return text.length ? DPMentionsFlags(text) : NO;
-}
-
 // Reads and checks a file once, so the preview and the import can't disagree about it.
 static DPConfigChanges *DPReadConfig(NSData *data, NSError **error) {
     id root = data.length && data.length <= DPConfigMaxBytes ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
@@ -258,7 +240,6 @@ static DPConfigChanges *DPReadConfig(NSData *data, NSError **error) {
     changes.writes = writes;
     changes.unknownKeys = unknown;
     changes.warnings = warnings;
-    changes.setsLaunchFlags = DPSetsLaunchFlags(writes);
     return changes;
 }
 
@@ -296,7 +277,6 @@ DPConfigPreview *DPPreviewConfigData(NSData *data, BOOL replace, NSError **error
     DPConfigPreview *preview = [DPConfigPreview new];
     preview.unknownKeys = changes.unknownKeys;
     preview.warnings = changes.warnings;
-    preview.setsLaunchFlags = changes.setsLaunchFlags;
     [changes.writes enumerateKeysAndObjectsUsingBlock:^(NSString *key, id wanted, BOOL *stop) {
         BOOL matches = patches[key] ? DPStoredOn(patches[key].pointerValue) == [wanted boolValue] : DPStoredValueMatches(keys[key], wanted);
         preview.changes += !matches;
@@ -318,7 +298,6 @@ DPConfigImport *DPImportConfigData(NSData *data, BOOL replace, NSError **error) 
     NSMutableDictionary<NSString *, NSNumber *> *wasOn = [NSMutableDictionary new];
     for (NSString *key in patches)
         if (((DPPatch *)patches[key].pointerValue)->relaunch) wasOn[key] = @(DPStoredOn(patches[key].pointerValue));
-    NSString *argsBefore = DPFlagsText([defaults objectForKey:DPLaunchFlagsArgs]) ?: @"";
 
     DPConfigImport *result = [DPConfigImport new];
     NSMutableSet<NSValue *> *tuned = [NSMutableSet new];
@@ -350,9 +329,6 @@ DPConfigImport *DPImportConfigData(NSData *data, BOOL replace, NSError **error) 
         DPPatch *patch = patches[key].pointerValue;
         if (DPStoredOn(patch) != wasOn[key].boolValue) [relaunch addObject:patch->title];
     }
-    DPPatch *flags = DPPatchNamed(@"launchFlags");
-    NSString *argsAfter = DPFlagsText([defaults objectForKey:DPLaunchFlagsArgs]) ?: @"";
-    if (flags && DPStoredOn(flags) && ![argsAfter isEqual:argsBefore] && ![relaunch containsObject:flags->title]) [relaunch addObject:flags->title];
     result.appliedCount = writes.count;
     result.unknownKeys = changes.unknownKeys;
     result.warnings = changes.warnings;

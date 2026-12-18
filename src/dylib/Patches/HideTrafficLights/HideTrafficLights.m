@@ -1,10 +1,29 @@
 #import "StdPatch/Hide.h"
+#import "Patches/WindowControlsInSidebar/CornerGap.h"
 
 extern DPPatch DPHideTrafficLights;
 static const CGFloat DPPinnedTabsInset = 6;
 static char DPLightsKey, DPStackFrameKey;
 
 static BOOL DPIsTrafficLights(NSView *view) { return DPIsKind(view, DPDiaTrafficLights); }
+
+// A stack re-adds a view leaving NotVisible on top of its siblings.
+static NSComparisonResult DPStackOrder(__kindof NSView *a, __kindof NSView *b, void *context) {
+    NSArray *order = (__bridge NSArray *)context;
+    NSUInteger i = [order indexOfObjectIdenticalTo:a], j = [order indexOfObjectIdenticalTo:b];
+    return i < j ? NSOrderedAscending : i > j ? NSOrderedDescending : NSOrderedSame;
+}
+
+static void DPRestoreStackOrder(NSStackView *stack) {
+    NSArray *order = stack.views;
+    NSUInteger last = 0;
+    for (NSView *sub in stack.subviews) {
+        NSUInteger index = [order indexOfObjectIdenticalTo:sub];
+        if (index == NSNotFound) continue;
+        if (index < last) return [stack sortSubviewsUsingFunction:DPStackOrder context:(__bridge void *)order];
+        last = index;
+    }
+}
 
 static NSRect DPLaidOutStack(NSView *stack) { return [DPDiaValue(stack, &DPStackFrameKey, @(stack.frame)) rectValue]; }
 
@@ -21,9 +40,14 @@ static void DPSidebarHeader_layout(NSView *self, SEL _cmd) {
     }
     // Writing a priority the stack already has re-invalidates its layout, so only write a new one.
     NSStackViewVisibilityPriority priority = DPHideTrafficLights.on ? NSStackViewVisibilityPriorityNotVisible : NSStackViewVisibilityPriorityMustHold;
-    if ([stack visibilityPriorityForView:held.firstObject] != priority) [stack setVisibilityPriority:priority forView:held.firstObject];
+    if ([stack visibilityPriorityForView:held.firstObject] != priority) {
+        [stack setVisibilityPriority:priority forView:held.firstObject];
+        // Dia sizes the corner only when the window lays out.
+        if (DPIsCornerHeader(self)) DPRelayoutCorner(self);
+    }
     DPCallOriginal(DPSidebarHeader_layout, self);
     if (!DPHideTrafficLights.on) {
+        DPRestoreStackOrder(stack);
         NSRect laidOut = DPLaidOutStack(stack);
         if (DPGet(stack, &DPStackFrameKey) && !NSEqualRects(stack.frame, laidOut)) stack.frame = laidOut;
         DPSet(stack, &DPStackFrameKey, nil);
@@ -40,7 +64,10 @@ static void DPSidebarHeader_layout(NSView *self, SEL _cmd) {
     if (!NSEqualRects(stack.frame, frame)) stack.frame = frame;
 }
 
-static void DPInstallHideTrafficLights(void) { DPHook(DPDiaSidebarHeader, @selector(layout), (IMP)DPSidebarHeader_layout); }
+static void DPInstallHideTrafficLights(void) {
+    DPHook(DPDiaSidebarHeader, @selector(layout), (IMP)DPSidebarHeader_layout);
+    DPInstallCornerGap();
+}
 
 static NSString *DPVerifyHideTrafficLights(DPPatch *patch) {
     NSString *problem = DPVerifyHides(patch);
@@ -56,7 +83,7 @@ static NSString *DPVerifyHideTrafficLights(DPPatch *patch) {
         if (fabs(NSMinX(stack.frame) - left) > 0.5) return patch->on ? @"profile button isn't in line with the pinned tabs" : @"profile button moved";
         if (fabs(NSMaxX(stack.frame) - NSMaxX(laidOut)) > 0.5) return @"header buttons moved";
     }
-    return nil;
+    return patch->on ? DPVerifyCornerGap() : nil;
 }
 
 DP_PATCH(DPHideTrafficLights) {

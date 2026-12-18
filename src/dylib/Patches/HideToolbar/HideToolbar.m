@@ -12,6 +12,10 @@ static NSView *DPToolbar_hitTest(NSView *self, SEL _cmd, NSPoint point) {
     return hidden ? nil : DPCallOriginal(DPToolbar_hitTest, self, point);
 }
 
+static NSView *DPCorner_hitTest(NSView *self, SEL _cmd, NSPoint point) {
+    return DPToolbarCornerFaded(self) ? nil : DPCallOriginal(DPCorner_hitTest, self, point);
+}
+
 static void DPPane_layout(NSView *self, SEL _cmd) {
     DPCallOriginal(DPPane_layout, self);
     [DPPanes addObject:self];
@@ -23,6 +27,7 @@ static void DPInstallHideToolbar(void) {
     DPHook(DPDiaContentPane, @selector(layout), (IMP)DPPane_layout);
     DPHook(DPDiaToolbar, @selector(hitTest:), (IMP)DPToolbar_hitTest);
     DPHook(DPDiaBookmarksBar, @selector(hitTest:), (IMP)DPToolbar_hitTest);
+    DPHook(DPDiaSidebarCorner, @selector(hitTest:), (IMP)DPCorner_hitTest);
     DPInstallToolbarHeaderHook();
     DPInstallToolbarPermissionReveal();
 }
@@ -65,8 +70,17 @@ static NSString *DPVerifyHideToolbar(DPPatch *patch) {
         DPToolbarHover *hover = [DPToolbarHover forPane:pane];
         if (hover.progress > 0 || hover.inPlaceProgress > 0) continue;
         BOOL peek = DPHidePeekURLBar.on && DPPaneInPeek(pane);
-        NSString *problem = DPVerifyToolbarHidden(pane, bar, (patch->on || peek) && !DPToolbarHasPermissionRequest(hover));
+        BOOL hidden = (patch->on || peek) && !DPToolbarHasPermissionRequest(hover);
+        NSString *problem = DPVerifyToolbarHidden(pane, bar, hidden);
         if (problem) return problem;
+        NSView *corner = DPToolbarCorner(pane.window);
+        if (!corner || !DPCornerFollowsToolbar(corner, bar)) continue;
+        if (hidden && patch->on && !peek) {
+            if (corner.alphaValue > 0.01) return @"window buttons still show over the hidden toolbar";
+            if ([corner hitTest:NSMakePoint(NSMidX(corner.frame), NSMidY(corner.frame))]) return @"window buttons still take clicks over the hidden toolbar";
+        } else if (!patch->on && fabs(corner.alphaValue - 1) > 0.01) {
+            return @"window buttons stay faded";
+        }
     }
     if (patch->on) {
         for (NSView *header in DPFindViews(DPDiaSidebarHeader)) {

@@ -186,7 +186,6 @@ static NSString *DPTally(NSUInteger count, NSString *noun) {
 - (void)addNotes:(DPConfigPreview *)preview to:(NSMutableArray<NSString *> *)lines {
     [lines addObjectsFromArray:preview.warnings];
     if (preview.unknownKeys.count) [lines addObject:[@"Skipped what this version doesn’t know: " stringByAppendingFormat:@"%@.", [preview.unknownKeys componentsJoinedByString:@", "]]];
-    if (preview.setsLaunchFlags) [lines addObject:@"Launch Flags opens Dia with extra options. Only import launch flags from someone you trust."];
 }
 
 - (void)alreadyMatches:(DPConfigPreview *)preview {

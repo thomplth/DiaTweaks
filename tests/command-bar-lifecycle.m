@@ -6,6 +6,8 @@
 #import "Patches/KeepWindowsActive/KeepWindowsActive.m"
 #import "runloop.h"
 DPLaunchMode DPCurrentLaunch;
+DPPatch *const *DPPatches;
+NSUInteger DPPatchCount;
 BOOL DPPaused;
 NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
 
@@ -384,6 +386,7 @@ static NSEvent *DPTyped(NSWindow *window, NSString *chars, NSEventModifierFlags 
 }
 
 static int failures;
+NSPoint DPSpotlightTopLeft(NSRect window, NSRect screen, CGFloat width, CGFloat collapsedHeight, CGFloat height);
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } } while (0)
 
 static void DPSpin(NSTimeInterval seconds) { DPDrainMainQueue(seconds); }
@@ -540,7 +543,8 @@ static void DPCheckNewTabAfterPick(Class pageCls, Class stripCls, BOOL hiding, B
     for (int round = 1; round <= 3; round++) {
         NSString *again = [NSString stringWithFormat:@"%@, ⌘T %d", what, round];
         gHandToDiaCalls = 0;
-        CHECK(DPCommandBarKey(DPKey(window, @"t", 17)) == nil && gHandToDiaCalls == 1, [@"⌘T goes on to Dia for a new tab: " stringByAppendingString:again].UTF8String);
+        NSString *letter = @[ @"t", @"е", @"τ" ][round - 1];  // English, Russian, Greek
+        CHECK(DPCommandBarKey(DPKey(window, letter, 17)) == nil && gHandToDiaCalls == 1, [@"⌘T goes on to Dia for a new tab: " stringByAppendingString:again].UTF8String);
         DPFakeTab *fresh = DPTab([NSString stringWithFormat:@"%@-new%d", name, round], @"");
         fresh.onFocus = focuses;
         [script.front.appleScriptTabs addObject:fresh];
@@ -769,6 +773,11 @@ int main(void) {
         objc_registerClassPair(stripCls);
         Class plusCls = objc_allocateClassPair(NSView.class, DPDiaTabSurfaceButton, 0);
         objc_registerClassPair(plusCls);
+        // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
+        Class barCls = objc_allocateClassPair(DPFakeCommandBarView.class, DPDiaCommandBar, 0);
+        objc_registerClassPair(barCls);
+        Class suggestionsCls = objc_allocateClassPair(DPFakeSuggestions.class, DPDiaCommandBarSuggestions, 0);
+        objc_registerClassPair(suggestionsCls);
 
         NSMenu *mainMenu = [[DPCountingMenu alloc] initWithTitle:@"Main"];
         NSMenuItem *fileRoot = [[NSMenuItem alloc] initWithTitle:@"File" action:nil keyEquivalent:@""];
@@ -1354,9 +1363,7 @@ int main(void) {
         gKeyWindow = nil;
         gHiding = NO;
 
-        Class barCls = objc_allocateClassPair(DPFakeCommandBarView.class, DPDiaCommandBar, 0);
         NSWindow *addressBarHost;
-        objc_registerClassPair(barCls);
         gChoice = @"window";
         NSView *barHost = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
         DPCommandBarOverlay *newTabBar = [[DPCommandBarOverlay alloc] initWithFrame:barHost.bounds];
@@ -1433,8 +1440,6 @@ int main(void) {
         CHECK(topB == round(NSMidY(popoverBarB.bounds) - 42),
               "a window without a bar of its own places Cmd+L from its own height, not another window's");
 
-        Class suggestionsCls = objc_allocateClassPair(DPFakeSuggestions.class, DPDiaCommandBarSuggestions, 0);
-        objc_registerClassPair(suggestionsCls);
         Class toolbarCls = objc_allocateClassPair(NSView.class, DPDiaCommandBarToolbar, 0);
         objc_registerClassPair(toolbarCls);
         for (NSString *position in @[ @"macos", @"window", @"page" ])
@@ -1572,16 +1577,26 @@ int main(void) {
         CHECK(DPGet(clicks, &DPClosedAtKey) != nil && fabs([DPGet(clicks, &DPClosedAtKey) doubleValue] - NSProcessInfo.processInfo.systemUptime) < 5,
               "Close Tab's chord stamps a close on the clock the other stamps use");
         DPSet(clicks, &DPClosedAtKey, nil);
+        gShowSpare = YES;
+        NSEvent *russianT = DPKey(clicks, @"е", 17);
+        CHECK(!DPCommandBarKey(russianT) && !DPCommandBarKey(DPKey(clicks, @"τ", 17)),
+              "Russian and Greek Command-T use the prepared bar");
+        gShowSpare = NO;
+        CHECK(!DPIsShortcut(DPKey(clicks, @"е", 14), @"New Tab") && !DPIsShortcut(DPKey(clicks, @"x", 17), @"New Tab"),
+              "a different physical key or ASCII letter stays with Dia");
+        CHECK(!DPIsShortcut(DPKey(clicks, @"", 17), @"New Tab"), "ignore keys without text");
         NSMenuItem *replaced = [fileMenu itemWithTitle:@"New Tab"];
         [fileMenu removeItem:replaced];
         [fileMenu addItemWithTitle:@"New Tab" action:@selector(newTab:) keyEquivalent:@"y"];
         CHECK(DPIsShortcut(DPKey(clicks, @"y", 16), @"New Tab") && !DPIsShortcut(DPKey(clicks, @"t", 17), @"New Tab"),
               "a menu item Dia replaces is looked up again");
+        CHECK(!DPIsShortcut(DPKey(clicks, @"е", 17), @"New Tab") && DPIsShortcut(DPKey(clicks, @"н", 16), @"New Tab"),
+              "the physical key follows a remapped New Tab shortcut");
         [fileMenu itemWithTitle:@"New Tab"].keyEquivalent = @"t";
 
         DPCommandBar.on = NO;
         DPApplyCommandBar(&DPCommandBar);
-        CHECK(DPKeyMonitor == nil, "with the bar off no key monitor runs");
+        CHECK(DPKeyMonitor == nil && DPCommandBarKey(russianT) == russianT, "with the bar off Command-T stays with Dia");
         DPCommandBar.on = YES;
         DPApplyCommandBar(&DPCommandBar);
         id monitor = DPKeyMonitor;
@@ -1855,6 +1870,17 @@ int main(void) {
         }
         DPCommandBar.on = NO;
         DPApplyCommandBar(&DPCommandBar);
+
+        // Like Spotlight: over a full-screen window it's the screen's spot; a small window off to one side keeps it centred.
+        NSRect screen = NSMakeRect(0, 0, 2560, 1415);
+        NSPoint spot = DPSpotlightTopLeft(NSMakeRect(0, 0, 2560, 1440), screen, 600, 52, 0.3);
+        CHECK(spot.x == 980 && fabs(spot.y - (1415 - (1415 - 52) * 0.3)) < 0.01, "Spotlight position over a full-screen window is the screen's");
+        spot = DPSpotlightTopLeft(NSMakeRect(1700, 100, 800, 700), screen, 600, 52, 0.3);
+        CHECK(spot.x == 1800 && fabs(spot.y - (800 - (700 - 52) * 0.3)) < 0.01, "Spotlight position stays centred over a small window to one side");
+        spot = DPSpotlightTopLeft(NSMakeRect(2200, 300, 1000, 800), screen, 600, 52, 0.3);
+        CHECK(spot.x == 2080, "Spotlight position centres over the part of a window that's on screen");
+        spot = DPSpotlightTopLeft(NSMakeRect(3000, 300, 1000, 800), screen, 600, 52, 0.3);
+        CHECK(spot.x == 3200, "Spotlight position falls back to the window when none of it is on this screen");
 
         [[[NSUserDefaults alloc] initWithSuiteName:@"com.diapatches"] removePersistentDomainForName:DPTestSuiteName()];
         if (failures) return 1;

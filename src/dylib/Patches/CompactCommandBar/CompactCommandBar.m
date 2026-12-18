@@ -41,7 +41,7 @@ void DPRememberChatLocked(BOOL locked) {
 }
 
 static BOOL DPCompacts(NSView *toolbar) {
-    return DPCompactWithChat.on || DPChatLocked(toolbar);
+    return DPHideCommandBarChat.on || DPCompactWithChat.on || DPChatLocked(toolbar);
 }
 
 static BOOL DPOnCommandBarSurface(NSView *view) {
@@ -51,15 +51,21 @@ static BOOL DPOnCommandBarSurface(NSView *view) {
 }
 
 NSView *DPCompactToolbar(NSView *commandBar) {
-    if (!DPCompactCommandBar.on) return nil;
+    if (!DPCompactsBar()) return nil;
     NSView *toolbar = DPCommandBarPart(commandBar, DPDiaCommandBarToolbar);
-    BOOL compacts = toolbar && (DPCompactWithChat.on || [DPSettingsDefaults() boolForKey:DPChatLockedKey] || DPChatLockedCached(toolbar));
+    BOOL compacts = toolbar && (DPHideCommandBarChat.on
+        || (DPCompactCommandBar.on && (DPCompactWithChat.on || [DPSettingsDefaults() boolForKey:DPChatLockedKey] || DPChatLockedCached(toolbar))));
     return compacts && DPOnCommandBarSurface(commandBar) ? toolbar : nil;
 }
 
 NSView *DPGoButton(NSView *toolbar) {
     NSStackView *stack = toolbar.subviews.firstObject;
     return [stack isKindOfClass:NSStackView.class] ? stack.views.lastObject : nil;
+}
+
+// With the chat row hidden, Go goes too: Return still submits, and the input keeps the whole line.
+NSView *DPInlineGo(NSView *toolbar) {
+    return DPHideCommandBarChat.on ? nil : DPGoButton(toolbar);
 }
 
 static char DPTrimKey;
@@ -86,22 +92,29 @@ void DPApplyCompactCommandBar(DPPatch *patch) {
         });
 }
 
-static NSString *DPVerifyCompactCommandBar(DPPatch *patch) {
+// Either tweak compacts the bar, so each is checked against what both ask for.
+NSString *DPVerifyCommandBarLayout(void) {
+    BOOL compact = DPCompactsBar();
     for (NSView *commandBar in DPFindViews(DPDiaCommandBar)) {
         NSView *toolbar = DPCommandBarPart(commandBar, DPDiaCommandBarToolbar), *go = DPGoButton(toolbar);
         NSView *input = DPCommandBarPart(commandBar, DPDiaCommandBarInput);
         if (!go || !input || !DPCompacts(toolbar) || !DPOnCommandBarSurface(commandBar)) continue;
         NSRect goFrame = [go convertRect:go.bounds toView:input.superview];
         BOOL beside = NSMinY(goFrame) < NSMaxY(input.frame) && NSMaxY(goFrame) > NSMinY(input.frame);
-        if (beside != patch->on) return patch->on ? @"Go is still under the input" : @"Go is still beside the input";
+        if (beside != compact) return compact ? @"Go is still under the input" : @"Go is still beside the input";
+        if (go.alphaValue < 0.5 != DPHideCommandBarChat.on) return DPHideCommandBarChat.on ? @"Go is still showing" : @"Go is still hidden";
         NSView *panel = commandBar.superview.superview;
         // The command bar keeps its full height while the panel is trimmed, so the cut is what the hidden rows took off it.
         CGFloat untrimmed = NSHeight(commandBar.frame) - DPHiddenSuggestionsHeight(DPCommandBarPart(commandBar, DPDiaCommandBarSuggestions));
         if (DPIsKind(panel, DPDiaAssistantPanel) && DPIsKind(panel.superview.superview, DPDiaNewTabPage)
-            && (NSHeight(panel.frame) < untrimmed - 0.5) != patch->on)
-            return patch->on ? @"new tab page keeps the empty row" : @"new tab page is still trimmed";
+            && (NSHeight(panel.frame) < untrimmed - 0.5) != compact)
+            return compact ? @"new tab page keeps the empty row" : @"new tab page is still trimmed";
     }
     return nil;
+}
+
+static NSString *DPVerifyCompactCommandBar(DPPatch *patch) {
+    return DPVerifyCommandBarLayout();
 }
 
 DP_PATCH(DPCompactCommandBar) {

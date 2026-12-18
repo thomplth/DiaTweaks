@@ -16,6 +16,7 @@ extern DPPatch DPNewTabNextToCurrent, DPCommandBarSpare;
 static NSMapTable<NSWindow *, DPSpareAttempt *> *DPSpareAttempts;
 static BOOL DPWanted = YES;
 static NSTimer *DPSpareTimer;
+static BOOL DPAppResigned;
 
 void DPWantSpare(void) { DPWanted = YES; }
 void DPNotMakingSpare(void) { [DPSpareAttempts removeAllObjects]; }
@@ -117,9 +118,12 @@ void DPParkIfSpare(DPCommandBarOverlay *overlay) {
 
 BOOL DPSparesOn(void) { return DPHiding() && DPCommandBarSpare.on && !DPNewTabNextToCurrent.on; }
 
+// DPMakeSpare does nothing while Dia isn't the active app, so the timer only runs while it is.
 void DPUpdateSpareTimer(void) {
-    if (DPSparesOn()) {
-        if (!DPSpareTimer) DPSpareTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { DPMakeSpare(); }];
+    if (DPSparesOn() && !DPAppResigned) {
+        if (DPSpareTimer) return;
+        DPSpareTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { DPMakeSpare(); }];
+        DPSpareTimer.tolerance = 0.5;
     } else {
         [DPSpareTimer invalidate];
         DPSpareTimer = nil;
@@ -165,7 +169,13 @@ static void DPInstallSpares(void) {
         if (DPSparesOn()) DPNoteTabStep(NSApp.keyWindow, DPTabStepOf(note.userInfo[@"MenuItem"]));
     }];
     DPHookClass(NSApplication.class, @selector(sendAction:to:from:), (IMP)DPTabStep_sendAction);
+    for (NSNotificationName name in @[NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification])
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            DPAppResigned = [note.name isEqualToString:NSApplicationDidResignActiveNotification];
+            DPUpdateSpareTimer();
+        }];
     DPOnLaunch(^{
+        DPAppResigned = !NSApp.isActive;
         DPUpdateSpareTimer();
         DPCloseLeftBarTabs();
     });

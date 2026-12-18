@@ -81,7 +81,7 @@ DP_PATCH(DPSkipAccount) {
     .order = 99,
     .title = @"Skip Account",
     .detail = @"Use Dia without signing in. Relaunch to apply. Hides Sign In and the Account, Morning Brief and Sync settings. Only works on a Dia that has never signed in. Chat needs an account, so pair it with Turn Off AI.",
-    .symbol = @"person.crop.circle.badge.minus person.crop.circle",
+    .symbol = @"person.crop.circle.fill.badge.minus person.crop.circle.fill",
     .tint = @"systemYellowColor",
     .section = @"App",
     .classes = DPClasses(DPDiaAppDelegate, DPDiaSettingsHeader),

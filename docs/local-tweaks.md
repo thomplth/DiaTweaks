@@ -28,7 +28,7 @@ diatweaks local add ~/Downloads/MyTweak.m
 
 ## Optional tweaks
 
-**Dia → Settings → Patches → App → Local Tweaks → Available** lists tweaks DiaTweaks keeps in [`tweaks/`](../tweaks/) instead of building them in. **Install** downloads one into your local folder, builds it and switches it on for the next launch. A tweak you had on before it moved out of the built-in list comes first, marked *Previously on*.
+**Dia → Settings → Patches → App → Local Tweaks → Available** lists tweaks DiaTweaks keeps in [`tweaks/`](../tweaks/) instead of building them in. **Install** downloads one into your local folder, builds it and switches it on for the next launch. A tweak you had on before it moved out of the built-in list is installed for you when you update, and stays on. If you remove it, it isn't installed again: it stays first in the list, marked *Previously on*.
 
 ```sh
 diatweaks local available

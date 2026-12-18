@@ -29,8 +29,25 @@ NSString *DPPRTabIDOf(NSView *view) {
     return DPMatch(@"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}", [DPSwiftValue(controller, @"tabID") description]);
 }
 
+// From 1.62 the tab's controller wraps one per pane, and those hold the live item.
+static BOOL DPWrapsPanes(id controller) { return DPIvar(controller, "paneControllers") != NULL; }
+
+static id DPOnlyPane(id controller) {
+    id panes = DPSwiftValue(controller, @"paneControllers");
+    if ([panes isKindOfClass:NSDictionary.class]) panes = [panes allValues];
+    if (![panes isKindOfClass:NSArray.class] || [panes count] != 1) return nil;
+    return DPSwiftValue([panes firstObject], @"controller") ?: [panes firstObject];
+}
+
 BOOL DPHasLiveItemState(id controller) {
     if (!controller) return YES;
+    if (DPWrapsPanes(controller)) {
+        id pane = DPOnlyPane(controller);
+        if (pane) return DPHasLiveItemState(pane);
+        // A split shows no single pull request, so only a lone pane that can't be read is a problem.
+        id panes = DPSwiftValue(controller, @"paneControllers");
+        return [panes respondsToSelector:@selector(count)] && [panes count] != 1;
+    }
     if (DPIvar(controller, "currentlyRenderedLiveItem") != NULL || [controller respondsToSelector:NSSelectorFromString(@"currentlyRenderedLiveItem")])
         return YES;
     if (DPIvar(controller, "liveItemController") == NULL && ![controller respondsToSelector:NSSelectorFromString(@"liveItemController")])
@@ -45,6 +62,7 @@ NSDictionary *DPPullRequestOf(NSView *view) {
     view = DPEnclosingView(view, DPDiaTabContentView);
     if (!view) return nil;
     id controller = DPSwiftValue(DPSwiftValue(view, @"viewModel"), @"delegate");
+    if (DPWrapsPanes(controller)) controller = DPOnlyPane(controller);
     id liveItem = DPSwiftValue(controller, @"currentlyRenderedLiveItem")
         ?: DPSwiftValue(DPSwiftValue(controller, @"liveItemController"), @"liveItem");
     NSString *item = [liveItem description];

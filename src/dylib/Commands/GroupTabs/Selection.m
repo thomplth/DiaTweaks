@@ -57,15 +57,29 @@ static void DPReadObject(id obj, NSString *key, NSSet<NSNumber *> *tracked,
     if (sid <= 0) sid = DPLongID(DPSwiftValue(obj, @"sessionId"));
     if (sid > 0 && [tracked containsObject:@(sid)]) DPAddUnique(sessions, key, @(sid));
     NSString *url = DPText(DPSwiftValue(obj, @"webContentURL")) ?: DPText(DPSwiftValue(obj, @"url"));
+    if (!url.length) url = DPText(DPSwiftValue(DPSwiftValue(DPSwiftValue(obj, @"attributesController"), @"active"), @"url"));
     if (url.length) DPAddUnique(urls, key, url);
+}
+
+// A pane's controller is the content's own in Dia 1.61 and earlier, and one of its paneControllers' in 1.62, which is read a level down.
+static void DPReadContentObjects(id content, NSString *key, NSSet<NSNumber *> *tracked,
+                                 NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *sessions,
+                                 NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *urls) {
+    id model = DPSwiftValue(content, @"viewModel");
+    id inner = DPSwiftValue(content, @"controller");
+    id objs[] = { content, DPSwiftValue(content, @"delegate"), DPSwiftValue(content, @"webContent"), model, DPSwiftValue(model, @"delegate"),
+                  inner != content ? inner : nil };
+    for (NSUInteger i = 0; i < 6; i++) DPReadObject(objs[i], key, tracked, sessions, urls);
 }
 
 static void DPReadContent(id content, NSString *key, NSSet<NSNumber *> *tracked,
                           NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *sessions,
                           NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *urls) {
-    id model = DPSwiftValue(content, @"viewModel");
-    id objs[] = { content, DPSwiftValue(content, @"delegate"), DPSwiftValue(content, @"webContent"), model, DPSwiftValue(model, @"delegate") };
-    for (NSUInteger i = 0; i < 5; i++) DPReadObject(objs[i], key, tracked, sessions, urls);
+    DPReadContentObjects(content, key, tracked, sessions, urls);
+    DPEachValue(DPSwiftValue(content, @"paneControllers"), ^(id pane) {
+        id paneController = DPSwiftValue(pane, @"controller") ?: pane;
+        if (paneController != content) DPReadContentObjects(paneController, key, tracked, sessions, urls);
+    });
 }
 
 static void DPReadTab(id tab, NSSet<NSNumber *> *tracked, NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *sessions,
@@ -73,9 +87,15 @@ static void DPReadTab(id tab, NSSet<NSNumber *> *tracked, NSMutableDictionary<NS
     NSString *key = DPIDKey(DPSwiftValue(tab, @"tabID") ?: DPSwiftValue(DPSwiftValue(tab, @"viewModel"), @"tabID"));
     if (!key.length) return;
     DPReadContent(tab, key, tracked, sessions, urls);
-    DPEachValue(DPSwiftValue(tab, @"contentControllers") ?: DPSwiftValue(tab, @"contentViews"), ^(id content) {
+    __block BOOL read = NO;
+    DPEachValue(DPSwiftValue(tab, @"contentControllers"), ^(id content) {
+        read = YES;
         DPReadContent(content, key, tracked, sessions, urls);
     });
+    // Dia 1.62 leaves contentControllers and contentViews empty and holds every pane in one coalesced controller or view.
+    if (!read) DPEachValue(DPSwiftValue(tab, @"contentViews"), ^(id content) { DPReadContent(content, key, tracked, sessions, urls); });
+    id coalesced = DPSwiftValue(tab, @"coalescedContentController") ?: DPSwiftValue(tab, @"coalescedContentView");
+    if (coalesced) DPReadContent(coalesced, key, tracked, sessions, urls);
 }
 
 static id DPSelection(NSWindow *window, NSArray *controllers) {

@@ -134,7 +134,7 @@ DP_PATCH(DPPinnedCmdClick) {
     .order = 68,
     .title = @"Open ⌘-Clicked Links as Regular Tabs",
     .detail = @"When you ⌘-click or middle-click a link in a pinned tab, open the new tab in your regular tab list instead of pinning it too.",
-    .symbol = @"pin.slash",
+    .symbol = @"pin.slash.fill",
     .tint = @"systemTealColor",
     .section = @"Sidebar & Tab Bar",
     .group = @"pinnedTabs",

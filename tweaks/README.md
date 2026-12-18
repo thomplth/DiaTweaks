@@ -14,6 +14,8 @@ scripts/make-local <Name>
 
 moves `src/dylib/Patches/<Name>` to `tweaks/<Name>`, points the Makefile and tests at the new path, then runs `make` and `scripts/check-patches`. It refuses a tweak that other built-in code imports or links to, a tweak in a Settings folder, one with Swift files, and Passkeys.
 
+Then add the tweak's key to `DPMovedOutKeys` in `src/dylib/Local/Catalog.m`. An install that had the tweak on then gets it in its local folder automatically when it updates.
+
 `scripts/make-local --builtin <Name>` moves it back.
 
 A user whose DiaTweaks still has the tweak built in never sees it listed here, and one who had it on sees it first, marked *Previously on*, with a switch that's already on once they install it.

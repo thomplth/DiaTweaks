@@ -36,16 +36,17 @@ static const DPWord DPSyncSignature[] = {
 };
 
 // The same arm inlined into the async sitePreference(for:) / eligibility(for:) coroutine, which Dia emits twice.
+// Its locals sit at offsets in the coroutine's frame that move between Dia releases, so those four offsets aren't compared.
 static const DPWord DPAsyncSignature[] = {
     {0xa940cff4, 0xffffffff},
-    {0x910982c0, 0xffffffff},
+    {0x910002c0, 0xffc003ff},  // add x0, x22, #frame
     {0xaa1403e1, 0xffffffff},
     {0xaa1303e2, 0xffffffff},
     {0x94000000, 0xfc000000},
     {0xaa0003f5, 0xffffffff},
-    {0x3dc09ac0, 0xffffffff},
-    {0x3d80c6c0, 0xffffffff},
-    {0x910c42c0, 0xffffffff},
+    {0x3dc002c0, 0xffc003ff},  // ldr q0, [x22, #frame]
+    {0x3d8002c0, 0xffc003ff},  // str q0, [x22, #frame]
+    {0x910002c0, 0xffc003ff},  // add x0, x22, #frame
     {0x94000000, 0xfc000000},
     {0xaa1703e0, 0xffffffff},
     {0x94000000, 0xfc000000},

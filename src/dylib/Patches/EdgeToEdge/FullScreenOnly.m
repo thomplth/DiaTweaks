@@ -3,9 +3,10 @@
 static NSString *DPVerifyFullScreenOnly(DPPatch *patch) {
     if (!patch->on || !DPEdgeToEdge.on || DPAnimating()) return nil;
     for (NSView *container in DPFindViews(DPDiaContentContainer)) {
-        if (DPWindowFullScreen(container.window) || DPChatCard(container)) continue;
-        NSValue *requested = DPRequestedFrame(container);
-        if (requested && !NSEqualRects(container.frame, requested.rectValue)) return @"a windowed page is still edge-to-edge";
+        NSView *subject = DPPageViewIn(container) ?: container;
+        if (DPWindowFullScreen(subject.window) || DPChatCard(subject)) continue;
+        NSValue *requested = DPRequestedFrame(subject);
+        if (requested && !NSEqualRects(subject.frame, requested.rectValue)) return @"a windowed page is still edge-to-edge";
     }
     return nil;
 }

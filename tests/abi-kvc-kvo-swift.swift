@@ -28,3 +28,21 @@ public func DPMakePureSwiftSelection(_ primary: NSString?, _ all: NSArray) -> An
 public func DPMakePureSwiftIDBox(_ raw: NSString) -> AnyObject {
     DPPureSwiftIDBox(raw as String)
 }
+
+private final class DPThrowingObjCSelection: NSObject {
+    let allSelectedTabIDs: [String]
+
+    init(_ all: [String]) {
+        self.allSelectedTabIDs = all
+    }
+
+    @objc(safeSwiftValueForKey:)
+    func safeSwiftValue(forKey key: NSString) -> Any? {
+        value(forKey: key as String)
+    }
+}
+
+@_cdecl("DPMakeThrowingObjCSelection")
+public func DPMakeThrowingObjCSelection(_ all: NSArray) -> AnyObject {
+    DPThrowingObjCSelection(all.compactMap { $0 as? String })
+}

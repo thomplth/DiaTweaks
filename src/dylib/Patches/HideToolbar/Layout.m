@@ -8,6 +8,7 @@ NSHashTable<NSView *> *DPToolbarHeaders;
 static NSHashTable *DPToolbarRowClasses;
 static char DPFrameKey, DPFillsKey, DPLittleDiaHidKey;
 static char DPToolbarButtonsKey, DPToolbarHeaderRowKey, DPToolbarHeaderRetriesKey, DPWindowHeaderAmountKey, DPWindowTabsAtTopKey;
+static char DPCornerAlphaKey;
 
 NSRect DPLaidOutFrame(NSView *view) {
     NSArray *saved = DPGet(view, &DPFrameKey);
@@ -60,6 +61,52 @@ BOOL DPTabsAtTop(NSWindow *window) {
     return YES;
 }
 
+NSView *DPToolbarCorner(NSWindow *window) {
+    return window ? DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSidebarCorner); }) : nil;
+}
+
+BOOL DPWindowSidebarDocked(NSWindow *window) {
+    return window && DPFindView(window.contentView, ^BOOL(NSView *view) {
+               return DPIsKind(view, DPDiaContentContainer) && !view.hiddenOrHasHiddenAncestor && DPBesideSidebar(view);
+           }) != nil;
+}
+
+// From 1.61 the lights sit in a corner view over the toolbar, so with the sidebar closed they fade with it.
+BOOL DPCornerFollowsToolbar(NSView *corner, NSView *bar) {
+    NSWindow *window = corner.window;
+    if (!window || !bar || bar.window != window || (window.styleMask & NSWindowStyleMaskFullScreen) || DPTabsAtTop(window) ||
+        DPWindowSidebarDocked(window))
+        return NO;
+    NSRect cornerRect = [corner convertRect:corner.bounds toView:nil], barRect = [bar convertRect:bar.bounds toView:nil];
+    return NSMinX(barRect) < NSMaxX(cornerRect) - 0.5;
+}
+
+static void DPRestoreCorner(NSView *corner) {
+    NSNumber *dia = DPGet(corner, &DPCornerAlphaKey);
+    if (!dia) return;
+    DPSet(corner, &DPCornerAlphaKey, nil);
+    if (corner.alphaValue != dia.doubleValue) corner.alphaValue = dia.doubleValue;
+    for (NSView *header in corner.subviews) header.needsLayout = YES;
+}
+
+BOOL DPToolbarCornerFaded(NSView *corner) { return DPGet(corner, &DPCornerAlphaKey) != nil && corner.alphaValue < 0.01; }
+
+static void DPFadeCorner(DPToolbarHover *hover, CGFloat alpha) {
+    NSView *corner = DPToolbarCorner(hover.pane.window);
+    if (!corner) return;
+    BOOL docked = DPWindowSidebarDocked(corner.window);
+    if (docked || DPTabsAtTop(corner.window)) return DPRestoreCorner(corner);
+    if (!DPCornerFollowsToolbar(corner, hover.bar)) return;
+    if (alpha >= 1) return DPRestoreCorner(corner);
+    NSNumber *dia = DPGet(corner, &DPCornerAlphaKey);
+    if (!dia) DPSet(corner, &DPCornerAlphaKey, dia = @(corner.alphaValue));
+    CGFloat target = alpha * dia.doubleValue;
+    if (corner.alphaValue == target) return;
+    corner.alphaValue = target;
+    // The toolbar moves as it fades, and Edge-to-Edge lines the corner's row up with it.
+    for (NSView *header in corner.subviews) header.needsLayout = YES;
+}
+
 BOOL DPKeptInPlace(NSView *pane) {
     return (DPShowToolbarWithSidebar.on && DPSidebarDocked(pane)) || (DPShowToolbarOnNewTab.on && DPShowsNewTab(pane)) ||
            (DPShowToolbarWithTopTabs.on && DPTabsAtTop(pane.window));
@@ -92,6 +139,7 @@ void DPApplyToolbarOpacity(DPToolbarHover *hover) {
     else if (DPKeepBookmarksBar.on) bookmarks = 1;
     if (hover.bar && hover.bar.alphaValue != alpha) hover.bar.alphaValue = alpha;
     if (hover.bookmarks && hover.bookmarks.alphaValue != bookmarks) hover.bookmarks.alphaValue = bookmarks;
+    DPFadeCorner(hover, alpha);
     DPRepaintTabs(hover.pane.window);
 }
 
@@ -394,6 +442,8 @@ void DPInstallToolbarHeaderHook(void) {
 void DPRelayoutPanes(void) {
     DPRelayoutViews(DPPanes);
     DPRelayoutToolbarHeaders(nil);
+    if (!DPHideToolbar.on && DPHideToolbar.progress <= 0)
+        for (NSView *corner in DPFindAllViews(DPDiaSidebarCorner)) DPRestoreCorner(corner);
 }
 
 void DPApplyRelayoutPanes(DPPatch *patch) { DPRelayoutPanes(); }

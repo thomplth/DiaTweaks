@@ -23,10 +23,53 @@ static BOOL DPSameClassName(const char *actual, const char *name) {
     return !*actual;
 }
 
+// A class that isn't there is remembered too: looking a missing Swift name up walks Swift's metadata, slow enough to
+// stall layout when a rule names a class only another Dia version has. A library loaded later can bring the class,
+// so every image load makes the remembered misses check again.
 typedef struct {
-    const char *key;
-    uint32_t images;
-} DPClassMiss;
+    const char *name;
+    _Atomic(uint32_t) images;
+} DPMissingClass;
+
+static _Atomic(uint32_t) DPImagesLoaded;
+
+static void DPImageLoaded(const struct mach_header *header, intptr_t slide) {
+    atomic_fetch_add_explicit(&DPImagesLoaded, 1, memory_order_relaxed);
+}
+
+static Class DPLookUpClass(const char *name, uint32_t hash) {
+    enum { DPMissingSlots = 512 };
+    static _Atomic(DPMissingClass *) missing[DPMissingSlots];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ _dyld_register_func_for_add_image(DPImageLoaded); });
+    uint32_t images = atomic_load_explicit(&DPImagesLoaded, memory_order_relaxed);
+    _Atomic(DPMissingClass *) *slot = NULL;
+    DPMissingClass *entry = NULL;
+    for (uint32_t probe = 0; probe < DPMissingSlots; probe++) {
+        _Atomic(DPMissingClass *) *candidate = &missing[(hash + probe) % DPMissingSlots];
+        DPMissingClass *found = atomic_load_explicit(candidate, memory_order_acquire);
+        if (found && strcmp(found->name, name)) continue;
+        slot = candidate;
+        entry = found;
+        break;
+    }
+    if (entry && atomic_load_explicit(&entry->images, memory_order_relaxed) == images) return Nil;
+    Class cls = objc_getClass(name);
+    if (cls) return cls;
+    if (entry) {
+        atomic_store_explicit(&entry->images, images, memory_order_relaxed);
+    } else if (slot) {
+        DPMissingClass *made = malloc(sizeof *made);
+        made->name = strdup(name);
+        atomic_init(&made->images, images);
+        DPMissingClass *empty = NULL;
+        if (!atomic_compare_exchange_strong_explicit(slot, &empty, made, memory_order_release, memory_order_relaxed)) {
+            free((void *)made->name);
+            free(made);
+        }
+    }
+    return Nil;
+}
 
 // Hot hooks look Dia's classes up by name on every call; the slot is only a hint, checked against the class's own name.
 // Missing dotted Swift names fall into libswiftCore's full binary metadata scan on every objc_getClass call, so cache
@@ -39,53 +82,9 @@ Class DPClassNamed(const char *name) {
     _Atomic(void *) *slot = &cache[hash & 255];
     Class cls = (__bridge Class)atomic_load_explicit(slot, memory_order_relaxed);
     if (cls && DPSameClassName(class_getName(cls), name)) return cls;
-
-    static BOOL cacheMisses;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cacheMisses = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.dia"]
-            || getenv("DIAPATCH_CACHE_CLASS_MISSES") != NULL;
-    });
-    static os_unfair_lock missLock = OS_UNFAIR_LOCK_INIT;
-    static DPClassMiss misses[128];
-    uint32_t images = 0;
-    if (cacheMisses) {
-        images = _dyld_image_count();
-        os_unfair_lock_lock(&missLock);
-        uint32_t idx = hash & 127u;
-        for (uint32_t probe = 0; probe < 128; probe++) {
-            DPClassMiss *entry = &misses[(idx + probe) & 127u];
-            if (!entry->key) break;
-            if (!strcmp(entry->key, name)) {
-                if (entry->images == images) {
-                    os_unfair_lock_unlock(&missLock);
-                    return Nil;
-                }
-                break;
-            }
-        }
-        os_unfair_lock_unlock(&missLock);
-    }
-
-    cls = objc_getClass(name);
-    if (cls) {
-        atomic_store_explicit(slot, (__bridge void *)cls, memory_order_relaxed);
-        return cls;
-    }
-    if (cacheMisses) {
-        os_unfair_lock_lock(&missLock);
-        uint32_t idx = hash & 127u;
-        for (uint32_t probe = 0; probe < 128; probe++) {
-            DPClassMiss *entry = &misses[(idx + probe) & 127u];
-            if (!entry->key || !strcmp(entry->key, name)) {
-                if (!entry->key) entry->key = strdup(name);
-                entry->images = images;
-                break;
-            }
-        }
-        os_unfair_lock_unlock(&missLock);
-    }
-    return Nil;
+    cls = DPLookUpClass(name, hash);
+    if (cls) atomic_store_explicit(slot, (__bridge void *)cls, memory_order_relaxed);
+    return cls;
 }
 
 NSView *DPFindView(NSView *root, BOOL (^match)(NSView *)) {
@@ -215,7 +214,8 @@ void *DPIvar(id object, const char *name) {
 @end
 
 id DPSwiftValue(id object, NSString *key) {
-    return [object respondsToSelector:@selector(safeSwiftValueForKey:)] ? [object safeSwiftValueForKey:key] : nil;
+    if (!object || !key || ![object respondsToSelector:@selector(safeSwiftValueForKey:)]) return nil;
+    @try { return [object safeSwiftValueForKey:key]; } @catch (NSException *exception) { return nil; }
 }
 
 NSMenu *DPTabContextMenu(NSView *tab) {
@@ -307,9 +307,10 @@ NSView *DPTabShowing(NSWindow *window, NSString *pageID, BOOL anyWindow) {
     return exact ?: selected;
 }
 
-const char *DPPeekHostViewName(void) { return objc_getClass(DPDiaPeekHostView160) ? DPDiaPeekHostView160 : DPDiaPeekHostView; }
+// Superview walks ask on every level, and on Dia before 1.60 the 1.60 name is missing, which objc_getClass looks for slowly each time.
+const char *DPPeekHostViewName(void) { return DPClassNamed(DPDiaPeekHostView160) ? DPDiaPeekHostView160 : DPDiaPeekHostView; }
 
-const char *DPPeekViewControllerName(void) { return objc_getClass(DPDiaPeekViewController160) ? DPDiaPeekViewController160 : DPDiaPeekViewController; }
+const char *DPPeekViewControllerName(void) { return DPClassNamed(DPDiaPeekViewController160) ? DPDiaPeekViewController160 : DPDiaPeekViewController; }
 
 static char DPPinnedRowKey;
 
@@ -472,9 +473,8 @@ void DPAssignSidebarRowFrame(NSView *row, NSRect dia, NSRect target, BOOL applyF
 }
 
 NSRect DPCorneredButtonsRow(NSView *row, NSView *lights, NSRect dia) {
-    if (!row || lights.superview != row || lights.hiddenOrHasHiddenAncestor || !row.window
-        || (row.window.styleMask & NSWindowStyleMaskFullScreen))
-        return dia;
+    // Full screen too: Auto-Hide Tabs shows the buttons there in the corner header, a few points below the toolbar.
+    if (!row || lights.superview != row || lights.hiddenOrHasHiddenAncestor || !row.window) return dia;
     NSRect old = row.frame, close = DPCloseButtonInWindow(lights);
     if (NSIsEmptyRect(close)) return dia;
     BOOL flipped = row.superview.isFlipped;

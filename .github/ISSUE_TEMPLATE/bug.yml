@@ -48,7 +48,6 @@ body:
         - Open Sidebar Instantly
         - Show Repo on Pull Requests
         - Hide Group Background
-        - Hide Vertical Tab Glow
         - Hide Recent Tabs Button
         - Back and Forward in the Sidebar
         - Collapse Pinned Tabs
@@ -87,6 +86,7 @@ body:
         - Darken Page Behind
         - Shadow Behind Bar
         - Hide Setup Suggestions
+        - Hide Chat in Command Bar
         - Hide History Suggestions
         - Hide New Tab Logo
         - Hide Default Browser Banner
@@ -108,6 +108,8 @@ body:
         - Full Screen in Place
         - Drag Window from Page
         - Hide Window Controls
+        - Keep Full Screen Preview
+        - Window Controls in Sidebar
         - App Icon
         - Local Tweaks
         - Skip Account
@@ -125,13 +127,10 @@ body:
         - Remember Size and Position
         - Open Links from Tabs
         - Ask Where to Go First
-        - Peek on Shift-Click
-        - Peek from Pinned Tabs
-        - Drag Links to Peek
         - Genie Animation for Peek
         - AI Side Chat in Peek
         - Preload Peek on Hover
-        - Show Peek Indicator on Tabs
+        - Drag Links to Peek
         - Hide Link Address
         - Split TLS ClientHello
         - Rename shortcuts

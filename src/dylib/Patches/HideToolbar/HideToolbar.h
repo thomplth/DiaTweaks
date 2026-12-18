@@ -41,6 +41,10 @@ extern NSHashTable<NSView *> *DPToolbarHeaders;
 void DPInstallToolbarHeaderHook(void);
 CGFloat DPHiddenToolbarHeaderAmount(NSWindow *window);
 void DPRelayoutToolbarHeaders(NSWindow *window);
+NSView *DPToolbarCorner(NSWindow *window);
+BOOL DPWindowSidebarDocked(NSWindow *window);
+BOOL DPCornerFollowsToolbar(NSView *corner, NSView *bar);
+BOOL DPToolbarCornerFaded(NSView *corner);
 
 void DPShowCopyToast(NSView *pane, NSString *message);
 

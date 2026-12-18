@@ -18,6 +18,13 @@ static BOOL DPFoldsRows(NSTableView *table) {
         || DPIsKind(owner, DPDiaPreferencesTable);
 }
 
+// Turn Off AI folds its rows everywhere; Hide Chat in Command Bar folds the command bar's chat rows alone.
+static BOOL DPFoldsChat(void) { return DPTurnOffAI.on || DPHideCommandBarChat.on; }
+
+static BOOL DPFoldsNow(NSTableView *table) {
+    return DPTurnOffAI.on || (DPHideCommandBarChat.on && DPIsKind(table.delegate, DPDiaCommandBarSuggestions));
+}
+
 // The long lists make a row view only as it scrolls in, so their AI rows are hidden as the views appear instead of making every one now.
 static BOOL DPFillsLazily(NSTableView *table) {
     return DPIsKind(table.delegate, DPDiaShortcutsPane) || DPIsKind(table.delegate, DPDiaPreferencesTable);
@@ -96,7 +103,7 @@ static NSString *DPTrailingName(NSView *cell, NSString *typed) {
 }
 
 static void DPShowTypedAction(NSTableView *table) {
-    if (!DPTurnOffAI.on || !DPGet(table, &DPPickKey)) return;
+    if (!DPFoldsNow(table) || !DPGet(table, &DPPickKey)) return;
     NSView *bar = DPBarOf(table);
     NSTextView *input = DPFirstOfClass(bar, NSTextView.class);
     NSString *typed = DPTrimmed(input.string);
@@ -141,7 +148,7 @@ static BOOL DPOpenTypedRow(NSTextView *text) {
 }
 
 static BOOL DPInput_command(NSView *self, SEL _cmd, NSTextView *text, SEL command) {
-    if (!DPTurnOffAI.on) return DPCallOriginal(DPInput_command, self, text, command);
+    if (!DPFoldsChat()) return DPCallOriginal(DPInput_command, self, text, command);
     if (command == @selector(moveUp:) || command == @selector(moveDown:)) gArrowAt = CACurrentMediaTime();
     else if (command == @selector(insertNewline:) && DPOpenTypedRow(text)) return YES;
     return DPCallOriginal(DPInput_command, self, text, command);
@@ -163,12 +170,12 @@ static void DPFindAIRows(NSTableView *table) {
     @try {
         DPUnhideAIRows(table, hidden);
         hidden = NO;
-        if (DPTurnOffAI.on && lazily) {
+        if (DPFoldsNow(table) && lazily) {
             [table enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *view, NSInteger row) {
                 if (row >= 0 && DPIsAIRowView(table, view)) [rows addIndex:row];
             }];
         } else {
-            for (NSInteger row = 0; DPTurnOffAI.on && row < table.numberOfRows; row++) {
+            for (NSInteger row = 0; DPFoldsNow(table) && row < table.numberOfRows; row++) {
                 NSView *view = [table rowViewAtRow:row makeIfNecessary:YES];
                 if (view && DPIsAIRowView(table, view)) [rows addIndex:row];
             }
@@ -187,17 +194,17 @@ static void DPFindAIRows(NSTableView *table) {
     if (rows.count) [DPAITables addObject:table];
     else [DPAITables removeObject:table];
     if (!DPIsKind(table.delegate, DPDiaCommandBarSuggestions)) return;
-    if (!DPTurnOffAI.on) DPSet(table, &DPPickKey, nil);
+    if (!DPFoldsNow(table)) DPSet(table, &DPPickKey, nil);
     else if (DPGet(table, &DPPickKey) || (!DPArrowJustPressed() && [rows containsIndex:table.selectedRow])) DPPickedHiddenRow(table);
     if (changed) DPBarOf(table).needsLayout = YES;
 }
 
 // "Upgrade Chat" is both an AI row and a setup row, so every hidden row is walked once, at the height Dia gives it uncollapsed.
 CGFloat DPHiddenSuggestionsHeight(NSView *suggestions) {
-    if (!DPTurnOffAI.on && !DPHideSetupSuggestions.on) return 0;
+    if (!DPFoldsChat() && !DPHideSetupSuggestions.on) return 0;
     NSTableView *table = DPFirstOfClass(suggestions, NSTableView.class);
     if (!table || table.numberOfRows <= 0) return 0;
-    NSIndexSet *aiRows = DPTurnOffAI.on ? DPGet(table, &DPAIRowsKey) : nil;
+    NSIndexSet *aiRows = DPFoldsChat() ? DPGet(table, &DPAIRowsKey) : nil;
     CGFloat height = 0;
     for (NSInteger row = 0; row < table.numberOfRows; row++) {
         BOOL ai = [aiRows containsIndex:(NSUInteger)row];
@@ -227,8 +234,8 @@ static void DPScanAvailableAIRows(NSTableView *table) {
 }
 
 static void DPRefreshAIRows(NSTableView *table, BOOL full) {
-    if (!(DPTurnOffAI.on || [DPGet(table, &DPAIRowsKey) count]) || !DPFoldsRows(table)) return;
-    if (!full && DPTurnOffAI.on && DPFillsLazily(table)) DPScanAvailableAIRows(table);
+    if (!(DPFoldsNow(table) || [DPGet(table, &DPAIRowsKey) count]) || !DPFoldsRows(table)) return;
+    if (!full && DPFoldsNow(table) && DPFillsLazily(table)) DPScanAvailableAIRows(table);
     else DPFindAIRows(table);
 }
 
@@ -260,7 +267,7 @@ static void DPRowView_didAddSubview(NSTableRowView *self, SEL _cmd, NSView *subv
 // Hiding a row while the table is still making its views crashes AppKit, so a new AI row waits for the layout pass that follows, before anything is drawn.
 static void DPTable_didAddSubview(NSTableView *self, SEL _cmd, NSView *subview) {
     DPCallOriginal(DPTable_didAddSubview, self, subview);
-    if (!DPTurnOffAI.on || ![subview isKindOfClass:NSTableRowView.class] || !DPFillsLazily(self)) return;
+    if (!DPFoldsNow(self) || ![subview isKindOfClass:NSTableRowView.class] || !DPFillsLazily(self)) return;
     NSHashTable<NSView *> *pending = DPGet(self, &DPAIPendingKey);
     if (!pending) DPSet(self, &DPAIPendingKey, pending = [NSHashTable weakObjectsHashTable]);
     [pending addObject:subview];
@@ -274,7 +281,7 @@ static void DPTable_layout(NSTableView *self, SEL _cmd) {
     DPSet(self, &DPAIPendingKey, nil);
     NSMutableIndexSet *added = [NSMutableIndexSet indexSet];
     for (NSView *view in pending.allObjects) {
-        if (!DPTurnOffAI.on) break;
+        if (!DPFoldsNow(self)) break;
         NSInteger row = [self rowForView:view];
         if (row >= 0 && DPIsAIRowView(self, view)) [added addIndex:row];
     }
@@ -290,7 +297,7 @@ static void DPTable_layout(NSTableView *self, SEL _cmd) {
 
 // An arrow onto the chat row moves on; Dia's own pick of it must not, or the field fills with the next suggestion.
 static void DPTable_selectRows(NSTableView *self, SEL _cmd, NSIndexSet *rows, BOOL extend) {
-    if (!DPTurnOffAI.on) return DPCallOriginal(DPTable_selectRows, self, rows, extend);
+    if (!DPFoldsNow(self)) return DPCallOriginal(DPTable_selectRows, self, rows, extend);
     NSInteger from = self.selectedRow;
     DPCallOriginal(DPTable_selectRows, self, rows, extend);
     if (!DPIsKind(self.delegate, DPDiaCommandBarSuggestions)) return;

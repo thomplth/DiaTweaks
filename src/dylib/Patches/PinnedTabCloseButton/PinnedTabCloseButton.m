@@ -156,7 +156,7 @@ static void DPSyncHoverTracker(id tracker) {
     Class cls = objc_getClass(DPDiaTabContentView);
     if (!cls) return;
     DPFindView(tab, ^BOOL(NSView *content) {
-        if ([content isKindOfClass:cls]) {
+        if ([content isKindOfClass:cls] && (DPPinnedTabCloseButton.on || DPGet(content, &DPDisplayModeKey))) {
             BOOL *h = NULL, *s = NULL;
             uint8_t *m = NULL;
             BOOL hadKey = [DPGet(content, &DPDisplayModeKey) boolValue];

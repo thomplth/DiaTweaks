@@ -1,4 +1,4 @@
-#import "Patches/Peek/Peek.h"
+#import "Patches/NativePeek/NativePeek.h"
 #import "Patches/PeekAnimation/PeekAnimation.h"
 #import "Patches/PeekChat/PeekChat.h"
 #import <objc/message.h>
@@ -374,6 +374,8 @@ static void DPInstallPeekChat(void) {
         DPPeekChat.on = NO;
         return (void)NSLog(@"DiaPatches: AI Side Chat in Peek doesn't know this Dia's Peek, so it stays off");
     }
+    DPNativePeekInstall();
+    DPPeekInstallChatContext();
     DPHook(DPPeekHostViewName(), @selector(viewDidMoveToWindow), (IMP)DPPeekHost_viewDidMoveToWindow);
     DPHook(DPPeekHostViewName(), @selector(layout), (IMP)DPPeekHost_layout);
     DPHook(DPPeekHostViewName(), @selector(setHidden:), (IMP)DPPeekHost_setHidden);

@@ -28,8 +28,14 @@ static BOOL DPOwnsHostAt(NSString *path) {
 
 static NSString *DPExecutableHostInApp(NSString *app) {
     if (!app.length) return nil;
-    NSString *host = [app stringByAppendingPathComponent:@"Contents/Resources/assets/proton_pass_nm_host"];
-    return DPIsExecutableRegularFile(host) ? host : nil;
+    for (NSString *rel in @[
+             @"Contents/Helpers/proton_pass_nm_host.app/Contents/MacOS/proton_pass_nm_host",
+             @"Contents/Resources/assets/proton_pass_nm_host",
+         ]) {
+        NSString *host = [app stringByAppendingPathComponent:rel];
+        if (DPIsExecutableRegularFile(host)) return host;
+    }
+    return nil;
 }
 
 #ifndef DP_PROTON_PASS_HOST_PATH

@@ -160,7 +160,8 @@ static BOOL rejectsSlotNeighbour(const char *className, const char *lookup) {
     id object = [registerClass(className, NSObject.class) new];
     if (!cacheInSlotOf(lookup, [object class], object)) return NO;
     int before = runtimeLookups;
-    return !DPIsKind(object, lookup) && runtimeLookups == before + 1;
+    // A name the runtime already said is missing isn't asked for again, so a repeat costs no lookup.
+    return !DPIsKind(object, lookup) && runtimeLookups <= before + 1;
 }
 
 static BOOL DPHidesTestFooterItem(NSView *view) { return [view.identifier isEqualToString:@"footer item"]; }

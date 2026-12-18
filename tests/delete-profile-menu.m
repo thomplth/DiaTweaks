@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import "StdPatch/StdPatch.h"
-#import "Patches/DeleteProfileMenu/DeleteProfileMenu.h"
+#import "DeleteProfileMenu/DeleteProfileMenu.h"
 #import "runloop.h"
 #import "watchdog.h"
 

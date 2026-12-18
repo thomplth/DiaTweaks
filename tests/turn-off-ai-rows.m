@@ -5,6 +5,7 @@
 #define CHECK(condition, ...) do { if (!(condition)) { fprintf(stderr, "FAIL line %d: %s\n  ", __LINE__, #condition); fprintf(stderr, "" __VA_ARGS__); fputc('\n', stderr); exit(1); } } while (0)
 
 DPPatch DPTurnOffAI = { .key = @"turnOffAI" };
+DPPatch DPHideCommandBarChat = { .key = @"hideCommandBarChat" };
 static BOOL gThrow;
 static NSArray<NSString *> *gRows;
 static NSArray<NSString *> *gLongRows;
@@ -150,6 +151,15 @@ static void TestHiddenSuggestionsHeight(NSWindow *window) {
 
     DPTurnOffAI.on = NO;
     DPApplyAIRows();
+    DPHideCommandBarChat.on = YES;
+    DPApplyAIRows();
+    CHECK([table.hiddenRowIndexes containsIndex:0], "Hide Chat in Command Bar hides the chat row on its own");
+    CHECK(fabs(DPHiddenSuggestionsHeight(root) - 40) < 0.01,
+          "Hide Chat in Command Bar alone gives up the chat row's 40pt once: %f", DPHiddenSuggestionsHeight(root));
+    DPHideCommandBarChat.on = NO;
+    DPApplyAIRows();
+    CHECK(table.hiddenRowIndexes.count == 0, "turning Hide Chat in Command Bar off shows the chat row again");
+
     DPHideSetupSuggestions.on = YES;
     [root layoutSubtreeIfNeeded];
     [window layoutIfNeeded];
@@ -174,6 +184,9 @@ int main(void) { @autoreleasepool {
     [NSApplication sharedApplication];
     Class sidebar = objc_allocateClassPair(SidebarSource.class, "_TtC11Preferences15SidebarListView", 0);
     objc_registerClassPair(sidebar);
+    // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
+    Class pane = objc_allocateClassPair(LongSource.class, "_TtC11Preferences20PreferencesTableView", 0);
+    objc_registerClassPair(pane);
     id source = [sidebar new];
     gRows = @[ @"General", @"Apps", @"Profiles", @"Skills", @"Advanced" ];
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 400, 400) styleMask:NSWindowStyleMaskBorderless
@@ -216,8 +229,6 @@ int main(void) { @autoreleasepool {
     DPApplyAIRows();
     CHECK([steady.hiddenRowIndexes isEqualToIndexSet:AIRows()] && [throwing.hiddenRowIndexes isEqualToIndexSet:AIRows()], "on again: both tables hide their AI rows");
     CHECK(!escaped, "a row view that throws mid-update is contained, not thrown out of reloadData");
-    Class pane = objc_allocateClassPair(LongSource.class, "_TtC11Preferences20PreferencesTableView", 0);
-    objc_registerClassPair(pane);
     id longSource = [pane new];
     NSMutableArray *longRows = [NSMutableArray array];
     for (int i = 0; i < 100; i++) [longRows addObject:i == 2 || i == 60 ? [NSString stringWithFormat:@"AI row %d", i] : [NSString stringWithFormat:@"Row %d", i]];

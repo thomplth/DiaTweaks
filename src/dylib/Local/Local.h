@@ -60,3 +60,5 @@ BOOL DPLocalIsBuiltIn(NSDictionary *entry);
 BOOL DPLocalIsCatalogItemInstalled(NSDictionary *entry, NSArray<NSDictionary *> *localItems);
 BOOL DPLocalInstallCatalogItem(NSDictionary *entry, NSString **error);
 BOOL DPLocalInstallCatalogItems(NSArray<NSDictionary *> *entries, NSString **error);
+BOOL DPLocalAdopt(NSArray<NSString *> **adopted, NSString **error);
+BOOL DPLocalAdoptPending(void);

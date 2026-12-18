@@ -323,6 +323,24 @@ int main(void) {
         check("tooltip restored", [toggle.toolTip isEqualToString:@"Click to toggle between Chat and Google"]);
         DPDestinationToggleEngineName.on = YES;
 
+        // A root inside a toggle (Dia lays out an inner view of the capsule) is all toggle; its siblings in the field are not.
+        _TtC13NavigationBar13ToggleControl *nestedToggle;
+        NSTextField *nestedTitle;
+        _TtC13NavigationBar16AssistantBarView *nestedField = DPField(window, &nestedToggle, &nestedTitle);
+        NSView *capsuleInner = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 40, 20)];
+        NSTextField *innerText = [NSTextField labelWithString:@"Google"];
+        NSTextField *deepText = [NSTextField labelWithString:@"Google"];
+        [capsuleInner addSubview:innerText];
+        [nestedToggle addSubview:capsuleInner];
+        [capsuleInner addSubview:deepText];
+        check("an inner view of the capsule renames", DPApplyEngineNameToView(capsuleInner, nil));
+        checkText("inner view renamed", innerText, @"Ecosia");
+        checkText("deeper view renamed", deepText, @"Ecosia");
+        checkText("capsule label outside the inner view waits for its own layout", nestedToggle.titleField, @"Google");
+        [nestedField layout];
+        checkText("field layout renames the capsule label", nestedToggle.titleField, @"Ecosia");
+        checkText("field layout leaves the page title", nestedTitle, @"Google");
+
         // Mutation check: a capsule that is never laid out keeps Dia's word, so the checks above fail once the hook stops running.
         _TtC13NavigationBar13ToggleControl *unhooked;
         _TtC13NavigationBar16AssistantBarView *unhookedField = DPField(window, &unhooked, NULL);

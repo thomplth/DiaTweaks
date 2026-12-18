@@ -85,6 +85,28 @@ static void DPSwiftStringGuts(uint64_t *guts) {
 }
 @end
 
+// Dia 1.62's one controller per pane, and the one that holds them.
+@interface DPPaneController162 : NSObject {
+@public
+    id attributesController;
+}
+@end
+@implementation DPPaneController162
+@end
+
+@interface _TtC5TabUI29CoalescedTabContentController : NSObject {
+@public
+    NSDictionary *paneControllers;
+}
+@property (nonatomic, copy) NSString *tabIDText;
+@end
+@implementation _TtC5TabUI29CoalescedTabContentController
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"paneControllers"]) return paneControllers;
+    return [key isEqualToString:@"tabID"] ? self.tabIDText : nil;
+}
+@end
+
 // The view model stands in for the state subject and its current value too.
 @interface DPTestViewModel : NSObject
 @property (nonatomic, copy) NSString *tabIDText;
@@ -369,6 +391,57 @@ static void TestDia160(NSWindow *window, _TtC6Window24PlatformWindowController *
     Clear(@[ pinned, loose ], @[]);
 }
 
+static DPPaneController162 *NewPaneController162(BOOL pinned) {
+    DPPaneController162 *pane = [DPPaneController162 new];
+    DPAttributes160 *attributes = [DPAttributes160 new];
+    attributes->isPinned = pinned;
+    pane->attributesController = attributes;
+    return pane;
+}
+
+static _TtC5TabUI14TabContentView *NewCombined(_TtC5TabUI7TabView *tab, NSString *tabIDText, NSArray *panes) {
+    _TtC5TabUI14TabContentView *content = NewPaneWith(tab, nil, nil);
+    _TtC5TabUI29CoalescedTabContentController *controller = [_TtC5TabUI29CoalescedTabContentController new];
+    controller.tabIDText = tabIDText;
+    NSMutableDictionary *held = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < panes.count; i++) held[@(i)] = panes[i];
+    controller->paneControllers = held;
+    content->controller = controller;
+    return content;
+}
+
+static void TestDia162(NSWindow *window, _TtC6Window24PlatformWindowController *controller) {
+    _TtC5TabUI7TabView *split = NewRow(0x21), *loose = NewRow(0x22), *single = NewRow(0x23);
+    _TtC5TabUI14TabContentView *s = NewCombined(split, DPUUIDText(0x21), @[ NewPaneController162(YES), NewPaneController162(YES) ]);
+    _TtC5TabUI14TabContentView *l = NewCombined(loose, DPUUIDText(0x22), @[ NewPaneController162(NO), NewPaneController162(NO) ]);
+    _TtC5TabUI14TabContentView *o = NewCombined(single, DPUUIDText(0x23), @[ NewPaneController162(YES) ]);
+    NSImageView *icon = [NSImageView new], *singleIcon = [NSImageView new];
+    s->$__lazy_storage_$_standardIconView = icon;
+    o->$__lazy_storage_$_standardIconView = singleIcon;
+    Show(window, @[ split, loose, single ], @[ s, l, o ], @[]);
+
+    activeTabID = DPUUIDText(0x21);
+    CHECK(Press(controller) == 1 && split->closes == 1, "1.62 pinned split unloads in place");
+    activeTabID = DPUUIDText(0x22);
+    CHECK(Press(controller) == 0 && loose->closes == 0, "1.62 unpinned split keeps ⌘W");
+    activeTabID = DPUUIDText(0x23);
+    CHECK(Press(controller) == 0 && single->closes == 0, "1.62 pinned single tab keeps ⌘W");
+    CHECK(icon.image == nil && singleIcon.image == nil, "1.62 keeps Dia's own split icons");
+    CHECK(Verify(YES) == nil, "1.62 verifies while on");
+
+    ((_TtC5TabUI29CoalescedTabContentController *)l->controller)->paneControllers = nil;
+    CHECK([Verify(YES) isEqualToString:@"can't read a tab's panes"], "1.62 verify fails when a tab's panes can't be read");
+    ((_TtC5TabUI29CoalescedTabContentController *)l->controller)->paneControllers = @{ @0: [NSObject new] };
+    CHECK([Verify(YES) isEqualToString:@"can't tell which tabs are pinned"], "1.62 verify fails when a pane's attributes are missing");
+    ((_TtC5TabUI29CoalescedTabContentController *)l->controller)->paneControllers = @{ @0: NewPaneController162(NO) };
+
+    DPPinnedSplitClose.on = NO;
+    DPApplyPinnedSplitClose(&DPPinnedSplitClose);
+    CHECK(Verify(NO) == nil, "1.62 verifies while off");
+    DPPinnedSplitClose.on = YES;
+    Clear(@[ split, loose, single ], @[]);
+}
+
 static void TestVerifyFailures(NSWindow *window) {
     _TtC5TabUI7TabView *unknown = NewRow(0x27);
     _TtC5TabUI14TabContentView *u1 = NewPaneWith(unknown, [DPAttributesUnknown new], DPUUIDText(0x28));
@@ -523,6 +596,11 @@ static void TestCloseItemAndOverlays(NSWindow *window, _TtC6Window24PlatformWind
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
+        Class card = objc_allocateClassPair(NSView.class, "DPPeekCard", 0);
+        objc_registerClassPair(card);
+        Class overlay = objc_allocateClassPair(NSView.class, "DPCommandBarOverlay", 0);
+        objc_registerClassPair(overlay);
         DPInstallPinnedSplitClose();
 
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
@@ -620,8 +698,6 @@ int main(void) {
         CHECK(closeClicks == 4 && controller->originalCalls == 7, "a pinned split behind another tab keeps ⌘W");
         activeTabID = DPUUIDText(0x10);
 
-        Class card = objc_allocateClassPair(NSView.class, "DPPeekCard", 0);
-        objc_registerClassPair(card);
         NSView *peek = [[card alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
         [window.contentView addSubview:peek];
         [controller closeFocusedContent:nil];
@@ -639,8 +715,6 @@ int main(void) {
         [window endSheet:sheet];
         [sheet close];
 
-        Class overlay = objc_allocateClassPair(NSView.class, "DPCommandBarOverlay", 0);
-        objc_registerClassPair(overlay);
         NSView *bar = [[overlay alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)];
         [window.contentView addSubview:bar];
         [controller closeFocusedContent:nil];
@@ -744,6 +818,7 @@ int main(void) {
 
         NSArray<NSView *> *baselineTabs = visibleTabs, *baselineContents = visibleContents, *baselineTiles = visibleTiles;
         TestDia160(window, controller);
+        TestDia162(window, controller);
         TestVerifyFailures(window);
         TestDictionaryTiles(window, controller);
         TestSelectedSplit(window, controller);

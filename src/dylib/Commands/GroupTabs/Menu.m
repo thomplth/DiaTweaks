@@ -221,7 +221,6 @@ static NSString *DPVerifyGroupTabs(DPPatch *patch) {
 DP_PATCH(DPGroupTabs) {
     .key = @"groupTabsByDomain",
     .order = 86,
-    .defaultOn = YES,
     .title = @"Group Tabs by Domain",
     .detail = @"Groups a window’s tabs by site, from the Tabs menu, a tab’s right-click menu or a shortcut.",
     .symbol = @"rectangle.3.group.fill",

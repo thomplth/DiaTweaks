@@ -10,7 +10,7 @@ DP_PATCH(DPHideDefaultBrowserBanner) {
     .section = @"New Tab Page",
     .title = @"Hide Default Browser Banner",
     .detail = @"Hide the “Dia works best as your default browser” banner at the bottom of new tab pages. You can still set Dia as the default in Settings.",
-    .symbol = @"safari",
+    .symbol = @"safari.fill",
     .tint = @"systemGrayColor",
     .classes = DPClasses(DPDiaDefaultBrowserBanner),
     .hides = DPIsDefaultBrowserBanner,

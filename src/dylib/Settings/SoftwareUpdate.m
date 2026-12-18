@@ -202,7 +202,7 @@ static NSButton *DPButton(NSString *title, id target, SEL action, NSString *part
     return DPGroup(rows);
 }
 
-- (void)checkAgain:(id)sender { [DPUpdates.shared check:nil]; }
+- (void)checkAgain:(id)sender { [DPUpdates.shared checkNow:nil]; }
 - (void)download:(NSButton *)sender { [DPUpdates.shared download:sender.identifier then:nil]; }
 - (void)relaunch:(NSButton *)sender { [DPUpdates.shared installAndRelaunch:@[sender.identifier]]; }
 

@@ -73,7 +73,6 @@ NSColor *DPTintColor(NSString *tint);
 @interface DPConfigPreview : NSObject
 @property (nonatomic, readonly) NSUInteger changes, resets;
 @property (nonatomic, readonly) NSArray<NSString *> *unknownKeys, *warnings;
-@property (nonatomic, readonly) BOOL setsLaunchFlags;
 - (BOOL)isEmpty;
 @end
 

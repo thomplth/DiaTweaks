@@ -108,3 +108,16 @@ void DPDropLaunchFlag(NSString *flag) {
 void DPDropExtension(NSString *folder) {
     DPDropLaunchFlag([@"--load-extension=" stringByAppendingString:folder]);
 }
+
+void DPDropStaleLaunchFlags(void) {
+    NSString *const key = @"launchFlagsApplied";
+    NSArray *saved = [DPSettingsDefaults() arrayForKey:key];
+    if (!saved.count) return;
+    BOOL any = NO;
+    for (id item in saved)
+        if ([item isKindOfClass:NSString.class] && [item length]) {
+            DPDropLaunchFlag(item);
+            any = YES;
+        }
+    if (any) [DPSettingsDefaults() removeObjectForKey:key];
+}

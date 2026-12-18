@@ -304,3 +304,73 @@ BOOL DPLocalInstallCatalogItems(NSArray<NSDictionary *> *entries, NSString **err
 }
 
 BOOL DPLocalInstallCatalogItem(NSDictionary *entry, NSString **error) { return DPLocalInstallCatalogItems(entry ? @[ entry ] : @[], error); }
+
+static NSArray<NSString *> *DPMovedOutKeys(void) {
+    return @[ @"launchFlags", @"narrowerSidebar", @"openSidebarInstantly", @"mouseBackForward", @"deleteProfileMenu", @"privateWindowTheme",
+              @"dockClickWindow" ];
+}
+
+static NSString *const DPAdoptedKey = @"adoptedOptionalTweaks";
+
+static NSArray<NSString *> *DPAdoptedIDs(void) {
+    id value = [DPSettingsDefaults() objectForKey:DPAdoptedKey];
+    return [value isKindOfClass:NSArray.class] ? value : @[];
+}
+
+static BOOL DPItemsProvide(NSArray<NSDictionary *> *items, NSString *key) {
+    for (NSDictionary *item in items)
+        for (NSDictionary *patch in item[@"patches"])
+            if ([patch[@"key"] isEqual:key]) return YES;
+    return NO;
+}
+
+BOOL DPLocalAdopt(NSArray<NSString *> **adopted, NSString **error) {
+    if (adopted) *adopted = @[];
+    if (error) *error = nil;
+    NSString *problem = nil;
+    NSArray<NSDictionary *> *catalog = DPLocalFetchCatalog(&problem);
+    if (!catalog) {
+        if (error) *error = problem;
+        return NO;
+    }
+    NSUserDefaults *defaults = DPSettingsDefaults();
+    NSArray<NSString *> *done = DPAdoptedIDs(), *moved = DPMovedOutKeys();
+    NSArray<NSDictionary *> *items = DPLocalItems();
+    NSMutableArray<NSDictionary *> *candidates = [NSMutableArray new];
+    for (NSDictionary *entry in catalog) {
+        NSString *key = DPLocalPrimaryPatch(entry)[@"key"];
+        if ([moved containsObject:key] && [defaults boolForKey:key] && ![done containsObject:entry[@"id"]] && !DPLocalIsBuiltIn(entry)
+            && !DPLocalIsCatalogItemInstalled(entry, items))
+            [candidates addObject:entry];
+    }
+    if (!candidates.count) return YES;
+    if (!DPLocalInstallCatalogItems(candidates, &problem)) {
+        if (error) *error = problem;
+        return NO;
+    }
+    // Recorded so a removed tweak is never put back.
+    [defaults setObject:[done arrayByAddingObjectsFromArray:[candidates valueForKey:@"id"]] forKey:DPAdoptedKey];
+    if (adopted) {
+        NSMutableArray<NSString *> *titles = [NSMutableArray new];
+        for (NSDictionary *entry in candidates) [titles addObject:DPLocalPrimaryPatch(entry)[@"title"]];
+        *adopted = titles;
+    }
+    return YES;
+}
+
+BOOL DPLocalAdoptPending(void) {
+    NSUserDefaults *defaults = DPSettingsDefaults();
+    NSSet<NSString *> *official = DPLocalOfficialKeySet();
+    NSArray<NSDictionary *> *items = DPLocalItems(), *cached = DPLocalCachedCatalog();
+    NSArray<NSString *> *done = DPAdoptedIDs(), *folderIDs = [items valueForKey:@"id"];
+    for (NSString *key in DPMovedOutKeys()) {
+        if (![defaults boolForKey:key] || [official containsObject:key] || DPItemsProvide(items, key)) continue;
+        if (!cached) return YES;
+        BOOL handled = NO;
+        for (NSDictionary *entry in cached)
+            if ([DPLocalPrimaryPatch(entry)[@"key"] isEqual:key])
+                handled |= [done containsObject:entry[@"id"]] || [folderIDs containsObject:entry[@"id"]];
+        if (!handled) return YES;
+    }
+    return NO;
+}

@@ -66,6 +66,7 @@ void DPRunCLI(NSArray<NSString *> *args, void (^completion)(NSString *output)) {
     return shared;
 }
 - (void)check:(void (^)(void))done {}
+- (void)checkNow:(void (^)(void))done {}
 - (void)checkAutomatically:(void (^)(void))done {}
 - (BOOL)available:(NSString *)part { return NO; }
 - (BOOL)staged:(NSString *)part { return NO; }

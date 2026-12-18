@@ -192,7 +192,7 @@ int main(void) {
 
         [DPSettingsDefaults() setBool:YES forKey:@"showExperimentalTweaks"];
         DPLoadPatches();
-        expect(DPPatchCount == 125, @"the dylib lists 125 tweaks");
+        expect(DPPatchCount == 117, @"the dylib lists 117 tweaks");
         expectEqual(DPWikiURL(DPPatchNamed(@"syncBridge")).absoluteString,
                     @"https://github.com/thomplth/DiaTweaks/blob/main/docs/tweaks/sync-bridge.md",
                     @"Sync Bridge links to its documentation in the fork");
@@ -217,7 +217,6 @@ int main(void) {
         expectBefore(order, @"pullRequestRepo", @"commandBarHideTab");
         expectBefore(order, @"sidebarGrain", @"profileEmoji");
         expectBefore(order, @"profileEmoji", @"profileColorPicker");
-        expectBefore(order, @"profileColorPicker", @"privateWindowTheme");
         expectBefore(order, @"turnOffAI", @"skipAccount");
         // Window Material copies the corner radius Window Corners sets, so only installLate can order them.
         expect(DPPatchNamed(@"windowMaterial")->installLate, @"Window Material installs late");
@@ -229,7 +228,7 @@ int main(void) {
         expectEqual(@(groups.count), @15, @"Overview has 13 sections, Paused and Experimental");
         NSUInteger rows = 0;
         for (NSUInteger i = 1; i < groups.count; i++) rows += DPRowsIn(groups[i]).count;
-        expectEqual(@(rows), @83, @"Overview has 82 tweak and folder rows and the experimental row");
+        expectEqual(@(rows), @75, @"Overview has 74 tweak and folder rows and the experimental row");
         for (NSString *folder in @[ @"Pinned Tabs", @"Hide AI Prompts & Buttons", @"Password Managers" ])
             expect(DPRowTitled(overview, folder) != nil, [NSString stringWithFormat:@"Overview has a %@ folder row", folder]);
         expect(DPRowTitled(overview, @"Allow 1Password") == nil, @"Allow 1Password has no row of its own");

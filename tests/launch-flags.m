@@ -62,9 +62,9 @@ NSString *DPAppSupport(NSString *path) { return [@"/Users/test/Library/Applicati
 
 #import "StdPatch/Extensions.m"
 #import "Settings/Controls.m"
-#import "Patches/LaunchFlags/Parse.m"
-#import "Patches/LaunchFlags/LaunchFlags.m"
-#import "Patches/LaunchFlags/Rows.m"
+#import "LaunchFlags/Parse.m"
+#import "LaunchFlags/LaunchFlags.m"
+#import "LaunchFlags/Rows.m"
 
 static NSString *const kDia = @"/Applications/Dia.app/Contents/MacOS/Dia";
 

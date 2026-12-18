@@ -19,6 +19,9 @@ __attribute__((constructor)) static void DPInit(void) {
     if (DPCurrentLaunch == DPLaunchSafeWithoutSettings) return;
     DPMigrateSettings(DPSettingsDefaults());
     DPLoadPatches();
+    // Older diapatch updates never ran local adopt.
+    if (!DPInSafeMode() && !DPPaused && DPLocalAdoptPending())
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ DPLocalAdopt(NULL, NULL); });
     DPWatchSavedSettings();
     if (DPCurrentLaunch == DPLaunchNormal) DPInstallPatches();
     else if (DPCurrentLaunch == DPLaunchPaused) DPDropStaleLaunchFlags();

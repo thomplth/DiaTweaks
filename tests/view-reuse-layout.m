@@ -4,7 +4,6 @@
 #import "StdPatch/StdPatch.h"
 #import "StdPatch/Hide.h"
 #import "Patches/EdgeToEdge/EdgeToEdge.h"
-#import "Patches/HideVerticalTabGlow/HideVerticalTabGlow.h"
 #import "Patches/HideToolbar/HideToolbar.h"
 #import "Patches/PullRequestRepo/PullRequestRepo.h"
 #import "Patches/CompactTabRows/CompactTabRows.h"
@@ -19,6 +18,7 @@ BOOL DPTesting = YES;
 
 extern DPPatch DPWindowMaterial, DPTranslucentSidebar, DPCollapsePinned, DPHideTabGroupBackground;
 extern DPPatch DPProfileEmoji, DPProfileEmojiCurrentOnly, DPCompactTabRows, DPCompactWithChat;
+NSNotificationName const DPPatchesDidChangeNotification = @"DPPatchesDidChange";
 
 static NSString *DPTestSuiteName(void) {
     return [NSString stringWithFormat:@"com.diapatches.view-reuse-layout.%d", getpid()];
@@ -33,8 +33,9 @@ static NSString *DPTestSuiteName(void) {
 }
 @end
 
-DPPatch DPTranslucentSidebar, DPCompactWithChat, DPLittleDia, DPLittleDiaRemember;
-DPPatch DPHideToolbar, DPShowLoadingProgress;
+DPPatch DPTranslucentSidebar, DPCompactWithChat, DPHideCommandBarChat, DPLittleDia, DPLittleDiaRemember;
+DPPatch DPHideToolbar, DPShowLoadingProgress, DPHideTrafficLights, DPWindowControlsInSidebar, DPHideSidebarButton;
+BOOL DPTabsAtTop(NSWindow *window) { return NO; }
 NSHashTable<NSView *> *DPPanes;
 NSHashTable<NSView *> *DPHideHosts;
 
@@ -355,6 +356,20 @@ static void DrainMain(void) {
 @end
 @implementation DPFakePR160Delegate
 - (id)safeSwiftValueForKey:(NSString *)key { return [self respondsToSelector:NSSelectorFromString(key)] ? [self valueForKey:key] : nil; }
+@end
+
+// Dia 1.62 wraps the tab's controllers, one per pane, in a controller of its own.
+@interface DPFakePR162Delegate : NSObject {
+@public
+    NSDictionary *paneControllers;
+}
+@property (copy) NSString *tabID;
+@end
+@implementation DPFakePR162Delegate
+- (id)safeSwiftValueForKey:(NSString *)key {
+    if ([key isEqualToString:@"paneControllers"]) return paneControllers;
+    return [self respondsToSelector:NSSelectorFromString(key)] ? [self valueForKey:key] : nil;
+}
 @end
 
 @interface DPFakeBrokenPRDelegate : NSObject
@@ -877,6 +892,27 @@ static void TestPullRequestRepoAndCompactTabRows(void) {
     Check(DPPullRequestRepo.verify(&DPPullRequestRepo) == nil,
           @"PullRequestRepo: verify passes when liveItemController.liveItem is present");
 
+    DPFakePR162Delegate *del162 = [DPFakePR162Delegate new];
+    del162.tabID = uuidA;
+    del162->paneControllers = @{ @"pane": del160 };
+    vm160.delegate = del162;
+    lic160.liveItem = @".pullRequest(url: https://github.com/org/diatweaks/pull/101, author: \"carol\", status: .open)";
+    subLabel160.stringValue = @"carol • Approved";
+    Check([subLabel160.stringValue isEqualToString:@"diatweaks #101 · Open • Approved"],
+          @"PullRequestRepo: reads the live item through Dia 1.62's pane controllers");
+    Check(DPPullRequestRepo.verify(&DPPullRequestRepo) == nil, @"PullRequestRepo: verify passes on Dia 1.62");
+
+    del162->paneControllers = @{ @"left": del160, @"right": del160 };
+    Check(DPPullRequestOf(subLabel160) == nil, @"PullRequestRepo: a Dia 1.62 split shows no single pull request");
+    Check(DPPullRequestRepo.verify(&DPPullRequestRepo) == nil, @"PullRequestRepo: verify passes for a Dia 1.62 split");
+
+    del162->paneControllers = @{ @"pane": [DPFakeBrokenPRDelegate new] };
+    Check([DPPullRequestRepo.verify(&DPPullRequestRepo) isEqualToString:@"tabs have no live-item state"],
+          @"PullRequestRepo: verify fails when a Dia 1.62 pane lacks live-item state");
+    del162->paneControllers = nil;
+    Check([DPPullRequestRepo.verify(&DPPullRequestRepo) isEqualToString:@"tabs have no live-item state"],
+          @"PullRequestRepo: verify fails when Dia 1.62's panes can't be read");
+
     vm160.delegate = [DPFakeBrokenPRDelegate new];
     Check([DPPullRequestRepo.verify(&DPPullRequestRepo) isEqualToString:@"tabs have no live-item state"],
           @"PullRequestRepo: verify fails when visible TabContentView lacks live-item state");
@@ -1179,28 +1215,6 @@ static void TestPlainTabGlowLittleDiaAndTurnOffAI(void) {
     [fill updateLayer];
     Check(titlePart.appearance == nil, @"PlainTab: recycled light tab never inherits previous dark tab's DarkAqua");
 
-    Class glassCls = NSClassFromString(@"NSGlassEffectView");
-    if (glassCls) {
-        _TtC10TabSidebar15SidebarRootView *sidebar = [[_TtC10TabSidebar15SidebarRootView alloc] initWithFrame:NSMakeRect(0, 0, 220, 400)];
-        _TtC5TabUIP33_903BE4B7F5DFD8B21A7A465D1A9EF8E412TabShapeView *vshape =
-            [[_TtC5TabUIP33_903BE4B7F5DFD8B21A7A465D1A9EF8E412TabShapeView alloc] initWithFrame:NSMakeRect(0, 0, 200, 32)];
-        [sidebar addSubview:vshape];
-        [win.contentView addSubview:sidebar];
-
-        DPHideVerticalTabGlow.on = YES;
-        // Do NOT call [vshape layout]; ONLY add NSGlassEffectView directly!
-        NSView *glass = [[glassCls alloc] initWithFrame:vshape.bounds];
-        [vshape addSubview:glass];
-        Check(glass.hidden, @"HideVerticalTabGlow: glass moving into vertical shape is hidden");
-
-        win.fakeVisible = NO;
-        DPHideVerticalTabGlow.on = NO;
-        DPHideVerticalTabGlow.apply(&DPHideVerticalTabGlow);
-        Check(!glass.hidden && !DPHasTabOverride(glass),
-              @"HideVerticalTabGlow: glass-only styled shape in minimized window restores on toggle-off");
-        win.fakeVisible = YES;
-    }
-
     _TtC5Popup19PlatformPopupWindow *popup = [[_TtC5Popup19PlatformPopupWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 400, 300)
                                                                                                styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     popup.useFakeStyleMask = YES;
@@ -1314,7 +1328,6 @@ int main(void) {
         DPTidyTabs.install();
         DPSidebarGrain.install();
         DPPlainSelectedTab.install();
-        DPHideVerticalTabGlow.install();
         DPCompactCommandBar.install();
         DPInstallLittleDiaWindows();
         DPInstallLittleDiaOver();

@@ -12,9 +12,32 @@ static BOOL DPCurrent(id selection) {
     return !DPProfileEmojiCurrentOnly.on || !selection || [selection boolValue];
 }
 
+// Every item lays out and redraws often, so the saved emojis are read once and dropped when settings change.
+static NSDictionary *DPEmojiCache;
+static BOOL DPEmojiCached;
+static os_unfair_lock DPEmojiLock = OS_UNFAIR_LOCK_INIT;
+
+static NSDictionary *DPSavedEmojis(void) {
+    os_unfair_lock_lock(&DPEmojiLock);
+    if (!DPEmojiCached) {
+        DPEmojiCache = [DPSettingsDefaults() dictionaryForKey:DPEmojisKey];
+        DPEmojiCached = YES;
+    }
+    NSDictionary *emojis = DPEmojiCache;
+    os_unfair_lock_unlock(&DPEmojiLock);
+    return emojis;
+}
+
+static void DPForgetEmojis(void) {
+    os_unfair_lock_lock(&DPEmojiLock);
+    DPEmojiCache = nil;
+    DPEmojiCached = NO;
+    os_unfair_lock_unlock(&DPEmojiLock);
+}
+
 static NSString *DPEmoji(NSString *spaceID, BOOL current) {
     if (!DPProfileEmoji.on || !spaceID || !current) return nil;
-    return [DPSettingsDefaults() dictionaryForKey:DPEmojisKey][spaceID];
+    return DPSavedEmojis()[spaceID];
 }
 
 static NSString *DPSpaceIDOf(NSView *view, NSDictionary *views) {
@@ -71,7 +94,7 @@ static void DPShowSidebarItem(NSView *item) {
     BOOL shifted = [DPGet(item, &DPDotShiftedKey) boolValue];
     if (!DPProfileEmoji.on && !existing && !shifted) return;
     NSDictionary *views = DPSwiftValue(item.superview, @"itemViews");
-    NSDictionary *emojis = DPProfileEmoji.on ? [DPSettingsDefaults() dictionaryForKey:DPEmojisKey] : nil;
+    NSDictionary *emojis = DPProfileEmoji.on ? DPSavedEmojis() : nil;
     id selection = DPSwiftValue(item, @"isSelected");
     BOOL selected = [selection boolValue];
     NSString *emoji = DPEmoji(DPSpaceIDOf(item, views), DPCurrent(selection));
@@ -108,7 +131,7 @@ static void DPLayoutSidebarRow(NSView *switcher) {
     if (!switcher || (!on && !DPGet(switcher, &DPSwitcherKey))) return;
     if (on && !DPGet(switcher, &DPSwitcherKey)) DPSet(switcher, &DPSwitcherKey, @YES);
     NSDictionary *views = DPSwiftValue(switcher, @"itemViews");
-    NSDictionary *emojis = on ? [DPSettingsDefaults() dictionaryForKey:DPEmojisKey] : nil;
+    NSDictionary *emojis = on ? DPSavedEmojis() : nil;
     BOOL adjusted = NO;
     if (!emojis.count || !DPAnyEmoji(views, emojis)) {
         for (NSView *item in views.allValues) {
@@ -234,6 +257,7 @@ static void DPRefresh(void) {
     NSMutableDictionary *emoji = [[DPSettingsDefaults() dictionaryForKey:DPEmojisKey] mutableCopy] ?: [NSMutableDictionary dictionary];
     emoji[self.spaceID] = last.length ? last : nil;
     [DPSettingsDefaults() setObject:emoji forKey:DPEmojisKey];
+    DPForgetEmojis();
     DPRefresh();
 }
 @end
@@ -296,6 +320,9 @@ static void DPProfilePane_viewDidLoad(NSViewController *self, SEL _cmd) {
 
 static void DPInstallProfileEmoji(void) {
     DPProfilePanes = [NSHashTable weakObjectsHashTable];
+    // The settings signal reapplies saved settings and posts DPPatchesDidChangeNotification; a write from another process posts the defaults one.
+    for (NSNotificationName name in @[ DPPatchesDidChangeNotification, NSUserDefaultsDidChangeNotification ])
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) { DPForgetEmojis(); }];
     DPHookClass(objc_getClass(DPDiaSpaceSwitcher), @selector(layout), (IMP)DPSidebarSwitcher_layout);
     DPHookClass(objc_getClass(DPDiaSpaceSwitcherItem), @selector(setFrame:), (IMP)DPSidebarItem_setFrame);
     DPHook(DPDiaSpaceSwitcherItem, @selector(layout), (IMP)DPSidebarItem_layout);
@@ -308,7 +335,6 @@ static void DPInstallProfileEmoji(void) {
 DP_PATCH(DPProfileEmoji) {
     .key = @"profileEmoji",
     .order = 84,
-    .defaultOn = YES,
     .title = @"Profile Emoji",
     .detail = @"Show an emoji in place of each profile’s dot in the profile switcher. Choose them in Settings › Profiles.",
     .symbol = @"emoji.face.grinning.inverse face.smiling.inverse",
@@ -325,7 +351,7 @@ DP_PATCH(DPProfileEmojiCurrentOnly) {
     .defaultOn = NO,
     .title = @"Only on Current Profile",
     .detail = @"Show the emoji only for the active profile, keeping the other profiles as dots.",
-    .symbol = @"person.crop.circle",
+    .symbol = @"person.crop.circle.fill",
     .tint = @"systemRedColor",
     .requires = @"profileEmoji",
     .apply = DPApplyProfileEmojiCurrentOnly,

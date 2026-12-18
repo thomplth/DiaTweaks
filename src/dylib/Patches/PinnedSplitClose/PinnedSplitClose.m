@@ -49,11 +49,41 @@ static NSUInteger DPPaneControllerCount(id controller) {
     return DPStoredCount(controller, "contentControllers");
 }
 
-static BOOL DPPaneIsPinned(NSView *pane) {
-    __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(pane);
+// Dia 1.62 draws a tab, split or not, as one TabContentView whose controller holds one controller per pane. nil before that.
+static NSArray *DPCombinedPanes(NSView *content) {
+    __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(content);
+    if (!DPIvar(controller, "paneControllers")) return nil;
+    id panes = DPSwiftValue(controller, @"paneControllers");
+    if ([panes isKindOfClass:NSDictionary.class]) panes = [panes allValues];
+    NSMutableArray *controllers = [NSMutableArray array];
+    for (id pane in [panes isKindOfClass:NSArray.class] ? panes : @[]) [controllers addObject:DPSwiftValue(pane, @"controller") ?: pane];
+    return controllers;
+}
+
+// Swift enum tags set top bits; only a web page's attributes pass.
+static id DPPaneAttributes(id controller) {
+    void **slot = DPIvar(controller, "attributesController");
+    uintptr_t raw = slot ? (uintptr_t)*slot : 0;
+    if (!raw || (raw & 0xF000000000000007)) return nil;
+    id attributes = (__bridge id)(void *)raw;
+    return DPIsKind(attributes, DPDiaTabPageAttributes) ? attributes : nil;
+}
+
+static BOOL DPPinnedIn(id attributes) {
     BOOL *pinned = DPPinnedIvar(attributes);
     return pinned && *pinned;
 }
+
+static BOOL DPPaneIsPinned(NSView *pane) {
+    for (id controller in DPCombinedPanes(pane)) {
+        __attribute__((objc_precise_lifetime)) id attributes = DPPaneAttributes(controller);
+        if (DPPinnedIn(attributes)) return YES;
+    }
+    __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(pane);
+    return DPPinnedIn(attributes);
+}
+
+static BOOL DPIsSplit(NSArray<NSView *> *panes) { return panes.count > 1 || DPCombinedPanes(panes.firstObject).count > 1; }
 
 static NSString *DPPaneTabID(NSView *pane) { return DPTabUUID(DPViewModelDelegate(pane), @"tabID"); }
 
@@ -67,7 +97,7 @@ static BOOL DPPaneIsSplit(NSView *pane) {
     return content && DPCountViews(tab, content) > 1;
 }
 
-// Rows and top tabs hold one TabContentView per pane, tiles one controller per pane; only the item holding the front tab is what ⌘W means.
+// Rows and top tabs hold one TabContentView per pane (one for them all from 1.62), tiles one controller per pane; only the item holding the front tab is what ⌘W means.
 // Without an active tab, the selected split is the one in front, and any other selected item means the front tab isn't a pinned split.
 static NSView *DPFocusedPinnedSplit(NSWindow *window) {
     if (!window) return nil;
@@ -79,7 +109,7 @@ static NSView *DPFocusedPinnedSplit(NSWindow *window) {
         if (tab.window != window || tab.isHiddenOrHasHiddenAncestor) continue;
         NSArray<NSView *> *panes = DPViewsIn(tab, DPDiaTabContentView);
         BOOL selected = DPStateSelected(DPTabState(tab));
-        if (panes.count < 2) {
+        if (!DPIsSplit(panes)) {
             if (selected) otherSelected = YES;
             continue;
         }
@@ -215,7 +245,8 @@ static void DPShowSplitIcon(NSView *content, BOOL on) {
 
 static void DPContent_layout(NSView *self, SEL _cmd) {
     DPCallOriginal(DPContent_layout, self);
-    if (!DPPinnedSplitClose.on || !DPPaneIsPinned(self) || !DPPaneIsSplit(self)) return;
+    // Dia 1.62 draws a split's site icons itself.
+    if (!DPPinnedSplitClose.on || DPCombinedPanes(self) || !DPPaneIsPinned(self) || !DPPaneIsSplit(self)) return;
     DPShowSplitIcon(self, YES);
 }
 
@@ -241,7 +272,14 @@ static NSString *DPVerifyPinnedSplitClose(DPPatch *patch) {
         if (content.needsLayout) continue;
         __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(content);
         if (attributes && !DPPinnedIvar(attributes)) return @"can't tell which tabs are pinned";
-        if (!DPPaneIsPinned(content) || !DPPaneIsSplit(content)) continue;
+        NSArray *combined = DPCombinedPanes(content);
+        if (combined && !combined.count) return @"can't read a tab's panes";
+        for (id controller in combined) {
+            if (!DPIvar(controller, "attributesController")) return @"can't tell which tabs are pinned";
+            __attribute__((objc_precise_lifetime)) id paneAttributes = DPPaneAttributes(controller);
+            if (paneAttributes && !DPPinnedIvar(paneAttributes)) return @"can't tell which tabs are pinned";
+        }
+        if (combined || !DPPaneIsPinned(content) || !DPPaneIsSplit(content)) continue;
         NSImageView *icon = DPIconView(content);
         if (!icon) continue;
         if (patch->on && !icon.image) return @"a pinned split pane has no icon";
@@ -251,7 +289,7 @@ static NSString *DPVerifyPinnedSplitClose(DPPatch *patch) {
     for (NSView *tab in DPFindViews(DPDiaTabView)) {
         if (tab.isHiddenOrHasHiddenAncestor) continue;
         NSArray<NSView *> *panes = DPViewsIn(tab, DPDiaTabContentView);
-        if (panes.count < 2 || !(DPViewModelDelegate(tab) || DPViewModelDelegate(panes.firstObject))) continue;
+        if (!DPIsSplit(panes) || !(DPViewModelDelegate(tab) || DPViewModelDelegate(panes.firstObject))) continue;
         BOOL pinned = NO;
         for (NSView *pane in panes) pinned = pinned || DPPaneIsPinned(pane);
         if (pinned && !(DPTabUUID(DPViewModelDelegate(tab), @"tabID") ?: DPPaneTabID(panes.firstObject))) return @"can't read a pinned split's tab ID";
@@ -277,7 +315,7 @@ DP_PATCH(DPPinnedSplitClose) {
     .group = @"pinnedTabs",
     .title = @"Unload Pinned Splits",
     .detail = @"Press ⌘W on a pinned or favorite Split View to unload it in place, keeping both panes, as right-clicking it and choosing Close does. Pinned splits also get a split icon so you can tell them apart.",
-    .symbol = @"rectangle.split.2x1",
+    .symbol = @"rectangle.split.2x1.fill",
     .tint = @"systemTealColor",
     .classes = DPClasses(DPDiaWindowController, DPDiaTabView, DPDiaTabContentView, DPDiaPinnedTab),
     .install = DPInstallPinnedSplitClose,

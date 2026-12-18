@@ -32,7 +32,7 @@ static void DPCommandBar_setFrameSize(NSView *self, SEL _cmd, NSSize size) {
 
 static void DPPopover_setFrameOrigin(NSView *self, SEL _cmd, NSPoint origin) {
     DPCallOriginal(DPPopover_setFrameOrigin, self, origin);
-    if (!DPCompactCommandBar.on) return;
+    if (!DPCompactsBar()) return;
     NSView *commandBar = DPCommandBarPart(self, DPDiaCommandBar);
     if (DPCompactToolbar(commandBar)) commandBar.needsLayout = YES;
 }
@@ -80,7 +80,7 @@ static void DPCommandBar_layout(NSView *self, SEL _cmd) {
     if (!stack || (!compact && !DPGet(stack, &DPCompactedKey))) return;
     DPSet(stack, &DPCompactedKey, compact ? @YES : nil);
     for (NSView *view in stack.views)
-        if (view != DPGoButton(toolbar)) view.alphaValue = !compact;
+        view.alphaValue = view == DPGoButton(toolbar) ? !DPHideCommandBarChat.on : !compact;
     NSView *input = DPCommandBarPart(self, DPDiaCommandBarInput);
     if (!compact) return (void)(input.needsLayout = YES);
     if (!input || !suggestions || !self.window) return;
@@ -97,8 +97,8 @@ static CGFloat DPTextWidth(NSView *input, NSView *text, NSView *go) {
 
 static void DPCommandBarInput_layout(NSView *self, SEL _cmd) {
     DPCallOriginal(DPCommandBarInput_layout, self);
-    if (!DPCompactCommandBar.on) return;
-    NSView *go = DPGoButton(DPCompactToolbar(self.superview)), *text = DPCommandBarPart(self, DPDiaCommandBarText);
+    if (!DPCompactsBar()) return;
+    NSView *go = DPInlineGo(DPCompactToolbar(self.superview)), *text = DPCommandBarPart(self, DPDiaCommandBarText);
     if (!go || !text) return;
     NSRect frame = text.frame;
     frame.size.width = DPTextWidth(self, text, go);
@@ -108,10 +108,10 @@ static void DPCommandBarInput_layout(NSView *self, SEL _cmd) {
 // The toolbar lays Go out after the input, and Go widens to "Go ↵" as you type a URL.
 static void DPCommandBarButton_layout(NSView *self, SEL _cmd) {
     DPCallOriginal(DPCommandBarButton_layout, self);
-    if (!DPCompactCommandBar.on) return;
+    if (!DPCompactsBar()) return;
     NSView *commandBar = DPCommandBarAbove(self);
     NSView *input = DPCommandBarPart(commandBar, DPDiaCommandBarInput), *text = DPCommandBarPart(input, DPDiaCommandBarText);
-    if (text && self == DPGoButton(DPCompactToolbar(commandBar)) && fabs(NSWidth(text.frame) - DPTextWidth(input, text, self)) > 0.5) input.needsLayout = YES;
+    if (text && self == DPInlineGo(DPCompactToolbar(commandBar)) && fabs(NSWidth(text.frame) - DPTextWidth(input, text, self)) > 0.5) input.needsLayout = YES;
 }
 
 static void DPCommandBarButton_setAccessibilityLabel(NSView *self, SEL _cmd, NSString *label) {
@@ -129,10 +129,11 @@ static void DPCommandBarButton_setAccessibilityLabel(NSView *self, SEL _cmd, NSS
 
 static NSView *DPCommandBarToolbar_hitTest(NSView *self, SEL _cmd, NSPoint point) {
     NSView *hit = DPCallOriginal(DPCommandBarToolbar_hitTest, self, point);
-    if (!DPCompactCommandBar.on || !hit) return hit;
+    if (!DPCompactsBar() || !hit) return hit;
     NSView *commandBar = self.superview.superview;
     if (!DPIsKind(commandBar, DPDiaCommandBar) || !DPCompactToolbar(commandBar)) return hit;
-    return [hit isDescendantOf:DPGoButton(self)] ? hit : nil;
+    NSView *go = DPInlineGo(self);
+    return go && [hit isDescendantOf:go] ? hit : nil;
 }
 
 void DPInstallCommandBarLayout(void) {
