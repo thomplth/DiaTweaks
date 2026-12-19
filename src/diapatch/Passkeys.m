@@ -15,75 +15,6 @@ static const int kSheetWidth = 480, kSheetHeight = 300;
 static const uint32_t kMaxMessageLength = 1024 * 1024;
 static const NSUInteger kMaxHelperMessageLength = 16 * 1024 * 1024;
 
-typedef NS_ENUM(NSUInteger, DPTLSStatus) {
-    DPTLSStatusVerified = 0,
-    DPTLSStatusCertError,
-    DPTLSStatusTransportError,
-};
-
-@interface DPTLSProbe : NSObject <NSURLSessionDelegate, NSURLSessionTaskDelegate>
-@property (nonatomic, copy) NSString *expectedHost;
-@property (nonatomic) DPTLSStatus status;
-@property (nonatomic) BOOL sawChallenge;
-@property (nonatomic, strong) dispatch_semaphore_t done;
-@end
-
-@implementation DPTLSProbe
-- (void)URLSession:(NSURLSession *)session
-              task:(NSURLSessionTask *)task
-didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
- completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completionHandler {
-    if ([challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust]) {
-        self.sawChallenge = YES;
-        NSString *host = challenge.protectionSpace.host.lowercaseString;
-        SecTrustRef trust = challenge.protectionSpace.serverTrust;
-        BOOL hostMatches = self.expectedHost.length && [host isEqualToString:self.expectedHost];
-        CFErrorRef err = NULL;
-        BOOL ok = hostMatches && trust && SecTrustEvaluateWithError(trust, &err);
-        if (err) CFRelease(err);
-        self.status = ok ? DPTLSStatusVerified : DPTLSStatusCertError;
-        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
-        return;
-    }
-    completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
-}
-
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    if (!self.sawChallenge) {
-        BOOL certErr = error && [error.domain isEqualToString:NSURLErrorDomain]
-            && (error.code == NSURLErrorServerCertificateHasBadDate
-                || error.code == NSURLErrorServerCertificateUntrusted
-                || error.code == NSURLErrorServerCertificateHasUnknownRoot
-                || error.code == NSURLErrorServerCertificateNotYetValid);
-        self.status = certErr ? DPTLSStatusCertError : DPTLSStatusTransportError;
-    }
-    dispatch_semaphore_signal(self.done);
-}
-@end
-
-static DPTLSStatus verifyOriginTLS(NSString *origin) {
-    NSURLComponents *parts = [origin isKindOfClass:NSString.class] ? [NSURLComponents componentsWithString:origin] : nil;
-    if (![parts.scheme.lowercaseString isEqualToString:@"https"] || !parts.host.length) return DPTLSStatusTransportError;
-    NSURL *url = [NSURL URLWithString:[origin stringByAppendingString:@"/"]];
-    if (!url) return DPTLSStatusTransportError;
-
-    DPTLSProbe *probe = [DPTLSProbe new];
-    probe.expectedHost = parts.host.lowercaseString;
-    probe.status = DPTLSStatusTransportError;
-    probe.done = dispatch_semaphore_create(0);
-
-    NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    cfg.timeoutIntervalForRequest = 5;
-    cfg.timeoutIntervalForResource = 5;
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:probe delegateQueue:nil];
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
-    req.HTTPMethod = @"HEAD";
-    [[session dataTaskWithRequest:req] resume];
-    dispatch_semaphore_wait(probe.done, dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC));
-    [session invalidateAndCancel];
-    return probe.status;
-}
-
 static void logPasskeyTiming(NSString *home, NSString *line) {
     if (!home.length || !line.length) return;
     FILE *log = fopen([home stringByAppendingPathComponent:@"diapatch.log"].fileSystemRepresentation, "a");
@@ -416,8 +347,7 @@ static void forgetWindows(NSString *userData) {
         if ([name hasPrefix:@"Profile "]) pruneProfileBloat([userData stringByAppendingPathComponent:name]);
 }
 
-// Fetch.fulfillRequest creates a response without SSLInfo, so Chromium rejects WebAuthn on it unless this pref is set.
-static void setAllowSyntheticOriginInProfile(NSString *profileDir, BOOL createIfMissing) {
+static void configureApplePasswordsInProfile(NSString *profileDir, BOOL createIfMissing) {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *path = [profileDir stringByAppendingPathComponent:@"Preferences"];
     NSMutableDictionary *prefs;
@@ -435,18 +365,18 @@ static void setAllowSyntheticOriginInProfile(NSString *profileDir, BOOL createIf
     NSMutableDictionary *webauthn = [prefs[@"webauthn"] isKindOfClass:NSDictionary.class]
         ? [prefs[@"webauthn"] mutableCopy]
         : [NSMutableDictionary dictionary];
-    if ([webauthn[@"allow_with_broken_certs"] isEqual:@YES] && [webauthn[@"create_in_icloud_keychain"] isEqual:@YES]) return;
-    webauthn[@"allow_with_broken_certs"] = @YES;
+    if (!webauthn[@"allow_with_broken_certs"] && [webauthn[@"create_in_icloud_keychain"] isEqual:@YES]) return;
+    [webauthn removeObjectForKey:@"allow_with_broken_certs"];
     webauthn[@"create_in_icloud_keychain"] = @YES;
     prefs[@"webauthn"] = webauthn;
     NSData *data = [NSJSONSerialization dataWithJSONObject:prefs options:0 error:nil];
     if (data) [data writeToFile:path options:NSDataWritingAtomic error:nil];
 }
 
-static void allowSyntheticOrigin(NSString *userData) {
-    setAllowSyntheticOriginInProfile([userData stringByAppendingPathComponent:@"Default"], YES);
+static void configureApplePasswords(NSString *userData) {
+    configureApplePasswordsInProfile([userData stringByAppendingPathComponent:@"Default"], YES);
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:userData error:nil])
-        if ([name hasPrefix:@"Profile "]) setAllowSyntheticOriginInProfile([userData stringByAppendingPathComponent:name], NO);
+        if ([name hasPrefix:@"Profile "]) configureApplePasswordsInProfile([userData stringByAppendingPathComponent:name], NO);
 }
 
 static NSDictionary *sheetBounds(void) {
@@ -466,7 +396,7 @@ static pid_t launchHelper(NSString *home, int toHelper[2], int fromHelper[2]) {
     signInAsDia(userData);
     skipIntro(data);
     forgetWindows(userData);
-    allowSyntheticOrigin(userData);
+    configureApplePasswords(userData);
 
     NSString *app = [home stringByAppendingPathComponent:@"pristine/Dia.app/Contents/MacOS/Dia"];
     NSString *profile = [@"--user-data-dir=" stringByAppendingString:[data stringByAppendingPathComponent:@"ud"]];
@@ -517,13 +447,28 @@ static BOOL hasWindowOnScreen(pid_t pid) {
     return NO;
 }
 
+// Only the frontmost app can bring another forward, and that's Dia.
+static void tellDia(NSString *what, pid_t helper) {
+    [NSDistributedNotificationCenter.defaultCenter postNotificationName:[@"com.diapatches.passkeys." stringByAppendingString:what]
+                                                                 object:@(helper).stringValue
+                                                               userInfo:nil
+                                                     deliverImmediately:YES];
+}
+
 typedef NS_ENUM(int, DPStartup) { DPStartupReady, DPStartupSignedOut, DPStartupFailed };
 
 static DPStartup waitForStartupTab(pid_t pid, int seconds, NSString **targetId, NSNumber **windowId) {
-    int maxTries = seconds * 50;
-    for (int tries = 0, tablessWindow = 0; tries < maxTries; tries++, usleep(20000)) {
-        NSDictionary *targets = sendWithEventsTimed(@"Target.getTargets", nil, nil, nil, 15000, nil);
-        if (!targets) return DPStartupFailed;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    BOOL showedHelper = NO;
+    int tablessWindow = 0;
+    while (deadline.timeIntervalSinceNow > 0) {
+        NSDictionary *targets = sendWithEventsTimed(@"Target.getTargets", nil, nil, nil, 2000, nil);
+        if (!targets) {
+            if (gHelperReadEOF || helperCancelled() || !gHelper.from || !gHelper.to) return DPStartupFailed;
+            if (!showedHelper) tellDia(@"show", pid);
+            showedHelper = YES;
+            continue;
+        }
         for (NSDictionary *target in asArray(asDictionary(targets[@"result"])[@"targetInfos"])) {
             if (![target isKindOfClass:NSDictionary.class] || ![target[@"type"] isEqual:@"page"]) continue;
             NSString *tid = asString(target[@"targetId"]);
@@ -536,6 +481,7 @@ static DPStartup waitForStartupTab(pid_t pid, int seconds, NSString **targetId, 
         }
         tablessWindow = hasWindowOnScreen(pid) ? tablessWindow + 1 : 0;
         if (tablessWindow == 100) return DPStartupSignedOut;
+        usleep(20000);
     }
     return DPStartupFailed;
 }
@@ -677,68 +623,11 @@ static BOOL openOrigin(NSString *session, NSString *origin, NSString *pagePath) 
     return landed;
 }
 
-static BOOL openOriginSynthetic(NSString *session, NSString *targetId, NSString *origin) {
-    NSString *expectedOrigin = originOfURL(origin);
-    if (!expectedOrigin || (![expectedOrigin hasPrefix:@"https://"] && ![expectedOrigin hasPrefix:@"http://"])) return NO;
-
-    sendWithEventsTimed(@"Page.setBypassCSP", @{ @"enabled" : @YES }, session, targetId, 5000, nil);
-    sendWithEventsTimed(@"Emulation.setScriptExecutionDisabled", @{ @"value" : @YES }, session, targetId, 5000, nil);
-    sendWithEventsTimed(@"Fetch.enable", @{ @"patterns" : @[ @{ @"urlPattern" : @"*", @"requestStage" : @"Request" } ] }, session, targetId, 5000, nil);
-
-    NSRange schemeEnd = [expectedOrigin rangeOfString:@"://"];
-    NSString *site = schemeEnd.location != NSNotFound ? [expectedOrigin substringFromIndex:NSMaxRange(schemeEnd)] : expectedOrigin;
-    NSString *syntheticBody = [[pageHTML(@"Use your passkey for {site}",
-                                         @"DiaTweaks opened this window to reach Apple Passwords. It closes by itself.",
-                                         site) dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
-
-    void (^onEvent)(NSDictionary *) = ^(NSDictionary *event) {
-        if (![event[@"method"] isEqualToString:@"Fetch.requestPaused"]) return;
-        NSDictionary *params = asDictionary(event[@"params"]);
-        NSString *requestId = asString(params[@"requestId"]);
-        NSString *url = asString(asDictionary(params[@"request"])[@"url"]);
-        NSString *type = asString(params[@"resourceType"]);
-        if (!requestId) return;
-        if ([type isEqualToString:@"Document"] && [originOfURL(url) isEqualToString:expectedOrigin]) {
-            writeCDP(@"Fetch.fulfillRequest", @{
-                @"requestId" : requestId,
-                @"responseCode" : @200,
-                @"responseHeaders" : @[ @{ @"name" : @"Content-Type", @"value" : @"text/html; charset=utf-8" } ],
-                @"body" : syntheticBody,
-            }, session);
-            return;
-        }
-        writeCDP(@"Fetch.failRequest", @{ @"requestId" : requestId, @"errorReason" : @"Aborted" }, session);
-    };
-
-    BOOL landed = NO;
-    NSDictionary *nav = sendWithEventsTimed(@"Page.navigate", @{ @"url" : [expectedOrigin stringByAppendingString:@"/"] }, session, targetId, 5000, onEvent);
-    if (nav && !navigationError(nav).length) landed = atOrigin(session, expectedOrigin, onEvent);
-
-    sendWithEventsTimed(@"Fetch.disable", nil, session, targetId, 5000, nil);
-    sendWithEventsTimed(@"Emulation.setScriptExecutionDisabled", @{ @"value" : @NO }, session, targetId, 5000, nil);
-    return landed;
-}
-
-// Only the frontmost app can bring another forward, and that's Dia.
-static void tellDia(NSString *what, pid_t helper) {
-    [NSDistributedNotificationCenter.defaultCenter postNotificationName:[@"com.diapatches.passkeys." stringByAppendingString:what]
-                                                                 object:@(helper).stringValue
-                                                               userInfo:nil
-                                                     deliverImmediately:YES];
-}
-
 static NSDictionary *runInHelperWithHome(NSString *home, pid_t pid, NSString *kind, NSString *origin, NSString *path, id options) {
     if (![kind isKindOfClass:NSString.class] || ![origin isKindOfClass:NSString.class] || ![options isKindOfClass:NSDictionary.class])
         return failure(@"Invalid passkey request.");
 
     CFAbsoluteTime tStart = CFAbsoluteTimeGetCurrent();
-    // Verify the origin's TLS certificate in parallel with Dia's cold boot so the synthetic origin adds 0 ms.
-    __block DPTLSStatus probeStatus = DPTLSStatusTransportError;
-    dispatch_group_t tlsGroup = dispatch_group_create();
-    dispatch_group_async(tlsGroup, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        probeStatus = verifyOriginTLS(origin);
-    });
-
     NSString *targetId = nil;
     NSNumber *windowId = nil;
     NSDictionary *bounds = sheetBounds();
@@ -757,18 +646,7 @@ static NSDictionary *runInHelperWithHome(NSString *home, pid_t pid, NSString *ki
     if (!session) return failure(@"Couldn't connect to the passkey copy of Dia.");
     CFAbsoluteTime tBoot = CFAbsoluteTimeGetCurrent();
 
-    BOOL tlsDone = dispatch_group_wait(tlsGroup, dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC)) == 0;
-    DPTLSStatus tlsStatus = tlsDone ? probeStatus : DPTLSStatusTransportError;
-    if (tlsStatus == DPTLSStatusCertError) return failure(@"The site's TLS certificate isn't trusted.");
-
-    BOOL opened = NO;
-    NSString *openMode = @"nav";
-    if (tlsStatus == DPTLSStatusVerified) {
-        opened = openOriginSynthetic(session, targetId, origin);
-        if (opened) openMode = @"synth";
-    }
-    if (!opened) opened = openOrigin(session, origin, path);
-    if (!opened) return failure(@"Couldn't open the site in the passkey copy of Dia.");
+    if (!openOrigin(session, origin, path)) return failure(@"Couldn't open the site in the passkey copy of Dia.");
     CFAbsoluteTime tOpen = CFAbsoluteTimeGetCurrent();
 
     sendWithEventsTimed(@"Page.bringToFront", nil, session, targetId, 2000, nil);
@@ -781,8 +659,7 @@ static NSDictionary *runInHelperWithHome(NSString *home, pid_t pid, NSString *ki
         usleep(20000);
     }
     CFAbsoluteTime tReady = CFAbsoluteTimeGetCurrent();
-    logPasskeyTiming(home, [NSString stringWithFormat:@"openMode=%@ tls=%lu boot=%dms open=%dms focus=%dms ready=%dms origin=%@",
-                                                      openMode, (unsigned long)tlsStatus,
+    logPasskeyTiming(home, [NSString stringWithFormat:@"boot=%dms open=%dms focus=%dms ready=%dms origin=%@",
                                                       (int)((tBoot - tStart) * 1000),
                                                       (int)((tOpen - tBoot) * 1000),
                                                       (int)((tReady - tOpen) * 1000),

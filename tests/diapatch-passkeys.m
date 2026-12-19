@@ -34,6 +34,46 @@ static void writeBundle(NSString *app, NSString *contents) {
     NSCAssert([contents writeToFile:exe atomically:YES encoding:NSUTF8StringEncoding error:nil], @"writeBundle failed");
 }
 
+static void testDelayedStartupStillReachesThePasskeyWindow(void) {
+    int in[2], out[2];
+    NSCAssert(pipe(in) == 0 && pipe(out) == 0, @"open helper pipes");
+    gHelper.from = fdopen(in[0], "r");
+    gHelper.to = fdopen(out[1], "w");
+    resetHelperReadBuffer(gHelper.from);
+    __block int activations = 0;
+    id observer = [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.diapatches.passkeys.show" object:@(getpid()).stringValue queue:nil usingBlock:^(NSNotification *note) {
+        activations++;
+    }];
+    int reader = out[0], writer = in[1];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char request[2048];
+        usleep(2250000);
+        for (int answer = 0; answer < 2;) {
+            size_t n = 0;
+            while (n < sizeof request && read(reader, request + n, 1) == 1 && request[n]) n++;
+            if (!n || n == sizeof request) break;
+            NSDictionary *msg = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:request length:n] options:0 error:nil];
+            BOOL targets = [msg[@"method"] isEqual:@"Target.getTargets"];
+            NSDictionary *result = targets ? @{ @"targetInfos" : @[ @{ @"type" : @"page", @"targetId" : @"tab" } ] }
+                                           : @{ @"bounds" : @{ @"width" : @480 }, @"windowId" : @7 };
+            NSData *reply = [NSJSONSerialization dataWithJSONObject:@{ @"id" : msg[@"id"], @"result" : result } options:0 error:nil];
+            write(writer, reply.bytes, reply.length);
+            write(writer, "", 1);
+            answer = targets ? 1 : 2;
+        }
+        close(writer);
+        close(reader);
+    });
+    NSString *target;
+    NSNumber *window;
+    NSCAssert(waitForStartupTab(getpid(), 5, &target, &window) == DPStartupReady, @"a slow helper still opens");
+    NSCAssert([target isEqual:@"tab"] && window.intValue == 7, @"the real startup window receives the request");
+    closeHelperStreams();
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:observer];
+    NSCAssert(activations == 1, @"a slow helper comes forward once so the user can answer a pending keychain prompt");
+}
+
 static int countOpenFDs(void) {
     int count = 0;
     for (int fd = 0; fd < 256; fd++)
@@ -623,6 +663,7 @@ int main(int argc, char *argv[]) {
             int after = countOpenFDs();
             return after != before ? 99 : rc;
         }
+        testDelayedStartupStillReachesThePasskeyWindow();
         testApplicationsCopy();
         testHeadlessApp();
         testApplicationsCopyUpgradeInvalidation();

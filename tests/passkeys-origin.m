@@ -217,32 +217,6 @@ static FakeCDPState *runOpenOriginScenario(FakeSiteMode mode, NSString *origin, 
     return state;
 }
 
-static FakeCDPState *runOpenOriginSyntheticScenario(NSString *origin, BOOL *outLanded) {
-    int c2s[2], s2c[2];
-    NSCAssert(pipe(c2s) == 0 && pipe(s2c) == 0, @"pipes");
-
-    FakeCDPState *state = [FakeCDPState new];
-    state.mode = FakeSiteNormal;
-    state.serverReadFD = c2s[0];
-    state.serverWriteFD = s2c[1];
-
-    gHelper.to = fdopen(c2s[1], "w");
-    gHelper.from = fdopen(s2c[0], "r");
-
-    pthread_t th;
-    NSCAssert(pthread_create(&th, NULL, fakeCDPThread, (__bridge void *)state) == 0, @"thread");
-
-    *outLanded = openOriginSynthetic(@"S1", @"T1", origin);
-
-    fclose(gHelper.to);
-    gHelper.to = NULL;
-    pthread_join(th, NULL);
-    resetHelperReadBuffer(NULL);
-    fclose(gHelper.from);
-    gHelper.from = NULL;
-    return state;
-}
-
 static void testOriginAndPathHelpers(void) {
     NSCAssert([originOfURL(@"https://api-4b6bfd4c.duosecurity.com/robots.txt") isEqualToString:@"https://api-4b6bfd4c.duosecurity.com"], @"basic origin");
     NSCAssert([originOfURL(@"https://API-4B6BFD4C.DuoSecurity.COM:443/login") isEqualToString:@"https://api-4b6bfd4c.duosecurity.com"], @"lowercase + default https port");
@@ -261,29 +235,29 @@ static void testOriginAndPathHelpers(void) {
     NSCAssert([candidatePaths(@"relative") isEqual:base], @"relative path rejected");
 }
 
-static void testAllowSyntheticOriginPrefs(void) {
+static void testApplePasswordsRequiresTrustedCertificates(void) {
     NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"passkeys-test-%@", NSUUID.UUID.UUIDString]];
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
 
-    allowSyntheticOrigin(tmp);
+    configureApplePasswords(tmp);
     NSDictionary *def = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[tmp stringByAppendingPathComponent:@"Default/Preferences"]] options:0 error:nil];
-    NSCAssert([def[@"webauthn"][@"allow_with_broken_certs"] isEqual:@YES], @"Default pref written");
+    NSCAssert(!def[@"webauthn"][@"allow_with_broken_certs"], @"passkeys require a valid site certificate");
     NSCAssert([def[@"webauthn"][@"create_in_icloud_keychain"] isEqual:@YES], @"Default icloud keychain pref written");
 
     NSString *p2 = [tmp stringByAppendingPathComponent:@"Profile 2"];
     NSString *p3 = [tmp stringByAppendingPathComponent:@"Profile 3"];
     [fm createDirectoryAtPath:p2 withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:p3 withIntermediateDirectories:YES attributes:nil error:nil];
-    NSData *existing = [NSJSONSerialization dataWithJSONObject:@{ @"profile" : @{ @"name" : @"School" }, @"webauthn" : @{ @"touchid" : @"secret" } } options:0 error:nil];
+    NSData *existing = [NSJSONSerialization dataWithJSONObject:@{ @"profile" : @{ @"name" : @"School" }, @"webauthn" : @{ @"touchid" : @"secret", @"allow_with_broken_certs" : @YES } } options:0 error:nil];
     [existing writeToFile:[p2 stringByAppendingPathComponent:@"Preferences"] atomically:YES];
     [@"not-json" writeToFile:[p3 stringByAppendingPathComponent:@"Preferences"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
-    allowSyntheticOrigin(tmp);
+    configureApplePasswords(tmp);
     NSDictionary *p2Prefs = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[p2 stringByAppendingPathComponent:@"Preferences"]] options:0 error:nil];
     NSCAssert([p2Prefs[@"profile"][@"name"] isEqual:@"School"], @"Profile 2 existing keys preserved");
     NSCAssert([p2Prefs[@"webauthn"][@"touchid"] isEqual:@"secret"], @"Profile 2 existing webauthn keys preserved");
-    NSCAssert([p2Prefs[@"webauthn"][@"allow_with_broken_certs"] isEqual:@YES], @"Profile 2 allow_with_broken_certs set");
+    NSCAssert(!p2Prefs[@"webauthn"][@"allow_with_broken_certs"], @"old helpers drop the certificate exception");
     NSCAssert([p2Prefs[@"webauthn"][@"create_in_icloud_keychain"] isEqual:@YES], @"Profile 2 create_in_icloud_keychain set");
     NSString *p3Raw = [NSString stringWithContentsOfFile:[p3 stringByAppendingPathComponent:@"Preferences"] encoding:NSUTF8StringEncoding error:nil];
     NSCAssert([p3Raw isEqualToString:@"not-json"], @"Corrupt Preferences file left intact");
@@ -327,7 +301,7 @@ static void testEventIndicatesTargetClosed(void) {
 int main(void) {
     @autoreleasepool {
         testOriginAndPathHelpers();
-        testAllowSyntheticOriginPrefs();
+        testApplePasswordsRequiresTrustedCertificates();
         testForgetWindowsPruning();
         testEventIndicatesTargetClosed();
 
@@ -378,13 +352,6 @@ int main(void) {
 
         FakeCDPState *s8 = runOpenOriginScenario(FakeSiteNormal, @"chrome://settings", nil, &landed);
         NSCAssert(!landed && s8.navigatedURLs.count == 0, @"non-http(s) origin rejected");
-
-        FakeCDPState *s9 = runOpenOriginSyntheticScenario(@"https://github.com", &landed);
-        NSCAssert(landed, @"direct synthetic origin lands");
-        NSCAssert([s9.currentOrigin isEqualToString:@"https://github.com"], @"synthetic landed on github.com");
-        NSCAssert([s9.fulfilledURLs isEqual:@[ @"https://github.com/" ]], @"fulfilled directly on root");
-        NSCAssert([s9.fulfilledBody containsString:@"Use your passkey for github.com"], @"synthetic body shows host");
-        NSCAssert(!s9.scriptsDisabledAtEnd && !s9.fetchEnabledAtEnd, @"synthetic direct teardown clean");
 
         puts("PASS: passkeys origin navigation, Duo redirects, and synthetic fallback");
     }
