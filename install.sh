@@ -146,6 +146,31 @@ if [ -f cli/Cargo.toml ]; then
     fi
 fi
 
+running_dia_pids() {
+    resolved="$(cd "$dia_app/Contents/MacOS" 2>/dev/null && pwd -P)/Dia"
+    ps -axo pid=,comm= | while read -r pid command; do
+        [ "$command" != "$dia_app/Contents/MacOS/Dia" ] && [ "$command" != "$resolved" ] || echo "$pid"
+    done
+}
+
+# A running Dia keeps the dylib it launched with, and that dylib trusts only the bin/diapatch built with it. Once the move
+# below replaces bin/diapatch, that Dia's Passkeys and iCloud Passwords checks fail until it quits.
+quit_running_dia() {
+    [ -z "${DIAPATCH_NO_RELAUNCH:-}" ] || return 0
+    pids=$(running_dia_pids)
+    [ -n "$pids" ] || return 0
+    echo "Quitting Dia before replacing DiaTweaks; it reopens when the install finishes..."
+    for pid in $pids; do
+        osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).terminate" >/dev/null 2>&1 || true
+    done
+    for _ in $(seq 240); do
+        [ -n "$(running_dia_pids)" ] || return 0
+        sleep 0.25
+    done
+    die "Dia didn't quit, so nothing changed. Quit Dia, then run ./install.sh again."
+}
+quit_running_dia
+
 rm -rf "$incoming"
 # A release staged earlier would otherwise replace this build the next time Dia quits.
 rm -rf "$support/staged/DiaTweaks" "$support/staged/DiaTweaks.building"

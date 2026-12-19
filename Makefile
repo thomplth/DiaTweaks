@@ -795,6 +795,10 @@ test-sync-bridge-session:
 test-sync-bridge-open:
 	tests/sync-bridge-open-e2e
 
+.PHONY: test-install-quits-dia
+test-install-quits-dia:
+	tests/install-quits-dia-e2e
+
 patch:
 	@scripts/new-patch "$(NAME)"
 

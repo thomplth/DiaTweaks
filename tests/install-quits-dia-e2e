@@ -1,0 +1,82 @@
+#!/bin/bash
+# End-to-end test that install.sh quits the running Dia before it replaces bin/diapatch.
+#
+# Usage: tests/install-quits-dia-e2e
+#
+# Runs on the CI Mac against a stand-in Dia.app and a scratch DiaPatches home, never on this Mac or a real Dia.
+#
+# Environment:
+#   DIATWEAKS_CI_HOST  host to run on (default: mbp-ci)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+host="${DIATWEAKS_CI_HOST:-mbp-ci}"
+remote="ci-work/diatweaks/install-quits-dia"
+ssh -o BatchMode=yes "$host" "rm -rf ~/$remote && mkdir -p ~/$remote/src"
+git ls-files -z --cached --others --exclude-standard | rsync -az --from0 --files-from=- ./ "$host:~/$remote/src/"
+ssh -o BatchMode=yes "$host" "ci-lock run desktop --label 'diatweaks install quits dia e2e' -- bash -s" <<'REMOTE'
+set -euo pipefail
+dir="$HOME/ci-work/diatweaks/install-quits-dia"
+app="$dir/Dia.app"
+home="$dir/home"
+pid=
+trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true' EXIT
+
+mkdir -p "$app/Contents/MacOS" "$home/bin"
+printf 'the diapatch the running Dia launched with\n' > "$home/bin/diapatch"
+chmod +x "$home/bin/diapatch"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.diapatches.tests.install-quits-dia</string>
+<key>CFBundleExecutable</key><string>Dia</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+cat > "$dir/stand-in.m" <<'SOURCE'
+#import <AppKit/AppKit.h>
+@interface Recorder : NSObject <NSApplicationDelegate>
+@end
+@implementation Recorder
+- (void)applicationWillTerminate:(NSNotification *)note {
+    NSString *home = @(getenv("STAND_IN_HOME"));
+    NSString *diapatch = [NSString stringWithContentsOfFile:[home stringByAppendingPathComponent:@"bin/diapatch"] encoding:NSUTF8StringEncoding error:nil];
+    [diapatch ?: @"missing\n" writeToFile:[home stringByAppendingPathComponent:@"diapatch-at-quit"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+@end
+int main(void) {
+    @autoreleasepool {
+        Recorder *recorder = [Recorder new];
+        NSApplication.sharedApplication.delegate = recorder;
+        NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+        [NSApp run];
+    }
+}
+SOURCE
+clang -fobjc-arc -framework AppKit -o "$app/Contents/MacOS/Dia" "$dir/stand-in.m"
+codesign -s - "$app" 2>/dev/null
+
+STAND_IN_HOME="$home" "$app/Contents/MacOS/Dia" &
+pid=$!
+sleep 2
+kill -0 "$pid" || { echo "FAIL: the stand-in Dia didn't start"; exit 1; }
+
+cd "$dir/src"
+DIAPATCH_HOME="$home" DIAPATCH_APP="$app" DIAPATCH_SKIP_APP_CHECK=1 DIAPATCH_NO_AGENT=1 DIAPATCH_CACHE="$dir/cache" \
+    DIATWEAKS_LINK_DIR="$dir/link" ./install.sh --yes > "$dir/install.log" 2>&1 || true
+
+failures=0
+if kill -0 "$pid" 2>/dev/null; then
+    echo "FAIL: install.sh left the running Dia open"
+    failures=1
+elif [ "$(cat "$home/diapatch-at-quit" 2>/dev/null)" != "the diapatch the running Dia launched with" ]; then
+    echo "FAIL: Dia quit only after install.sh replaced bin/diapatch (it saw: $(head -c 80 "$home/diapatch-at-quit" 2>/dev/null | tr -d '\0' | head -1))"
+    failures=1
+fi
+if cmp -s "$home/bin/diapatch" build/diapatch; then :; else
+    echo "FAIL: install.sh didn't install the new bin/diapatch"
+    failures=1
+fi
+[ "$failures" = 0 ] && echo "install.sh quits the running Dia before it replaces bin/diapatch" || { tail -20 "$dir/install.log"; exit 1; }
+REMOTE
