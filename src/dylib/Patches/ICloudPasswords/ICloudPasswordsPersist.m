@@ -167,8 +167,9 @@ static BOOL DPStagedExtensionReusable(NSString *folder) {
     NSString *manifestPath = [folder stringByAppendingPathComponent:@"manifest.json"];
     NSString *bgPath = [folder stringByAppendingPathComponent:@"background.js"];
     if (![fm fileExistsAtPath:manifestPath] || ![fm fileExistsAtPath:bgPath]) return NO;
-    NSString *bg = [NSString stringWithContentsOfFile:bgPath encoding:NSUTF8StringEncoding error:nil];
-    return [bg containsString:@"com.diapatches.icloudpasswords"];
+    NSData *data = [NSData dataWithContentsOfFile:manifestPath];
+    NSDictionary *manifest = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [manifest isKindOfClass:NSDictionary.class] && [manifest[@"name"] isEqual:@"iCloud Passwords (Persistent)"];
 }
 
 static BOOL DPSetUpPersistICloudPasswords(void) {
@@ -183,81 +184,90 @@ static BOOL DPSetUpPersistICloudPasswords(void) {
 
     NSFileManager *fm = NSFileManager.defaultManager;
     NSError *error = nil;
-    if (reuseStaged) {
-        NSString *manifestPath = [folder stringByAppendingPathComponent:@"manifest.json"];
-        NSData *manifestData = [NSData dataWithContentsOfFile:manifestPath options:0 error:&error];
-        NSMutableDictionary *manifest = manifestData ? [NSJSONSerialization JSONObjectWithData:manifestData options:NSJSONReadingMutableContainers error:&error] : nil;
-        if (![manifest isKindOfClass:NSMutableDictionary.class]) {
-            gPersistWriteFailure = (DPHostWriteFailure){error, manifestPath};
-            return NO;
-        }
-        [manifest removeObjectForKey:@"update_url"];
-        manifest[@"key"] = [key base64EncodedStringWithOptions:0];
-        manifest[@"name"] = @"iCloud Passwords (Persistent)";
-        manifest[@"version"] = DPPersistLaunchVersion();
-        NSData *newManifest = [NSJSONSerialization dataWithJSONObject:manifest options:NSJSONWritingPrettyPrinted error:&error];
-        if (!newManifest || ![newManifest writeToFile:manifestPath options:NSDataWritingAtomic error:&error]) {
-            gPersistWriteFailure = (DPHostWriteFailure){error, manifestPath};
-            return NO;
-        }
-    } else {
-        NSString *staging = [folder stringByAppendingFormat:@".staging.%d", getpid()];
+    NSString *staging = [folder stringByAppendingFormat:@".staging.%d", getpid()];
+    [fm removeItemAtPath:staging error:nil];
+
+    if (![fm createDirectoryAtPath:folder.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error]
+        || ![fm copyItemAtPath:source ?: folder toPath:staging error:&error]) {
+        gPersistWriteFailure = (DPHostWriteFailure){error, staging};
         [fm removeItemAtPath:staging error:nil];
+        return NO;
+    }
 
-        if (![fm createDirectoryAtPath:folder.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error]
-            || ![fm copyItemAtPath:source toPath:staging error:&error]) {
-            gPersistWriteFailure = (DPHostWriteFailure){error, staging};
+    [fm removeItemAtPath:[staging stringByAppendingPathComponent:@"_metadata"] error:nil];
+
+    NSString *manifestPath = [staging stringByAppendingPathComponent:@"manifest.json"];
+    NSData *manifestData = [NSData dataWithContentsOfFile:manifestPath options:0 error:&error];
+    NSMutableDictionary *manifest = manifestData ? [NSJSONSerialization JSONObjectWithData:manifestData options:NSJSONReadingMutableContainers error:&error] : nil;
+    if (![manifest isKindOfClass:NSMutableDictionary.class] || ![manifest[@"background"] isKindOfClass:NSMutableDictionary.class]
+        || ![manifest[@"permissions"] isKindOfClass:NSArray.class]) {
+        gPersistWriteFailure = (DPHostWriteFailure){error, manifestPath};
+        [fm removeItemAtPath:staging error:nil];
+        return NO;
+    }
+    NSString *origVersion = [manifest[@"version"] isKindOfClass:NSString.class] ? manifest[@"version"] : @"3.0";
+    [manifest removeObjectForKey:@"update_url"];
+    manifest[@"key"] = [key base64EncodedStringWithOptions:0];
+    manifest[@"name"] = @"iCloud Passwords (Persistent)";
+    manifest[@"version"] = DPPersistLaunchVersion();
+    NSMutableArray *permissions = manifest[@"permissions"];
+    if (![permissions containsObject:@"management"]) [permissions addObject:@"management"];
+    if (!reuseStaged) manifest[@"version_name"] = [NSString stringWithFormat:@"%@ (DiaTweaks)", origVersion];
+    NSString *bgPath = [staging stringByAppendingPathComponent:@"background.js"];
+    NSData *origBG = [NSData dataWithContentsOfFile:bgPath options:0 error:&error];
+    if (!origBG.length) {
+        gPersistWriteFailure = (DPHostWriteFailure){error, bgPath};
+        [fm removeItemAtPath:staging error:nil];
+        return NO;
+    }
+    NSData *legacyHost = [@"com.diapatches.icloudpasswords" dataUsingEncoding:NSUTF8StringEncoding];
+    if (reuseStaged && [origBG rangeOfData:legacyHost options:0 range:NSMakeRange(0, origBG.length)].location != NSNotFound) {
+        NSData *separator = [@"\n})();\n\n" dataUsingEncoding:NSUTF8StringEncoding];
+        NSRange end = [origBG rangeOfData:separator options:0 range:NSMakeRange(0, origBG.length)];
+        if (end.location == NSNotFound || NSMaxRange(end) >= origBG.length) {
             [fm removeItemAtPath:staging error:nil];
             return NO;
         }
-
-        // Remove Chrome Web Store verification metadata so Chromium loads the unpacked copy cleanly.
-        [fm removeItemAtPath:[staging stringByAppendingPathComponent:@"_metadata"] error:nil];
-
-        NSString *manifestPath = [staging stringByAppendingPathComponent:@"manifest.json"];
-        NSData *manifestData = [NSData dataWithContentsOfFile:manifestPath options:0 error:&error];
-        NSMutableDictionary *manifest = manifestData ? [NSJSONSerialization JSONObjectWithData:manifestData options:NSJSONReadingMutableContainers error:&error] : nil;
-        if (![manifest isKindOfClass:NSMutableDictionary.class]) {
-            gPersistWriteFailure = (DPHostWriteFailure){error, manifestPath};
-            [fm removeItemAtPath:staging error:nil];
-            return NO;
-        }
-        NSString *origVersion = [manifest[@"version"] isKindOfClass:NSString.class] ? manifest[@"version"] : @"3.0";
-        [manifest removeObjectForKey:@"update_url"];
-        manifest[@"key"] = [key base64EncodedStringWithOptions:0];
-        manifest[@"name"] = @"iCloud Passwords (Persistent)";
-        manifest[@"version"] = DPPersistLaunchVersion();
-        manifest[@"version_name"] = [NSString stringWithFormat:@"%@ (DiaTweaks)", origVersion];
-        NSData *newManifest = [NSJSONSerialization dataWithJSONObject:manifest options:NSJSONWritingPrettyPrinted error:&error];
-        if (!newManifest || ![newManifest writeToFile:manifestPath options:NSDataWritingAtomic error:&error]) {
-            gPersistWriteFailure = (DPHostWriteFailure){error, manifestPath};
-            [fm removeItemAtPath:staging error:nil];
-            return NO;
-        }
-
-        NSString *bgPath = [staging stringByAppendingPathComponent:@"background.js"];
-        NSData *origBG = [NSData dataWithContentsOfFile:bgPath options:0 error:&error];
-        if (!origBG.length) {
+        origBG = [origBG subdataWithRange:NSMakeRange(NSMaxRange(end), origBG.length - NSMaxRange(end))];
+        if (![origBG writeToFile:bgPath options:NSDataWritingAtomic error:&error]) {
             gPersistWriteFailure = (DPHostWriteFailure){error, bgPath};
             [fm removeItemAtPath:staging error:nil];
             return NO;
         }
-        NSMutableData *patchedBG = [NSMutableData dataWithCapacity:prelude.length + 1 + origBG.length];
-        [patchedBG appendData:prelude];
-        [patchedBG appendBytes:"\n" length:1];
-        [patchedBG appendData:origBG];
-        if (![patchedBG writeToFile:bgPath options:NSDataWritingAtomic error:&error]) {
-            gPersistWriteFailure = (DPHostWriteFailure){error, bgPath};
-            [fm removeItemAtPath:staging error:nil];
-            return NO;
-        }
+    }
+    NSMutableData *patchedBG = [NSMutableData dataWithCapacity:prelude.length + 1 + origBG.length];
+    [patchedBG appendData:prelude];
+    [patchedBG appendBytes:"\n" length:1];
+    [patchedBG appendData:origBG];
+    // Chromium can start the old cached worker even after loading a new manifest version.
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(patchedBG.bytes, (CC_LONG)patchedBG.length, digest);
+    NSString *worker = [NSString stringWithFormat:@"background-%08x%08x.js", OSReadBigInt32(digest, 0), OSReadBigInt32(digest, 4)];
+    NSString *previous = manifest[@"background"][@"service_worker"];
+    if (reuseStaged && [previous isKindOfClass:NSString.class] && [previous hasPrefix:@"background-"] && [previous isEqual:previous.lastPathComponent])
+        [fm removeItemAtPath:[staging stringByAppendingPathComponent:previous] error:nil];
+    bgPath = [staging stringByAppendingPathComponent:worker];
+    if (![patchedBG writeToFile:bgPath options:NSDataWritingAtomic error:&error]) {
+        gPersistWriteFailure = (DPHostWriteFailure){error, bgPath};
+        [fm removeItemAtPath:staging error:nil];
+        return NO;
+    }
+    manifest[@"background"][@"service_worker"] = worker;
+    NSData *newManifest = [NSJSONSerialization dataWithJSONObject:manifest options:NSJSONWritingPrettyPrinted error:&error];
+    if (!newManifest || ![newManifest writeToFile:manifestPath options:NSDataWritingAtomic error:&error]) {
+        gPersistWriteFailure = (DPHostWriteFailure){error, manifestPath};
+        [fm removeItemAtPath:staging error:nil];
+        return NO;
+    }
 
-        [fm removeItemAtPath:folder error:nil];
-        if (![fm moveItemAtPath:staging toPath:folder error:&error]) {
-            gPersistWriteFailure = (DPHostWriteFailure){error, folder};
-            [fm removeItemAtPath:staging error:nil];
-            return NO;
-        }
+    BOOL replaced = [fm fileExistsAtPath:folder]
+        ? [fm replaceItemAtURL:[NSURL fileURLWithPath:folder] withItemAtURL:[NSURL fileURLWithPath:staging] backupItemName:nil
+                       options:NSFileManagerItemReplacementUsingNewMetadataOnly resultingItemURL:NULL error:&error]
+        : [fm moveItemAtPath:staging toPath:folder error:&error];
+    if (!replaced) {
+        gPersistWriteFailure = (DPHostWriteFailure){error, folder};
+        [fm removeItemAtPath:staging error:nil];
+        return NO;
     }
 
     NSString *hostFolder = DPHostFolder(YES, &error);
@@ -326,7 +336,7 @@ static void DPApplyICloudPasswordsPersist(DPPatch *patch) {
     NSAlert *alert = [NSAlert new];
     alert.messageText = patch->on ? @"Relaunch Dia to keep iCloud Passwords signed in" : @"Relaunch Dia to stop keeping iCloud Passwords signed in";
     if (patch->on && DPStockAppleExtensionEnabled()) {
-        alert.informativeText = @"Disable the original Chrome Web Store iCloud Passwords extension in chrome://extensions after relaunching so AutoFill menus don’t appear twice.";
+        alert.informativeText = @"The persistent copy will disable Apple’s original extension after connecting. It stays installed for updates.";
     }
     [alert addButtonWithTitle:@"Relaunch"];
     [alert addButtonWithTitle:@"Later"];
@@ -338,7 +348,7 @@ DP_PATCH(DPICloudPasswordsPersist) {
     .order = 104,
     .defaultOn = NO,
     .title = @"Keep iCloud Passwords Signed In",
-    .detail = @"Keep iCloud Passwords authenticated across Dia relaunches. Loads a local copy of Apple’s extension and keeps Apple’s helper running with the session key in RAM only. Disable the Chrome Web Store extension in chrome://extensions to avoid duplicate menus.",
+    .detail = @"Keep iCloud Passwords authenticated across Dia relaunches. Loads a local copy of Apple’s extension and keeps Apple’s helper running with the session key in RAM only. Automatically disables the original extension to avoid duplicate codes.",
     .symbol = @"key.viewfinder",
     .tint = @"systemGreenColor",
     .section = @"Passwords",

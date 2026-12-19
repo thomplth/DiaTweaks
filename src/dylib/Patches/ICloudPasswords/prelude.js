@@ -9,6 +9,14 @@
   const CMD_SAVE = 9001;
   const CMD_CLEAR = 9002;
 
+  async function disableDuplicate() {
+    const id = "pejdijmoenmkgeppbflobdenhhabjlaj";
+    try {
+      const stock = await chrome.management.get(id);
+      if (stock.enabled && stock.mayDisable !== false) await chrome.management.setEnabled(id, false);
+    } catch (_) {}
+  }
+
   let profileIdPromise = null;
   function randomId() {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -96,7 +104,10 @@
               safePost({ cmd: CMD_CLEAR, diaTweaksClear: true });
             }
           }
+          void disableDuplicate();
           const queued = pendingOutgoing.splice(0);
+          if (queued.some(item => item?.cmd === CMD_CHALLENGE) && typeof ChallengePIN === "function"
+              && g_theState === ContextState.NotInSession) ChallengePIN();
           for (const item of queued) {
             if (item && item.cmd === CMD_CHALLENGE) continue;
             safePost(item);

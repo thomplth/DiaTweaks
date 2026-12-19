@@ -12,7 +12,13 @@ function runPreludeTests(preludeSource) {
   let currentPortHandlers = [];
   let currentDisconnectHandlers = [];
 
+  const changed = [];
+  const apple = "pejdijmoenmkgeppbflobdenhhabjlaj";
   globalThis.chrome = {
+    management: {
+      async get(id) { return { id, enabled: changed.length === 0, mayDisable: true }; },
+      async setEnabled(id, enabled) { changed.push([id, enabled]); },
+    },
     storage: {
       local: {
         get(keys, cb) {
@@ -107,6 +113,10 @@ function runPreludeTests(preludeSource) {
   const port = chrome.runtime.connectNative("com.apple.passwordmanager");
   assert(connectedHosts[1] === "com.diapatches.icloudpasswords", "Apple host should redirect");
 
+  globalThis.ChallengePIN = () => {
+    setGlobalState(ContextState.ChallengeSent);
+    port.postMessage({ cmd: 2, msg: "fresh" });
+  };
   let throwOnNextCmd4 = false;
   port.onMessage.addListener(async (e) => {
     if (e.cmd === 14) {
@@ -137,18 +147,20 @@ function runPreludeTests(preludeSource) {
     const profileId = rawSent[0].diaTweaksProfileId;
     assert(storage.diaTweaksProfileId === profileId, "profileId stored in chrome.storage.local");
 
-    // Host replies cmd 14 (no resume yet)
+    assert(!changed.length, "the original stays enabled until the persistent host answers");
     await emitFromHost({ cmd: 14, capabilities: { shouldUseBase64: true } });
-    assert(g_theState === ContextState.NotInSession, "state stays NotInSession without resume");
-    // Queued cmd 2 should be dropped; cmd 8 should be flushed
-    assert(rawSent.length === 2 && rawSent[1].cmd === 8, "cmd 8 flushed and stale cmd 2 dropped");
+    assert(g_theState === ContextState.ChallengeSent, "an early pairing request gets a fresh challenge after hello");
+    assert(rawSent.filter(m => m.cmd === 2).length === 1 && rawSent.some(m => m.msg === "fresh"), "the obsolete challenge is never replayed");
+    assert(rawSent.some(m => m.cmd === 8), "queued tab event reaches the helper");
+    assert(JSON.stringify(changed) === JSON.stringify([[apple, false]]), "only the duplicate Apple extension is disabled");
+    rawSent = [];
 
     // Simulate pairing m2 success
     await emitFromHost({ cmd: 2, payload: { QID: "m2", PAKE: "ok" } });
     assert(g_theState === ContextState.SessionKeySet, "state should be SessionKeySet after m2");
-    assert(rawSent.length === 3 && rawSent[2].cmd === 9001, "prelude should send cmd 9001 save after m2");
-    assert(rawSent[2].diaTweaksSave.tid === "11,22,33,44", "saved tid matches");
-    assert(JSON.stringify(rawSent[2].diaTweaksSave.encKey) === "[101,-202,303,404]", "saved encKey matches");
+    assert(rawSent.length === 1 && rawSent[0].cmd === 9001, "prelude should send cmd 9001 save after m2");
+    assert(rawSent[0].diaTweaksSave.tid === "11,22,33,44", "saved tid matches");
+    assert(JSON.stringify(rawSent[0].diaTweaksSave.encKey) === "[101,-202,303,404]", "saved encKey matches");
     // Ensure ZERO key material in storage
     assert(Object.keys(storage).length === 1 && Object.keys(storage)[0] === "diaTweaksProfileId", "no keys written to storage");
 
@@ -156,7 +168,7 @@ function runPreludeTests(preludeSource) {
     throwOnNextCmd4 = true;
     await emitFromHost({ cmd: 4, payload: { SMSG: "bad" } });
     assert(g_theState === ContextState.NotInSession, "decryption error resets state");
-    assert(rawSent.length === 4 && rawSent[3].cmd === 9002 && rawSent[3].diaTweaksClear === true, "decryption error sends cmd 9002");
+    assert(rawSent.length === 2 && rawSent[1].cmd === 9002 && rawSent[1].diaTweaksClear === true, "decryption error sends cmd 9002");
     throwOnNextCmd4 = false;
 
     // Simulate relaunch (new port) with diaTweaksResume
@@ -191,6 +203,7 @@ function runPreludeTests(preludeSource) {
     await emitFromHost({ cmd: 10 });
     assert(g_theState === ContextState.NotInSession, "cmd 10 drops session");
     assert(rawSent.length === 3 && rawSent[2].cmd === 9002, "cmd 10 triggers cmd 9002 clear");
+    assert(changed.length === 1, "a disabled copy stays untouched on relaunch");
     return "OK";
   });
 }

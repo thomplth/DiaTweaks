@@ -313,6 +313,8 @@ static void testExtensionStagingAndOrigin(void) {
             @"version" : spec[2],
             @"update_url" : @"https://clients2.google.com/service/update2/crx",
             @"key" : @"OLD_APPLE_KEY",
+            @"permissions" : @[ @"storage", @"nativeMessaging" ],
+            @"background" : @{ @"service_worker" : @"background.js" },
         };
         NSData *mData = [NSJSONSerialization dataWithJSONObject:manifest options:0 error:nil];
         [mData writeToFile:[dir stringByAppendingPathComponent:@"manifest.json"] atomically:YES];
@@ -333,11 +335,16 @@ static void testExtensionStagingAndOrigin(void) {
     NSCAssert(![fm fileExistsAtPath:[staged stringByAppendingPathComponent:@"_metadata"]], @"_metadata must be stripped");
 
     NSDictionary *stagedManifest = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[staged stringByAppendingPathComponent:@"manifest.json"]] options:0 error:nil];
+    NSCAssert(([stagedManifest[@"permissions"] isEqual:@[ @"storage", @"nativeMessaging", @"management" ]]), @"the persistent copy can disable the duplicate without losing Apple permissions");
     NSCAssert(!stagedManifest[@"update_url"], @"update_url must be removed");
     NSCAssert([stagedManifest[@"version_name"] isEqualToString:@"3.4.1 (DiaTweaks)"], @"must pick latest version 3.4.1, got %@", stagedManifest[@"version_name"]);
     NSCAssert(![stagedManifest[@"key"] isEqualToString:@"OLD_APPLE_KEY"], @"must replace key with per-Mac key");
 
-    NSString *stagedBG = [NSString stringWithContentsOfFile:[staged stringByAppendingPathComponent:@"background.js"] encoding:NSUTF8StringEncoding error:nil];
+    NSString *worker = stagedManifest[@"background"][@"service_worker"];
+    NSCAssert([worker hasPrefix:@"background-"], @"a new wrapper gets a distinct worker URL so Chromium cannot run the cached worker");
+    NSString *stagedBG = [NSString stringWithContentsOfFile:[staged stringByAppendingPathComponent:worker] encoding:NSUTF8StringEncoding error:nil];
+    NSString *original = [NSString stringWithContentsOfFile:[staged stringByAppendingPathComponent:@"background.js"] encoding:NSUTF8StringEncoding error:nil];
+    NSCAssert([original isEqual:@"var APPLE_BG = true;"], @"Apple’s original script remains available for future upgrades");
     NSCAssert([stagedBG containsString:@"com.diapatches.icloudpasswords"], @"prelude must be prepended");
     NSCAssert([stagedBG hasSuffix:@"var APPLE_BG = true;"], @"original background.js must remain intact");
 
@@ -355,7 +362,16 @@ static void testExtensionStagingAndOrigin(void) {
     [fm removeItemAtPath:DPAppSupport(@"Dia/User Data/Profile 2/Extensions") error:nil];
     NSCAssert(DPAppleExtensionSource() == nil, @"source should now be gone");
     NSCAssert(DPSetUpPersistICloudPasswords(), @"re-staging should reuse already-staged copy");
+    NSString *reusedBG = [NSString stringWithContentsOfFile:[staged stringByAppendingPathComponent:worker] encoding:NSUTF8StringEncoding error:nil];
+    NSCAssert([reusedBG isEqual:stagedBG], @"restaging preserves the worker and wraps Apple’s script exactly once");
     NSCAssert(DPPersistICloudPasswordsProblem(&DPICloudPasswordsPersist) == nil, @"ready should still pass after Web Store uninstall");
+
+    NSString *legacy = @"(function () { const host = 'com.diapatches.icloudpasswords';\n})();\n\nvar APPLE_BG = true;";
+    [legacy writeToFile:[staged stringByAppendingPathComponent:@"background.js"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [fm removeItemAtPath:[staged stringByAppendingPathComponent:worker] error:nil];
+    NSCAssert(DPSetUpPersistICloudPasswords(), @"an old staged copy upgrades without the Web Store extension");
+    NSString *upgraded = [NSString stringWithContentsOfFile:[staged stringByAppendingPathComponent:worker] encoding:NSUTF8StringEncoding error:nil];
+    NSCAssert([upgraded isEqual:stagedBG], @"the current wrapper replaces the old wrapper exactly once");
 
     // Disable cleans up staged extension + host manifest + drops flag
     DPICloudPasswordsPersist.on = NO;
