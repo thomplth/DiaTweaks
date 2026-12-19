@@ -111,6 +111,17 @@ BOOL DPTesting;
 
 typedef NS_ENUM(NSInteger, DPReadyFailure) { DPReadyFailureSkipsThisLaunch, DPReadyFailureUndoesSwitch };
 
+// Dia's unified log keeps these lines about a day, so a tweak found off later can't be traced without diapatch.log.
+static void DPLogToDiapatchLog(NSString *line) {
+    FILE *log = fopen(DPAppSupport(@"DiaPatches/diapatch.log").fileSystemRepresentation, "a");
+    if (!log) return;
+    char stamp[20];
+    time_t now = time(NULL);
+    strftime(stamp, sizeof stamp, "%F %T", localtime(&now));
+    fprintf(log, "%s dia[%d] %s\n", stamp, getpid(), line.UTF8String);
+    fclose(log);
+}
+
 static void DPEnsureReady(DPPatch *patch, DPReadyFailure failure) {
     NSString *problem = patch->ready(patch);
     for (int tries = 1; problem && tries < 3; tries++) {
@@ -118,9 +129,10 @@ static void DPEnsureReady(DPPatch *patch, DPReadyFailure failure) {
         problem = patch->ready(patch);
     }
     if (!problem || DPTesting) return;
-    NSLog(@"DiaPatches: %@ couldn't turn on: %@", patch->title, problem);
-    patch->on = NO;
     BOOL undoesSwitch = failure == DPReadyFailureUndoesSwitch;
+    NSLog(@"DiaPatches: %@ couldn't turn on: %@", patch->title, problem);
+    DPLogToDiapatchLog([NSString stringWithFormat:@"%@ couldn't turn on %@: %@", patch->title, undoesSwitch ? @"when switched on" : @"at launch", problem]);
+    patch->on = NO;
     // Only a switch the user just flipped is saved off. Saving NO after a failed launch check turned Passkeys and both iCloud
     // Passwords tweaks off for every later launch, though the problem had cleared by the next one.
     if (undoesSwitch) [DPSettingsDefaults() setBool:NO forKey:patch->key];

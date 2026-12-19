@@ -452,7 +452,13 @@ int main(void) {
         DPPatchCount = 1;
         [defaults setBool:YES forKey:@"unreadyTest"];
         DPUnreadyStub.on = DPEffectiveOn(&DPUnreadyStub);
+        NSString *diapatchLog = [@(homeDir) stringByAppendingPathComponent:@"diapatch.log"];
+        [NSFileManager.defaultManager createDirectoryAtPath:@(homeDir) withIntermediateDirectories:YES attributes:nil error:nil];
+        [@"2026-12-18 12:40:27 install[1] installed patched Dia\n" writeToFile:diapatchLog atomically:YES encoding:NSUTF8StringEncoding error:nil];
         DPInstallPatches();
+        NSString *logged = [NSString stringWithContentsOfFile:diapatchLog encoding:NSUTF8StringEncoding error:nil];
+        expect([logged hasPrefix:@"2026-12-18 12:40:27 install[1] installed patched Dia\n"] && [logged containsString:@"Unready Test couldn't turn on at launch: bin/diapatch is missing."],
+               @"a failed launch check adds the tweak and its problem to diapatch.log, after what was already there");
         expect(!DPUnreadyStub.on, @"a tweak that can't get ready at launch stays off for that launch");
         expect(DPSavedOn(&DPUnreadyStub), @"a tweak that can't get ready at launch stays saved on, so the next launch tries again");
         DPSetPatch(&DPUnreadyStub, YES, YES);
