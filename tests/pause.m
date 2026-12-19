@@ -36,7 +36,7 @@ static void DPCleanPauseScratch(void) {
 void DPApplyHides(DPPatch *patch) {}
 NSString *DPVerifyHides(DPPatch *patch) { return nil; }
 void DPInstallHides(void) {}
-void DPOnLaunch(void (^block)(void)) {}
+void DPOnLaunch(void (^block)(void)) { block(); }
 void DPOnQuit(void (^block)(void)) {}
 void DPSetHint(NSView *view, NSString *text) {}
 NSString *DPHintOf(NSView *view) { return nil; }
@@ -94,6 +94,8 @@ static void DPApplyStub(DPPatch *patch) {
     applied++;
     lastOn = patch->on;
 }
+
+static NSString *DPUnreadyProblem(DPPatch *patch) { return @"bin/diapatch is missing."; }
 
 static NSMenu *DPStubChoices(void) {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Style"];
@@ -438,6 +440,23 @@ int main(void) {
         NSEvent *backspace = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:shortcutWindow.windowNumber context:nil characters:@"\x7f" charactersIgnoringModifiers:@"\x7f" isARepeat:NO keyCode:kVK_Delete];
         [clashButton record:backspace];
         expect(clashButton.monitor == nil && [clashButton.label.stringValue isEqual:@"Add new…"], @"Backspace clears shortcut and stops recording");
+
+        DPSetPaused(NO);
+        DPCurrentLaunch = DPLaunchNormal;
+        static DPPatch DPUnreadyStub = {
+            .key = @"unreadyTest", .title = @"Unready Test", .detail = @"", .symbol = @"star.fill", .tint = @"systemBlueColor",
+            .section = @"Test", .ready = DPUnreadyProblem,
+        };
+        static DPPatch *withUnready[] = { &DPUnreadyStub };
+        DPPatches = withUnready;
+        DPPatchCount = 1;
+        [defaults setBool:YES forKey:@"unreadyTest"];
+        DPUnreadyStub.on = DPEffectiveOn(&DPUnreadyStub);
+        DPInstallPatches();
+        expect(!DPUnreadyStub.on, @"a tweak that can't get ready at launch stays off for that launch");
+        expect(DPSavedOn(&DPUnreadyStub), @"a tweak that can't get ready at launch stays saved on, so the next launch tries again");
+        DPSetPatch(&DPUnreadyStub, YES, YES);
+        expect(!DPUnreadyStub.on && !DPSavedOn(&DPUnreadyStub), @"switching on a tweak that can't get ready saves it off again");
     }
     if (!failures) printf("all pause checks passed\n");
     return failures ? 1 : 0;

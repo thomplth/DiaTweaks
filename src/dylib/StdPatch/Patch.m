@@ -109,7 +109,9 @@ BOOL DPAnimating(void) {
 
 BOOL DPTesting;
 
-static void DPEnsureReady(DPPatch *patch) {
+typedef NS_ENUM(NSInteger, DPReadyFailure) { DPReadyFailureSkipsThisLaunch, DPReadyFailureUndoesSwitch };
+
+static void DPEnsureReady(DPPatch *patch, DPReadyFailure failure) {
     NSString *problem = patch->ready(patch);
     for (int tries = 1; problem && tries < 3; tries++) {
         if (patch->apply) patch->apply(patch);
@@ -118,13 +120,16 @@ static void DPEnsureReady(DPPatch *patch) {
     if (!problem || DPTesting) return;
     NSLog(@"DiaPatches: %@ couldn't turn on: %@", patch->title, problem);
     patch->on = NO;
-    [DPSettingsDefaults() setBool:NO forKey:patch->key];
+    BOOL undoesSwitch = failure == DPReadyFailureUndoesSwitch;
+    // Only a switch the user just flipped is saved off. Saving NO after a failed launch check turned Passkeys and both iCloud
+    // Passwords tweaks off for every later launch, though the problem had cleared by the next one.
+    if (undoesSwitch) [DPSettingsDefaults() setBool:NO forKey:patch->key];
     if (patch->apply) patch->apply(patch);
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter postNotificationName:DPPatchesDidChangeNotification object:nil];
         NSAlert *alert = [NSAlert new];
         alert.messageText = [NSString stringWithFormat:@"Couldn’t turn on %@", patch->title];
-        alert.informativeText = problem;
+        alert.informativeText = undoesSwitch ? problem : [problem stringByAppendingString:@" It stays on in Settings, so Dia tries again the next time it opens."];
         [alert runModal];
     });
 }
@@ -140,7 +145,7 @@ void DPSetPatch(DPPatch *patch, BOOL on, BOOL save) {
     if (patch->apply) patch->apply(patch);
     else if (patch->relayout) DPAnimate();
     else patch->progress = on;
-    if (on && patch->ready) DPEnsureReady(patch);
+    if (on && patch->ready) DPEnsureReady(patch, save ? DPReadyFailureUndoesSwitch : DPReadyFailureSkipsThisLaunch);
 }
 
 BOOL DPEffectiveOn(DPPatch *patch) { return !DPPatchActivationPaused() && DPSavedOn(patch); }
@@ -333,7 +338,7 @@ void DPInstallPatches(void) {
         for (NSUInteger i = 0; i < DPPatchCount; i++)
             if (!DPPatches[i]->unavailable && DPPatches[i]->install && DPPatches[i]->installLate == late) DPPatches[i]->install();
     DPOnLaunch(^{
-        for (NSUInteger i = 0; i < DPPatchCount; i++) if (DPPatches[i]->on && DPPatches[i]->ready) DPEnsureReady(DPPatches[i]);
+        for (NSUInteger i = 0; i < DPPatchCount; i++) if (DPPatches[i]->on && DPPatches[i]->ready) DPEnsureReady(DPPatches[i], DPReadyFailureSkipsThisLaunch);
     });
     DPInstallHides();
 }
