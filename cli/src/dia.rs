@@ -310,6 +310,18 @@ pub fn staged_ready(support: &Path) -> bool {
     ready.trim() == meta.ino().to_string()
 }
 
+// diapatch exits 0 even when it couldn't reopen Dia, so look; the process can trail `open` by a moment.
+pub fn came_back(app: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !is_running(app) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    true
+}
+
 pub fn has_linked_icon_catalog(app: &Path) -> bool {
     let is_symlink = fs::symlink_metadata(app.join("Contents/Resources/Assets.car"))
         .is_ok_and(|meta| meta.file_type().is_symlink());

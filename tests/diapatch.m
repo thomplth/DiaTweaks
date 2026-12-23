@@ -467,6 +467,42 @@ static void testRegistersAfterSwap(NSString *dir) {
     unsetenv("DIATWEAKS_DOMAIN");
 }
 
+static void testRemembersOnlyUnpatchableBuilds(NSString *dir) {
+    gHome = [dir stringByAppendingPathComponent:@"unpatchable-home"];
+    gCache = [dir stringByAppendingPathComponent:@"unpatchable-cache"];
+    gApp = [dir stringByAppendingPathComponent:@"Unpatchable/Dia.app"];
+    gStaged = inHome(@"staged/Dia.app");
+    gReady = inHome(@"staged/ready");
+    NSString *source = [dir stringByAppendingPathComponent:@"Downloaded/Dia.app"], *program = [dir stringByAppendingPathComponent:@"program.c"];
+    NSString *executable = [dir stringByAppendingPathComponent:@"program"], *garbage = [dir stringByAppendingPathComponent:@"garbage"];
+    [@"int main(void) { return 0; }\n" writeToFile:program atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [@"not a Mach-O" writeToFile:garbage atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    BOOL ready = run(@[ @"/usr/bin/clang", @"-Wl,-headerpad,0x4000", @"-o", executable, program ], NULL) == 0 && makeDir(gHome)
+        && makeFakeDia(source, executable);
+    expect(ready, @"a stand-in download is made");
+    if (!ready) return;
+
+    expect(buildCandidate(source, buildingDia()) == DiaBuildRetryable, @"a missing DiaPatches.dylib doesn't mark the build unpatchable");
+    [NSFileManager.defaultManager copyItemAtPath:@"/bin/echo" toPath:inHome(@DYLIB) error:NULL];
+    setenv("DIAPATCH_IDENTITY", "no such signing identity", 1);
+    expect(buildCandidate(source, buildingDia()) == DiaBuildRetryable, @"a signing failure doesn't mark the build unpatchable");
+    unsetenv("DIAPATCH_IDENTITY");
+    expect(verifyOfficial(source, infoOf(source)) == DiaBuildRejected, @"a download The Browser Company didn't sign marks the build unpatchable");
+
+    removeTree(source);
+    expect(makeFakeDia(source, garbage), @"a download with a broken executable is made");
+    expect(buildCandidate(source, buildingDia()) == DiaBuildRejected, @"a binary that can't be patched marks the build unpatchable");
+}
+
+static void testQuitCancelled(void) {
+    NSTask *dia = [NSTask launchedTaskWithExecutableURL:[NSURL fileURLWithPath:@"/bin/sleep"] arguments:@[ @"30" ] error:NULL terminationHandler:nil];
+    expect(quitCancelled(dia.processIdentifier), @"a Dia that is still running after the wait counts as a cancelled quit");
+    [dia terminate];
+    [dia waitUntilExit];
+    expect(!quitCancelled(dia.processIdentifier), @"a Dia that quit doesn't");
+    expect(!quitCancelled(0), @"nor does a run that waited for no Dia");
+}
+
 static void testRootGuard(void) {
     unsetenv("DIAPATCH_ALLOW_ROOT");
     expect(refusesRoot(@"install", 0) && refusesRoot(@"apply", 0) && refusesRoot(@"local", 0), @"root can't change Dia or local tweaks");
@@ -800,6 +836,44 @@ static void testQuarantine(NSString *dir) {
     gApp = oldApp;
 }
 
+static void testPurgeRemovesCachesAndPreservesUserLocalTweaks(NSString *dir) {
+    void (^touch)(NSString *) = ^(NSString *path) {
+        makeDir(path.stringByDeletingLastPathComponent);
+        [@"x" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    };
+    NSString *oldHome = gHome, *oldCache = gCache;
+
+    gHome = [dir stringByAppendingPathComponent:@"purge-home"];
+    gCache = [dir stringByAppendingPathComponent:@"purge-cache"];
+    setenv("DIATWEAKS_LINK_DIR", [dir stringByAppendingPathComponent:@"purge-links"].fileSystemRepresentation, 1);
+
+    for (NSString *rel in @[ @DYLIB, @"local-state.json", @".cache/local/catalog.json", @".update-123/tmp", @"little-dia-abc/manifest.json" ])
+        touch(inHome(rel));
+    for (NSString *rel in @[ @"feed.plist", @"tweaks.plist", @"local/catalog.json", @"local/Foo.dylib", @"previews/a.mp4", @"download/x", @"release/y" ])
+        touch([gCache stringByAppendingPathComponent:rel]);
+
+    expect(purge(), @"purge succeeds when no user local tweaks exist");
+    expect(!exists(gCache), @"purge removes DiaPatches cache directory completely");
+    expect(!exists(gHome), @"purge removes DiaPatches home directory when no user local tweaks exist");
+
+    gHome = [dir stringByAppendingPathComponent:@"purge-home-local"];
+    gCache = [dir stringByAppendingPathComponent:@"purge-cache-local"];
+    touch(inHome(@"local/MyTweak.m"));
+    touch(inHome(@"local-state.json"));
+    for (NSString *rel in @[ @"feed.plist", @"tweaks.plist", @"local/MyTweak.dylib" ])
+        touch([gCache stringByAppendingPathComponent:rel]);
+
+    expect(purge(), @"purge succeeds when user local tweaks exist");
+    expect(!exists(gCache), @"purge removes DiaPatches cache directory even when user local tweaks exist");
+    expect(!exists(inHome(@"local-state.json")), @"purge removes generated local-state.json");
+    expect(exists(inHome(@"local/MyTweak.m")), @"purge preserves user local tweaks");
+
+    unsetenv("DIATWEAKS_LINK_DIR");
+    setenv("DIAPATCH_HOME", dir.fileSystemRepresentation, 1);
+    gHome = oldHome;
+    gCache = oldCache;
+}
+
 int main(void) {
     @autoreleasepool {
         gCommand = "test";
@@ -829,7 +903,10 @@ int main(void) {
         testRememberedDia(dir);
         testRegistersAfterSwap(dir);
         testFailedPristineReplacementKeepsThePreviousDiaInstallable(dir);
+        testRemembersOnlyUnpatchableBuilds(dir);
+        testQuitCancelled();
         testQuarantine(dir);
+        testPurgeRemovesCachesAndPreservesUserLocalTweaks(dir);
         removeTree(dir);
     }
     if (!gFailures) puts("all diapatch checks passed");

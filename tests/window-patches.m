@@ -7,6 +7,7 @@
 #import "Patches/WindowControlsInSidebar/CornerGap.h"
 #import "Patches/CompactCommandBar/CompactCommandBar.h"
 #import "Patches/CommandBar/HideTab.h"
+#import "runloop.h"
 
 @interface DPFakeDefaults : NSObject
 @property (strong) NSMutableDictionary<NSString *, id> *store;
@@ -65,6 +66,7 @@ BOOL DPHiding(void) { return gHiding; }
 BOOL DPHidesTab(NSString *tabID) { return gHiding && [tabID isEqual:@"parked-1"]; }
 BOOL DPHidingATab(NSWindow *window) { return NO; }
 BOOL DPParkingAny(void) { return gHiding; }
+void DPRefreshStandIns(void) {}
 NSString *DPRowName(NSCollectionView *list, NSIndexPath *path) { return path.item == 0 ? @".tab(parked-1)" : @".tab(real-2)"; }
 NSString *DPTabIn(NSString *rowName) { return [rowName containsString:@"parked-1"] ? @"parked-1" : @"real-2"; }
 
@@ -116,6 +118,14 @@ BOOL DPMsgBool(id object, SEL sel) { return ((BOOL (*)(id, SEL))objc_msgSend)(ob
 @implementation DPRadiuslessWindow
 - (BOOL)respondsToSelector:(SEL)sel { return sel != @selector(_setCornerRadius:) && [super respondsToSelector:sel]; }
 - (void)_setCornerRadius:(CGFloat)r { self.setterCalls++; }
+@end
+
+// AppKit reads a radius under 1 as its 16 pt default, and on macOS 27.3 can report 0 for it or store 1 as 0.
+@interface DPDefaultSentinelWindow : _TtC6Window14PlatformWindow
+@property BOOL clampsSubOneToZero;
+@end
+@implementation DPDefaultSentinelWindow
+- (void)_setCornerRadius:(CGFloat)r { self.fakeCornerRadius = (r <= 1 && self.clampsSubOneToZero) ? 0 : r; }
 @end
 
 @interface _TtC6Window24PlatformWindowThemeFrame : NSView
@@ -419,6 +429,89 @@ int main(void) {
         CHECK(floating.layer.cornerRadius == 12, "WindowCorners restores floating sidebar from 0 back to Dia's 12 pt");
         [gFakeDefaults removeObjectForKey:@"windowCornerRadius"];
 
+        // #773: a 0 pt window on AppKit's default-radius sentinel still squares the page's corner items, and new windows follow.
+        for (int clamps = 0; clamps < 2; clamps++) {
+            DPDefaultSentinelWindow *sentinel = [[DPDefaultSentinelWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 800, 600)
+                                                                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
+                                                                                             backing:NSBackingStoreBuffered defer:NO];
+            sentinel.fakeVisible = YES;
+            sentinel.fakeCornerRadius = 0;
+            sentinel.clampsSubOneToZero = clamps;
+            NSView *(^addCornerViews)(NSWindow *, NSView **) = ^NSView *(NSWindow *host, NSView **floatingOut) {
+                _TtC10TabSidebar17SidebarHeaderView *bar = [[_TtC10TabSidebar17SidebarHeaderView alloc] initWithFrame:NSMakeRect(0, 560, 220, 40)];
+                NSView *item = [[NSView alloc] initWithFrame:NSMakeRect(4, 12, 28, 28)];
+                item.wantsLayer = YES;
+                item.layer.cornerRadius = 12;
+                [bar addSubview:item];
+                [host.contentView addSubview:bar];
+                NSView *side = [[_TtC6Window28FloatingSidebarContainerView alloc] initWithFrame:NSMakeRect(0, 0, 220, 600)];
+                side.wantsLayer = YES;
+                side.layer.cornerRadius = 12;
+                [host.contentView addSubview:side];
+                *floatingOut = side;
+                return item;
+            };
+            NSView *sentinelFloating = nil, *sentinelItem = addCornerViews(sentinel, &sentinelFloating);
+            gFakeWindows = @[ sentinel ];
+            [gFakeDefaults setDouble:0 forKey:@"windowCornerRadius"];
+            DPWindowCorners.on = YES;
+            DPWindowCorners.apply(&DPWindowCorners);
+            CHECK(sentinel.fakeCornerRadius == (clamps ? 0 : 1), "#773: WindowCorners asks AppKit for its smallest radius");
+            CHECK(DPWindowCornerGrowth(sentinel) == -16, clamps ? "#773: a 0 pt window AppKit reports at 0 shrinks the page by AppKit's 16 pt default"
+                                                               : "#773: a 0 pt window that started on AppKit's 0 sentinel shrinks the page by 16");
+            CHECK(sentinelItem.layer.cornerRadius == 0 && sentinelFloating.layer.cornerRadius == 0, "#773: a 0 pt sentinel window squares corner items and the floating sidebar");
+            CHECK(DPWindowCorners.verify(&DPWindowCorners) == nil, "#773: a 0 pt sentinel window passes verify");
+            gEdgeRelayoutCalls = 0;
+            [sentinel becomeKeyWindow];
+            CHECK(gEdgeRelayoutCalls == 0 && DPWindowCornerGrowth(sentinel) == -16, "#773: a rounded sentinel window becoming key does nothing more");
+
+            _TtC6Window14PlatformWindow *opened = DPMakeBrowserWindow(clamps, YES);
+            NSView *openedFloating = nil, *openedItem = addCornerViews(opened, &openedFloating);
+            gFakeWindows = @[ sentinel, opened ];
+            CHECK(openedItem.layer.cornerRadius == 12 && openedFloating.layer.cornerRadius == 12, "#773: a new window starts with Dia's 12 pt corner items");
+            gEdgeRelayoutCalls = 0;
+            [opened becomeKeyWindow];
+            CHECK(opened.fakeCornerRadius == 1 && DPWindowCornerGrowth(opened) == -16, clamps ? "#773: a new Incognito window becoming key is squared"
+                                                                                              : "#773: a new window becoming key is squared");
+            CHECK(openedItem.layer.cornerRadius == 0 && openedFloating.layer.cornerRadius == 0, "#773: a new window becoming key squares its corner items and floating sidebar");
+            CHECK(gEdgeRelayoutCalls == 1, "#773: a new window becoming key lays the pages out again once");
+            [opened becomeKeyWindow];
+            CHECK(gEdgeRelayoutCalls == 1, "#773: becoming key again with nothing to change doesn't lay the pages out again");
+            CHECK(DPWindowCorners.verify(&DPWindowCorners) == nil, "#773: both windows pass verify");
+
+            DPDefaultSentinelWindow *bgWin = [[DPDefaultSentinelWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 800, 600)
+                                                                                        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
+                                                                                          backing:NSBackingStoreBuffered defer:NO];
+            bgWin.fakeVisible = YES;
+            bgWin.fakeCornerRadius = 16;
+            bgWin.clampsSubOneToZero = clamps;
+            NSView *bgPage = [[NSView alloc] initWithFrame:NSMakeRect(220, 0, 580, 600)];
+            [bgWin.contentView addSubview:bgPage];
+            NSView *bgFloating = nil, *bgItem = addCornerViews(bgWin, &bgFloating);
+            gFakeWindows = @[ sentinel, opened, bgWin ];
+            gEdgeRelayoutCalls = 0;
+            [bgWin orderWindow:NSWindowAbove relativeTo:0];
+            CHECK(DPWindowCorners.verify(&DPWindowCorners) == nil, "#773: a window Dia shows without making it key passes verify");
+            CHECK(bgItem.layer.cornerRadius == 0 && bgFloating.layer.cornerRadius == 0 && DPWindowCornerGrowth(bgWin) == -16,
+                  "#773: a window Dia shows without making it key squares its corner items");
+            CHECK(gEdgeRelayoutCalls == 1, "#773: showing a window lays the pages out once");
+            [bgWin becomeKeyWindow];
+            CHECK(gEdgeRelayoutCalls == 1, "#773: that window becoming key later doesn't lay the pages out again");
+            [bgWin orderOut:nil];
+            gFakeWindows = @[ sentinel, opened ];
+
+            DPWindowCorners.on = NO;
+            DPWindowCorners.apply(&DPWindowCorners);
+            CHECK(sentinel.fakeCornerRadius == 0 && opened.fakeCornerRadius == 16, "#773: off hands AppKit back each window's own radius");
+            CHECK(sentinelItem.layer.cornerRadius == 12 && sentinelFloating.layer.cornerRadius == 12 && openedItem.layer.cornerRadius == 12 && openedFloating.layer.cornerRadius == 12,
+                  "#773: off restores Dia's 12 pt corner items and floating sidebars");
+            CHECK(DPWindowCorners.verify(&DPWindowCorners) == nil, "#773: off passes verify");
+            [gFakeDefaults removeObjectForKey:@"windowCornerRadius"];
+            for (NSView *view in [sentinel.contentView.subviews arrayByAddingObjectsFromArray:opened.contentView.subviews]) [view removeFromSuperview];
+            for (NSView *view in bgWin.contentView.subviews.copy) [view removeFromSuperview];
+        }
+        gFakeWindows = @[ win ];
+
         DPRadiuslessWindow *radiusless = [[DPRadiuslessWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 400, 300)
                                                                                styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
         radiusless.fakeVisible = YES;
@@ -545,7 +638,7 @@ int main(void) {
         newLayer.cornerRadius = 8; // Queues async DPRoundFloatingSidebar.
         DPWindowCorners.on = NO;
         DPWindowCorners.apply(&DPWindowCorners);
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        DPDrainMainQueue(0.05);
         CHECK(newLayer.cornerRadius == 8 || newLayer.cornerRadius == 12, "WindowCorners KVO async drain after off-toggle does not crash or re-apply");
         [kvoFloat removeFromSuperview];
         [gFakeDefaults removeObjectForKey:@"windowCornerRadius"];
@@ -658,12 +751,12 @@ int main(void) {
         privLayer1.colors = privColors;
         [privGrad1 updateLayer];
         CHECK([privLayer1.colors isEqual:privColors], "a gradient repaint doesn't theme layers inside AppKit's display pass");
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        DPDrainMainQueue(0.05);
         CHECK([privLayer1.colors isEqual:normalColors], "and the next run loop turn themes it");
         privLayer1.colors = privColors;
         [normGrad updateLayer];
         CHECK([privLayer1.colors isEqual:privColors], "a normal window's repaint leaves other windows' layers alone");
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        DPDrainMainQueue(0.05);
         CHECK([privLayer1.colors isEqual:normalColors], "and themes them on the next turn");
         DPPrivateWindowTheme.on = NO;
         DPPrivateWindowTheme.apply(&DPPrivateWindowTheme);
@@ -1223,21 +1316,21 @@ int main(void) {
         [tileWin.contentView addSubview:tileEffect];
         [tileWin.contentView addSubview:tileHost];
         [tile updateLayer];
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        DPDrainMainQueue(0.05);
         CHECK(tileWash.hidden && tileEffect.material == NSVisualEffectMaterialSidebar,
               "WindowMaterial applies to the tint a background tile finds, even before the theme frame lays out");
         gMaterialReads = 0;
         for (int i = 0; i < 100; i++) [tile updateLayer];
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        DPDrainMainQueue(0.05);
         CHECK(gMaterialReads == 0, "100 tile repaints with nothing new never re-read the sidebar's effects");
         gMaterialChoice = @"material.9";
         [tile updateLayer];
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        DPDrainMainQueue(0.05);
         CHECK(gMaterialReads > 0 && tileEffect.material == 9, "a new choice is applied");
         gMaterialChoice = @"material.7";
         DPWindowMaterial.on = NO;
         [tile updateLayer];
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        DPDrainMainQueue(0.05);
         [tileWin close];
         (void)gIsPrivate;
 

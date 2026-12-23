@@ -4,17 +4,21 @@ NSHashTable<NSView *> *DPGrainHosts;
 static NSMapTable<NSView *, NSView *> *DPGrainPages;
 static char DPGrainViewKey;
 
-static BOOL DPHasSidebarFooter(NSView *view, NSView *strip) {
-    if (DPIsKind(view, DPDiaSidebarFooter)) return YES;
+static BOOL DPHasSidebarChrome(NSView *host) {
+    return (DPSubview(host, DPDiaSidebarHeader) && !DPIsKind(host, DPDiaSidebarCorner)) || DPSubview(host, DPDiaSidebarFooter);
+}
+
+static BOOL DPHasSidebar(NSView *view, NSView *strip) {
+    if (DPIsKind(view, DPDiaSidebarHeader) || DPIsKind(view, DPDiaSidebarFooter)) return YES;
     if (view == strip || DPIsKind(view, DPDiaContentContainer)) return NO;
-    for (NSView *sub in view.subviews) if (DPHasSidebarFooter(sub, strip)) return YES;
+    for (NSView *sub in view.subviews) if (DPHasSidebar(sub, strip)) return YES;
     return NO;
 }
 
 BOOL DPGrainHostAvailable(NSView *host) {
     if (!host.window) return NO;
-    if (DPIsKind(host, DPDiaTabStrip)) return !DPHasSidebarFooter(host.window.contentView, host);
-    return DPSubview(host, DPDiaSidebarFooter) != nil;
+    if (DPIsKind(host, DPDiaTabStrip)) return !DPHasSidebar(host.window.contentView, host);
+    return DPHasSidebarChrome(host);
 }
 
 NSRect DPGrainHostBounds(NSView *host) {
@@ -74,8 +78,16 @@ void DPRefreshSidebarGrainFrames(void) { DPUpdateGrainHosts(NO); }
 
 NSString *DPVerifyGrainHosts(DPPatch *patch) {
     NSMutableArray<NSView *> *hosts = [NSMutableArray new];
-    for (NSView *footer in DPFindViews(DPDiaSidebarFooter))
-        if (!footer.hiddenOrHasHiddenAncestor) [hosts addObject:footer.superview];
+    for (NSView *header in DPFindViews(DPDiaSidebarHeader)) {
+        NSView *host = header.superview;
+        if (!header.hiddenOrHasHiddenAncestor && host && !DPIsKind(host, DPDiaSidebarCorner) && ![hosts containsObject:host])
+            [hosts addObject:host];
+    }
+    for (NSView *footer in DPFindViews(DPDiaSidebarFooter)) {
+        NSView *host = footer.superview;
+        if (!footer.hiddenOrHasHiddenAncestor && host && ![hosts containsObject:host])
+            [hosts addObject:host];
+    }
     for (NSView *strip in DPFindViews(DPDiaTabStrip))
         if (!strip.hiddenOrHasHiddenAncestor && DPGrainHostAvailable(strip)) [hosts addObject:strip];
     for (NSView *host in hosts) {

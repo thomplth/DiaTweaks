@@ -432,6 +432,23 @@ int main(void) {
         CHECK(corner.alphaValue == 1 && [corner hitTest:overCorner] != nil && NSEqualRects(nRow.frame, NSMakeRect(18, 9, 104, 34)) && !underCorner(),
               "1.61: Hide Toolbar off gives the corner Dia's alpha, clicks and frame back");
 
+        [nFooter removeFromSuperview];
+        CHECK(!DPTabsAtTop(nwin) && [DPTabLayout() isEqualToString:@"vertical"],
+              "1.63 footerless sidebar: window still reads as vertical sidebar layout, not top tabs");
+        DPShowToolbarWithTopTabs.on = YES;
+        DPHideToolbar.on = YES;
+        DPHideToolbar.progress = 1;
+        gBesideSidebar = NO;
+        [ncp layout];
+        CHECK(nbar.alphaValue == 0 && corner.alphaValue == 0 && DPHideToolbar.verify(&DPHideToolbar) == nil,
+              "1.63 footerless sidebar: Show Toolbar with Top Tabs does not keep toolbar or corner visible");
+        DPShowToolbarWithTopTabs.on = NO;
+        DPHideToolbar.on = NO;
+        DPHideToolbar.progress = 0;
+        DPRelayoutPanes();
+        [ncp layout];
+        [nHeader layout];
+
         if (failures) return 1;
         puts("PASS: Hide Toolbar overshoot, focus reveal, and Keep Bookmarks Bar");
     }

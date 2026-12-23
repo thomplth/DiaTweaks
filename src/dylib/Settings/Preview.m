@@ -10,8 +10,8 @@
 
 static NSNotificationName const DPTabLayoutMayHaveChanged = @"DPTabLayoutMayHaveChanged";
 
-static void DPSidebarFooter_viewDidMoveToWindow(NSView *self, SEL _cmd) {
-    DPCallOriginal(DPSidebarFooter_viewDidMoveToWindow, self);
+static void DPSidebarChrome_viewDidMoveToWindow(NSView *self, SEL _cmd) {
+    DPCallOriginal(DPSidebarChrome_viewDidMoveToWindow, self);
     static BOOL pending;
     if (pending) return;
     pending = YES;
@@ -23,7 +23,8 @@ static void DPSidebarFooter_viewDidMoveToWindow(NSView *self, SEL _cmd) {
 }
 
 void DPInstallPreviews(void) {
-    DPHook(DPDiaSidebarFooter, @selector(viewDidMoveToWindow), (IMP)DPSidebarFooter_viewDidMoveToWindow);
+    DPHook(DPDiaSidebarHeader, @selector(viewDidMoveToWindow), (IMP)DPSidebarChrome_viewDidMoveToWindow);
+    if (objc_getClass(DPDiaSidebarFooter)) DPHook(DPDiaSidebarFooter, @selector(viewDidMoveToWindow), (IMP)DPSidebarChrome_viewDidMoveToWindow);
 }
 
 static NSURL *DPCachedPreview(NSString *name) {

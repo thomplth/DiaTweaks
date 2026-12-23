@@ -259,6 +259,12 @@ impl Manifest {
 
     pub fn find(&self, name: &str) -> Option<usize> {
         let wanted = normalize(name);
+        if wanted.is_empty() {
+            return self
+                .patches
+                .iter()
+                .position(|patch| patch.key == name || patch.title == name);
+        }
         self.patches
             .iter()
             .position(|patch| normalize(&patch.key) == wanted || normalize(&patch.title) == wanted)
@@ -323,15 +329,16 @@ impl Manifest {
 
 fn normalize(name: &str) -> String {
     name.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
 fn is_close(wanted: &str, candidate: &str) -> bool {
     let candidate = normalize(candidate);
-    (wanted.len() >= 3 && candidate.contains(wanted))
-        || strsim::normalized_damerau_levenshtein(wanted, &candidate) >= 0.7
+    !wanted.is_empty()
+        && ((wanted.len() >= 3 && candidate.contains(wanted))
+            || strsim::normalized_damerau_levenshtein(wanted, &candidate) >= 0.7)
 }
 
 #[cfg(test)]
@@ -461,5 +468,28 @@ mod tests {
             }"#,
         );
         assert!(dangling.is_err());
+    }
+
+    #[test]
+    fn titles_outside_ascii_resolve_to_themselves() {
+        let manifest = load_json(
+            r#"{
+                "version": 1,
+                "patches": [
+                    {"key": "hideOne", "title": "隐藏工具栏", "detail": "H", "defaultOn": false, "requires": null, "disabledBy": null},
+                    {"key": "showTwo", "title": "显示侧边栏", "detail": "S", "defaultOn": false, "requires": null, "disabledBy": null},
+                    {"key": "star", "title": "★", "detail": "S", "defaultOn": false, "requires": null, "disabledBy": null},
+                    {"key": "moon", "title": "☾", "detail": "M", "defaultOn": false, "requires": null, "disabledBy": null}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.find("显示侧边栏"), Some(1));
+        assert_eq!(manifest.find("隐藏工具栏"), Some(0));
+        assert_eq!(manifest.find("☾"), Some(3));
+        assert_eq!(manifest.find("???"), None);
+        assert_eq!(manifest.find(""), None);
+        assert_eq!(manifest.find("SHOW-two"), Some(1));
+        assert!(manifest.resolve(&["???".into()], |_, _| Ok(true)).is_err());
     }
 }

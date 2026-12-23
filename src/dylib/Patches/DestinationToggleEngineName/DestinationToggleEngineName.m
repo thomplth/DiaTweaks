@@ -1,4 +1,5 @@
 #import "Patches/DestinationToggleEngineName/DestinationToggleEngineName.h"
+#import "Commands/GroupTabs/GroupTabs.h"
 #import <objc/message.h>
 
 extern DPPatch DPDestinationToggleEngineName;
@@ -6,21 +7,15 @@ extern DPPatch DPDestinationToggleEngineName;
 static NSString *const DPGoogle = @"Google";
 static NSString *const DPChat = @"Chat";
 
-static NSMapTable<NSWindow *, id> *DPBrowsers;
 static char DPTextKey, DPLabelKey, DPTipKey;
 // Set while Dia's own "Google" is still swapped out somewhere, so turning the tweak off knows to sweep.
 static BOOL DPApplied;
-
-static void DPBrowser_setWindow(id self, SEL _cmd, NSWindow *window) {
-    DPCallOriginal(DPBrowser_setWindow, self, window);
-    if (window) [DPBrowsers setObject:self forKey:window];
-}
 
 static id DPAsk(id object, SEL sel) { return [object respondsToSelector:sel] ? ((id (*)(id, SEL))objc_msgSend)(object, sel) : nil; }
 
 NSString *DPEngineNameForWindow(NSWindow *window) {
     id browser = nil;
-    for (NSWindow *w = window; w && !browser; w = w.parentWindow) browser = [DPBrowsers objectForKey:w];
+    for (NSWindow *w = window; w && !browser; w = w.parentWindow) browser = DPBrowserOfWindow(w);
     NSString *name = DPAsk(DPAsk(DPAsk(DPAsk(browser, @selector(context)), @selector(preferences)), @selector(getDefaultSearchEngine)), @selector(name));
     return [name isKindOfClass:NSString.class] ? name : nil;
 }
@@ -238,7 +233,7 @@ static BOOL DPMenuAnyOverride(NSMenu *menu) {
 // Dia may present the dropdown as an NSMenu from a shared helper, so relabel it before it starts tracking.
 BOOL DPApplyMenu(NSMenu *menu, NSView *view) {
     if (!menu || !view) return NO;
-    if (!DPDestinationToggleEngineName.on && !DPApplied) return NO;
+    if (!DPDestinationToggleEngineName.on && !DPApplied && !DPMenuAnyOverride(menu)) return NO;
     if (!DPInsideAddressField(view)) return NO;
     if (!DPMenuHasTitle(menu, DPChat) || !(DPMenuHasTitle(menu, DPGoogle) || DPMenuAnyOverride(menu))) return NO;
     NSString *name = DPDestinationToggleEngineName.on ? DPEngineDisplayName(DPEngineNameForWindow(view.window)) : nil;
@@ -315,8 +310,6 @@ static NSString *DPVerifyDestinationToggleEngineName(DPPatch *patch) {
 }
 
 static void DPInstallDestinationToggleEngineName(void) {
-    DPBrowsers = [NSMapTable weakToWeakObjectsMapTable];
-    DPHook(DPDiaBrowser, @selector(setWindow:), (IMP)DPBrowser_setWindow);
     DPHook(DPDiaAddressField, @selector(layout), (IMP)DPBar_layout);
     DPHook(DPDiaToggleControl, @selector(updateLayer), (IMP)DPToggle_updateLayer);
     DPHook("NSPopover", @selector(showRelativeToRect:ofView:preferredEdge:), (IMP)DPNSPopover_show);

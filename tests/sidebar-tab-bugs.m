@@ -41,6 +41,7 @@ void *swift_unknownObjectWeakLoadStrong(void *ref) { return ref && *(__unsafe_un
 void DPSetHint(NSView *view, NSString *text) {}
 void DPShowHint(NSView *view) {}
 void DPTidyTabsNow(NSWindow *window) {}
+void DPTidyStop(void) {}
 NSString *DPTidyUnavailableReason(void) { return nil; }
 void DPOnLaunch(void (^block)(void)) { block(); }
 char DPOverlayKey;

@@ -74,7 +74,7 @@ for section, by_tint in tints.items():
 for key, patch in patches.items():
     straight(key, patch)
 
-machine_keys = {"profileColors", "profileEmojis", "sidebarGrainProfiles", "collapsedPinned", "localTweaks", "launchFlagsApplied", "commandBarChatLocked", "littleDiaFrame", "autoUpdateDia", "autoUpdateTweaks", "showExperimentalTweaks"}
+machine_keys = {"profileColors", "profileEmojis", "sidebarGrainProfiles", "collapsedPinned", "localTweaks", "launchFlagsApplied", "commandBarChatLocked", "littleDiaFrame", "autoUpdateDia", "autoUpdateTweaks", "showExperimentalTweaks", "peekTurnedOffForNative", "tweaksStartOff", "adoptedOptionalTweaks"}
 taken = set(patches) | {patch["key"] for _, patch in optional}
 owners = {}
 for key, patch in patches.items():

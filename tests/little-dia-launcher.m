@@ -4,11 +4,30 @@
 #import "runloop.h"
 
 DPPatch DPLittleDia, DPLittleDiaTabLinks, DPLittleDiaFollowRules, DPLittleDiaRemember;
+BOOL DPTesting = YES;
 
 static NSMutableArray<NSURL *> *gOpened;
+static NSDictionary *gOpenedNoted;
 static int gBlankOpened;
 static void (^gNewWindowAction)(void);
 static id gBrowser;
+static BOOL gShortcutRecording;
+static BOOL gAppActive = YES;
+static int gActivateCalls;
+static int gNoteCalls;
+static BOOL gNotedWhileInactive;
+static NSDictionary *gFakeNotedStack;
+static int gLinkArrivedCalls;
+static int gRestoreCalls;
+static NSWindow *gRestoredWindow;
+static NSDictionary *gRestoredNoted;
+static int gReturnCalls;
+static pid_t gReturnedPID;
+static NSWindow *gReturnedWindow;
+static NSArray<NSDictionary *> *gReturnedStack;
+static NSArray<NSDictionary *> *gFakeWindowStack;
+static int gHideAgainCalls;
+static BOOL gFakeHideAgain;
 
 NSURL *DPAddressURL(NSString *typed) {
     NSString *text = [typed stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -16,8 +35,35 @@ NSURL *DPAddressURL(NSString *typed) {
     return [text containsString:@"."] ? [NSURL URLWithString:[@"https://" stringByAppendingString:text]] : nil;
 }
 
-void DPOpenLinkInLittleDia(NSURL *url) { [gOpened addObject:url]; }
+void DPOpenLinkInLittleDiaFrom(NSURL *url, NSDictionary *noted) {
+    if (url) [gOpened addObject:url];
+    gOpenedNoted = [noted copy];
+}
+void DPOpenLinkInLittleDia(NSURL *url) { DPOpenLinkInLittleDiaFrom(url, nil); }
 void DPOpenBlankLittleDia(void) { gBlankOpened++; }
+BOOL DPShortcutRecording(void) { return gShortcutRecording; }
+NSDictionary *DPNoteStackForLink(void) {
+    gNoteCalls++;
+    gNotedWhileInactive = !gAppActive;
+    return gFakeNotedStack ?: @{ @"stack" : @[], @"source" : @0 };
+}
+void DPLinkArrived(void) { gLinkArrivedCalls++; }
+void DPRestoreStack(NSWindow *little, NSDictionary *noted) {
+    gRestoreCalls++;
+    gRestoredWindow = little;
+    gRestoredNoted = [noted copy];
+}
+void DPReturnToSource(pid_t pid, NSWindow *little, NSArray<NSDictionary *> *stack) {
+    gReturnCalls++;
+    gReturnedPID = pid;
+    gReturnedWindow = little;
+    gReturnedStack = [stack copy];
+}
+NSArray<NSDictionary *> *DPWindowStack(void) { return gFakeWindowStack ?: @[]; }
+BOOL DPHideAgain(void) {
+    gHideAgainCalls++;
+    return gFakeHideAgain;
+}
 id DPCommandBrowser(void) { return gBrowser; }
 id DPMsg(id object, SEL sel) { return [object respondsToSelector:sel] ? ((id (*)(id, SEL))objc_msgSend)(object, sel) : nil; }
 static BOOL gReady = YES;
@@ -133,6 +179,28 @@ static BOOL DPPanel_isVisible(id self, SEL _cmd) { return gPanelShown; }
 static void DPPanel_makeKeyAndOrderFront(id self, SEL _cmd, id sender) { gPanelShown = YES; }
 static void DPPanel_orderOut(id self, SEL _cmd, id sender) { gPanelShown = NO; }
 static NSPoint DPEvent_mouseLocation(id self, SEL _cmd) { return NSMakePoint(-100000, -100000); }
+static BOOL DPApp_isActive(id self, SEL _cmd) { return gAppActive; }
+static void DPApp_activateIgnoringOtherApps(id self, SEL _cmd, BOOL flag) {
+    gActivateCalls++;
+    gAppActive = YES;
+}
+
+static void DPResetStackTracking(void) {
+    gActivateCalls = 0;
+    gNoteCalls = 0;
+    gNotedWhileInactive = NO;
+    gLinkArrivedCalls = 0;
+    gRestoreCalls = 0;
+    gRestoredWindow = nil;
+    gRestoredNoted = nil;
+    gReturnCalls = 0;
+    gReturnedPID = 0;
+    gReturnedWindow = nil;
+    gReturnedStack = nil;
+    gHideAgainCalls = 0;
+    gFakeHideAgain = NO;
+    gOpenedNoted = nil;
+}
 
 static void DPSwapMethod(Class cls, SEL sel, IMP imp) {
     class_replaceMethod(cls, sel, imp, method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
@@ -146,6 +214,8 @@ int main(void) {
         DPSwapMethod(DPLittleDiaLauncherPanel.class, @selector(makeKeyAndOrderFront:), (IMP)DPPanel_makeKeyAndOrderFront);
         DPSwapMethod(DPLittleDiaLauncherPanel.class, @selector(orderOut:), (IMP)DPPanel_orderOut);
         DPSwapMethod(object_getClass(NSEvent.class), @selector(mouseLocation), (IMP)DPEvent_mouseLocation);
+        DPSwapMethod(NSApplication.class, @selector(isActive), (IMP)DPApp_isActive);
+        DPSwapMethod(NSApplication.class, @selector(activateIgnoringOtherApps:), (IMP)DPApp_activateIgnoringOtherApps);
         gOpened = [NSMutableArray array];
         FakeEngine *engine = [FakeEngine new];
         engine.url = @"https://kagi.com/search?q={searchTerms}";
@@ -212,6 +282,7 @@ int main(void) {
         NSApp.mainMenu = mainMenu;
         DPInstallLittleDiaNewWindow();
         DPRefreshLittleDiaNewWindow();
+        CHECK(DPLittleDiaHotKeyRegistered(), "global ⌥⌘N hotkey registers when Little Dia is on and ready");
         CHECK(gNewWindowAction != nil, "the File menu item has an action");
         gNewWindowAction();
         CHECK(gBlankOpened == 1, "with the launcher off, ⌥⌘N opens a blank Little Dia window");
@@ -224,20 +295,117 @@ int main(void) {
         DPLittleDia.on = NO;
         DPLittleDiaLauncher.apply(&DPLittleDiaLauncher);
         CHECK(!DPLittleDiaLauncherVisible(), "turning Little Dia off closes the launcher");
+        DPRefreshLittleDiaNewWindow();
+        CHECK(!DPLittleDiaHotKeyRegistered(), "global ⌥⌘N hotkey unregisters when Little Dia is turned off");
         DPLittleDia.on = YES;
+        DPRefreshLittleDiaNewWindow();
+        CHECK(DPLittleDiaHotKeyRegistered(), "global ⌥⌘N hotkey re-registers when Little Dia is turned back on");
 
         DPLittleDia.on = YES;
         gReady = NO;
         gLooks = 500;
         DPRefreshLittleDiaNewWindow();
         CHECK([DPFileMenu() indexOfItem:gItem] < 0, "the File menu leaves the item out while the extension isn't ready");
+        CHECK(!DPLittleDiaHotKeyRegistered(), "global ⌥⌘N hotkey unregisters while the extension isn't ready");
         DPLittleDia.on = NO;
         DPRefreshLittleDiaNewWindow();
+        CHECK(!DPLittleDiaHotKeyRegistered(), "global ⌥⌘N hotkey stays unregistered when Little Dia is off");
         DPLittleDia.on = YES;
         DPRefreshLittleDiaNewWindow();
         gReady = YES;
         DPPumpUntil(^BOOL { return [DPFileMenu() indexOfItem:gItem] >= 0; });
         CHECK([DPFileMenu() indexOfItem:gItem] >= 0, "turning Little Dia back on shows New Little Dia Window once the poll sees the extension ready");
+        CHECK(DPLittleDiaHotKeyRegistered(), "global ⌥⌘N hotkey registers once the poll sees the extension ready");
+
+        DPLittleDiaLauncher.on = YES;
+        DPFireLittleDiaHotKey();
+        CHECK(DPLittleDiaLauncherVisible(), "global ⌥⌘N opens the launcher when Ask Where to Go First is on");
+        DPFireLittleDiaHotKey();
+        CHECK(!DPLittleDiaLauncherVisible(), "global ⌥⌘N toggles the launcher closed when pressed again");
+
+        DPLittleDiaLauncher.on = NO;
+        int blankBefore = gBlankOpened;
+        DPFireLittleDiaHotKey();
+        CHECK(gBlankOpened == blankBefore + 1 && !DPLittleDiaLauncherVisible(),
+              "global ⌥⌘N opens a blank Little Dia window when Ask Where to Go First is off");
+
+        gShortcutRecording = YES;
+        DPLittleDiaLauncher.on = YES;
+        DPFireLittleDiaHotKey();
+        CHECK(!DPLittleDiaLauncherVisible(), "global ⌥⌘N does not open the launcher while recording a shortcut");
+        DPLittleDiaLauncher.on = NO;
+        blankBefore = gBlankOpened;
+        DPFireLittleDiaHotKey();
+        CHECK(gBlankOpened == blankBefore, "global ⌥⌘N does not open a blank window while recording a shortcut");
+        gShortcutRecording = NO;
+
+        DPLittleDiaLauncher.on = YES;
+        gFakeNotedStack = @{ @"source" : @4242, @"stack" : @[ @{ @"number" : @99, @"pid" : @4242 } ] };
+        DPResetStackTracking();
+        gAppActive = NO;
+        DPFireLittleDiaHotKey();
+        CHECK(DPLittleDiaLauncherVisible(), "global ⌥⌘N from a background app opens the launcher");
+        CHECK(gNoteCalls == 1 && gNotedWhileInactive, "launcher captures the window stack before activating Dia");
+        CHECK(gActivateCalls == 1 && gAppActive, "launcher activates Dia when invoked from a background app");
+        CHECK(gLinkArrivedCalls == 1, "launcher notifies stack tracking that a Little Dia activation arrived");
+        CHECK(gRestoreCalls == 1 && gRestoredWindow == controller.panel && [gRestoredNoted isEqual:gFakeNotedStack],
+              "launcher restores Dia's normal windows behind the source app");
+
+        controller.field.stringValue = @"example.com";
+        [controller control:controller.field textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
+        CHECK(!DPLittleDiaLauncherVisible(), "submitting from background-invoked launcher closes the launcher");
+        CHECK([gOpened.lastObject.absoluteString isEqual:@"https://example.com"], "submitting opens the entered URL");
+        CHECK([gOpenedNoted isEqual:gFakeNotedStack] && [gOpenedNoted[@"source"] intValue] == 4242,
+              "submitting passes the preserved background stack and source PID to DPOpenLinkInLittleDiaFrom");
+        CHECK(gReturnCalls == 0, "submitting does not return focus to the source app");
+
+        DPResetStackTracking();
+        gAppActive = NO;
+        DPFireLittleDiaHotKey();
+        CHECK(DPLittleDiaLauncherVisible(), "re-opening from background opens the launcher before Escape");
+        [controller control:controller.field textView:[NSTextView new] doCommandBySelector:@selector(cancelOperation:)];
+        CHECK(!DPLittleDiaLauncherVisible(), "Escape closes the background-invoked launcher");
+        CHECK(gReturnCalls == 1 && gReturnedPID == 4242 && gReturnedWindow == controller.panel && [gReturnedStack isEqual:gFakeNotedStack[@"stack"]],
+              "Escape returns focus to the source app");
+
+        DPResetStackTracking();
+        gAppActive = NO;
+        DPFireLittleDiaHotKey();
+        CHECK(DPLittleDiaLauncherVisible(), "re-opening from background opens the launcher before toggling closed");
+        DPFireLittleDiaHotKey();
+        CHECK(!DPLittleDiaLauncherVisible(), "pressing ⌥⌘N again closes the background-invoked launcher");
+        CHECK(gReturnCalls == 1 && gReturnedPID == 4242, "pressing ⌥⌘N again returns focus to the source app");
+
+        DPResetStackTracking();
+        gAppActive = NO;
+        DPFireLittleDiaHotKey();
+        CHECK(DPLittleDiaLauncherVisible(), "re-opening from background opens the launcher before resigning key");
+        [controller windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:controller.panel]];
+        CHECK(!DPLittleDiaLauncherVisible(), "resigning key closes the background-invoked launcher");
+        CHECK(gReturnCalls == 0, "passive key resignation does not yank focus back to the source app");
+
+        DPResetStackTracking();
+        gAppActive = NO;
+        DPFireLittleDiaHotKey();
+        CHECK(DPLittleDiaLauncherVisible(), "re-opening from background opens the launcher before resigning active");
+        gAppActive = NO;
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidResignActiveNotification object:NSApp];
+        DPPumpUntil(^BOOL { return !DPLittleDiaLauncherVisible(); });
+        CHECK(!DPLittleDiaLauncherVisible(), "resigning app focus closes the background-invoked launcher");
+        CHECK(gReturnCalls == 0, "passive app resignation does not yank focus back to the source app");
+        CHECK(gHideAgainCalls == 1, "passive app resignation cleans up put-away windows via DPHideAgain");
+
+        NSApp.mainMenu = nil;
+        DPLittleDia.on = NO;
+        DPRefreshLittleDiaNewWindow();
+        CHECK(!DPLittleDiaHotKeyRegistered(), "global ⌥⌘N hotkey unregisters even when the File menu is absent");
+        DPLittleDia.on = YES;
+        DPRefreshLittleDiaNewWindow();
+        CHECK(DPLittleDiaHotKeyRegistered(), "global ⌥⌘N hotkey registers even when the File menu is absent");
+        NSApp.mainMenu = mainMenu;
+
+        gAppActive = YES;
+        gFakeNotedStack = nil;
 
         DPSwapMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:), (IMP)DPMenu_captureBarPopUp);
         NSArray<NSString *> *names = @[ @"Personal", @"Work", @"Study", @"Travel" ];

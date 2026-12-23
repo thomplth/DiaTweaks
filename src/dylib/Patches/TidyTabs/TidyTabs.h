@@ -43,6 +43,7 @@ NSScrollView *DPTidyListScroll(NSView *list);
 NSRect DPTidyHoverZone(NSView *list);
 
 void DPTidyTabsNow(NSWindow *window);
+void DPTidyStop(void);
 NSString *DPTidyUnavailableReason(void);
 
 NSDictionary<NSString *, NSString *> *DPTidyLooseTabs(NSWindow *window);

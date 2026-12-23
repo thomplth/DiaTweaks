@@ -96,6 +96,7 @@ static NSRect DPOverWindowFrame(NSWindow *source) {
 
 // The stack is noted once, when the link arrives: noted again later it would find Dia in front.
 static void DPOpenWhenReady(NSURL *url, NSDictionary *noted, void (^fallback)(void), int tries) {
+    if (!DPLittleDia.on || DPLittleDiaFollowRules.on) return fallback();
     if (DPOpenInLittleDia(url, noted, fallback, nil)) return;
     if (tries <= 0 || !DPLittleDiaStarting()) return fallback();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ DPOpenWhenReady(url, noted, fallback, tries - 1); });
@@ -143,8 +144,12 @@ static void DPAppDelegate_openURLs(id self, SEL _cmd, NSApplication *app, NSArra
     }
 }
 
+void DPOpenLinkInLittleDiaFrom(NSURL *url, NSDictionary *noted) {
+    DPOpenInLittleDia(url, noted ?: DPNoteStackForLink(), ^{ DPBringBackPutAway(nil); NSBeep(); }, nil);
+}
+
 void DPOpenLinkInLittleDia(NSURL *url) {
-    DPOpenInLittleDia(url, DPNoteStackForLink(), ^{ NSBeep(); }, nil);
+    DPOpenLinkInLittleDiaFrom(url, nil);
 }
 
 // Handed back to Dia as a link from Dia itself, which DPIsFromSelf leaves to open as a tab.

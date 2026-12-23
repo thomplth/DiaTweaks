@@ -1,8 +1,10 @@
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::{fd::AsRawFd, unix::fs::PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Output},
+    thread,
+    time::{Duration, Instant},
 };
 
 const PATCHES: &str = r#"{"version": 1, "patches": [
@@ -503,4 +505,360 @@ esac"#,
     assert!(!out(&output).contains("is installed"), "{}", out(&output));
     assert!(err(&output).contains("Dia 2.0 (2) wasn't installed: its download hadn't finished"));
     assert!(err(&output).contains("Run `diatweaks update-dia` to download it again."));
+}
+
+#[test]
+fn pause_counts_local_tweaks() {
+    let sandbox = Sandbox::new("pauselocal");
+    fs::write(
+        sandbox.path().join("local-state.json"),
+        r#"{"version":1,"items":[{"id":"MyTweak","kind":"source","status":"loaded","patches":[{"key":"myTweak","title":"My Tweak","detail":"M","defaultOn":false,"requires":null,"disabledBy":null}]}]}"#,
+    )
+    .unwrap();
+    let on = sandbox.run(&["on", "hideToolbar", "myTweak"]);
+    assert!(on.status.success(), "{}", err(&on));
+
+    let paused = sandbox.run(&["pause"]);
+    assert!(paused.status.success(), "{}", err(&paused));
+    assert!(
+        out(&paused).starts_with("Paused 2 tweaks. Their settings are kept."),
+        "{}",
+        out(&paused)
+    );
+}
+
+struct RunningDia(std::process::Child);
+
+impl Drop for RunningDia {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn pause_says_baked_tweaks_need_a_relaunch() {
+    let sandbox = Sandbox::new("pausebaked");
+    fs::write(
+        sandbox.path().join("patches.json"),
+        r#"{"version": 1, "patches": [
+    {"key": "hideToolbar", "title": "Hide Toolbar", "detail": "H", "defaultOn": false, "requires": null, "disabledBy": null},
+    {"key": "briefLanguage", "title": "Morning Brief Language", "detail": "B", "defaultOn": false, "requires": null, "disabledBy": null}
+]}"#,
+    )
+    .unwrap();
+    let app = sandbox.path().join("Dia.app");
+    sandbox.dia(&app, "1.0", "1");
+    let skill = app.join(
+        "Contents/Resources/agent-server-resources/dist/prompts/skills/morning-brief/SKILL.md",
+    );
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "# Morning Brief\n\n## Output language: Dutch\n").unwrap();
+
+    let on = sandbox.run(&["on", "briefLanguage", "hideToolbar"]);
+    assert!(on.status.success(), "{}", err(&on));
+
+    let dia = app.join("Contents/MacOS/Dia");
+    fs::copy("/bin/sleep", &dia).unwrap();
+    fs::set_permissions(&dia, fs::Permissions::from_mode(0o755)).unwrap();
+    // A copied system binary keeps Apple's signature, which macOS rejects at this path: it kills the fake Dia at
+    // launch and writes a Dia crash report. Signing the copy ad hoc lets it run.
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&dia)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{}", err(&signed));
+    let _running = RunningDia(Command::new(&dia).arg("60").spawn().unwrap());
+    let paused = sandbox.run(&["pause"]);
+    assert!(paused.status.success(), "{}", err(&paused));
+    let output = format!("{}{}", out(&paused), err(&paused));
+    assert!(
+        output.contains("Relaunch Dia to finish: Morning Brief Language.\n"),
+        "{output}"
+    );
+    assert!(!output.contains("Hide Toolbar"), "{output}");
+}
+
+#[test]
+fn replace_import_resets_saved_switches_that_match_their_default() {
+    let sandbox = Sandbox::new("replaceclears");
+    let write = Command::new("/usr/bin/defaults")
+        .args(["write", &sandbox.domain, "hideToolbar", "-bool", "false"])
+        .output()
+        .unwrap();
+    assert!(write.status.success(), "{}", err(&write));
+    let file = sandbox.path().join("empty.json");
+    fs::write(&file, r#"{"version": 1}"#).unwrap();
+
+    let imported = sandbox.run(&["import", "--replace", file.to_str().unwrap()]);
+    assert!(imported.status.success(), "{}", err(&imported));
+    assert!(
+        out(&imported).contains("Reset to defaults (1): hideToolbar"),
+        "{}",
+        out(&imported)
+    );
+    let read = Command::new("/usr/bin/defaults")
+        .args(["read", &sandbox.domain, "hideToolbar"])
+        .output()
+        .unwrap();
+    assert!(!read.status.success(), "hideToolbar is still saved");
+
+    let again = sandbox.run(&["import", "--replace", file.to_str().unwrap()]);
+    assert!(again.status.success(), "{}", err(&again));
+    assert!(out(&again).contains("nothing to change"), "{}", out(&again));
+}
+
+#[test]
+fn local_remove_drops_the_tweak_from_the_lists_right_away() {
+    let sandbox = Sandbox::new("localforget");
+    let local = sandbox.path().join("local");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join("Foo.m"), "").unwrap();
+    fs::write(local.join("Bar.m"), "").unwrap();
+    fs::write(
+        sandbox.path().join("local-state.json"),
+        r#"{"version": 1, "dylibUUID": "uuid-1", "toolchain": {"clang": "/usr/bin/clang"}, "items": [
+            {"id": "Foo", "kind": "source", "status": "loaded", "patches": [
+                {"key": "myFoo", "title": "My Foo", "detail": "F", "defaultOn": false, "requires": null, "disabledBy": null}
+            ]},
+            {"id": "Bar", "kind": "source", "status": "loaded", "patches": [
+                {"key": "myBar", "title": "My Bar", "detail": "B", "defaultOn": false, "requires": null, "disabledBy": null}
+            ]}
+        ]}"#,
+    )
+    .unwrap();
+
+    let removed = sandbox.run(&["local", "remove", "Foo"]);
+    assert!(removed.status.success(), "{}", err(&removed));
+
+    let local_list = sandbox.run(&["local", "list"]);
+    assert!(local_list.status.success(), "{}", err(&local_list));
+    let listed = out(&local_list);
+    assert!(
+        !listed.contains("Foo") && !listed.contains("myFoo"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("Bar") && listed.contains("myBar"),
+        "{listed}"
+    );
+
+    let list = sandbox.run(&["list"]);
+    assert!(list.status.success(), "{}", err(&list));
+    assert!(!out(&list).contains("myFoo"), "{}", out(&list));
+    assert!(out(&list).contains("myBar"), "{}", out(&list));
+
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(sandbox.path().join("local-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(state["dylibUUID"], "uuid-1");
+    assert_eq!(
+        state["toolchain"],
+        serde_json::json!({"clang": "/usr/bin/clang"})
+    );
+    let ids: Vec<&str> = state["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["Bar"]);
+}
+
+#[test]
+fn local_remove_keeps_the_item_while_another_file_shares_its_name() {
+    let sandbox = Sandbox::new("localshared");
+    let local = sandbox.path().join("local");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join("Foo.m"), "").unwrap();
+    fs::write(local.join("Foo.dylib"), "").unwrap();
+    fs::write(
+        sandbox.path().join("local-state.json"),
+        r#"{"version": 1, "dylibUUID": "uuid-1", "items": [
+            {"id": "Foo", "kind": "source", "status": "loaded", "patches": [
+                {"key": "myFoo", "title": "My Foo", "detail": "F", "defaultOn": false, "requires": null, "disabledBy": null}
+            ]}
+        ]}"#,
+    )
+    .unwrap();
+
+    let removed = sandbox.run(&["local", "remove", "Foo.m"]);
+    assert!(removed.status.success(), "{}", err(&removed));
+    assert!(!local.join("Foo.m").exists());
+    assert!(local.join("Foo.dylib").exists());
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(sandbox.path().join("local-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(state["items"].as_array().unwrap().len(), 1);
+    assert_eq!(state["items"][0]["id"], "Foo");
+}
+
+#[test]
+fn ctrl_c_cancels_a_command_waiting_for_the_lock() {
+    let sandbox = Sandbox::new("lockcancel");
+    for attempt in 0..5 {
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(sandbox.path().join(".diatweaks.lock"))
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) },
+            0,
+            "attempt {attempt}"
+        );
+        let stdout = sandbox.path().join(format!("attempt{attempt}.out"));
+        let stderr = sandbox.path().join(format!("attempt{attempt}.err"));
+        let mut child = sandbox
+            .command(&["on", "hideToolbar"])
+            .stdout(fs::File::create(&stdout).unwrap())
+            .stderr(fs::File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(&stdout)
+            .unwrap_or_default()
+            .contains("Waiting for another DiaTweaks command")
+        {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("attempt {attempt}: the command never waited for the lock");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
+            0
+        );
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) }, 0);
+        drop(lock);
+        let status = child.wait().unwrap();
+        let output = format!(
+            "{}{}",
+            fs::read_to_string(&stdout).unwrap_or_default(),
+            fs::read_to_string(&stderr).unwrap_or_default()
+        );
+        assert_eq!(status.code(), Some(130), "attempt {attempt}: {output}");
+        assert!(
+            output.contains("Cancelled. Nothing changed."),
+            "attempt {attempt}: {output}"
+        );
+        let read = Command::new("/usr/bin/defaults")
+            .args(["read", &sandbox.domain, "hideToolbar"])
+            .output()
+            .unwrap();
+        assert!(
+            !read.status.success(),
+            "attempt {attempt}: hideToolbar is on"
+        );
+    }
+}
+
+fn interrupted_update(name: &str, self_update: &str, exit: u8) -> (Option<i32>, String) {
+    let sandbox = Sandbox::new(name);
+    sandbox.dia(&sandbox.path().join("Dia.app"), "1.0", "1");
+    let marker = sandbox.path().join("marker");
+    sandbox.diapatch(&format!(
+        r#"case "$1" in
+self-update)
+  {self_update}
+  : > "$DIAPATCH_HOME/marker"
+  sleep 1
+  exit {exit}
+  ;;
+esac"#
+    ));
+    let stdout = sandbox.path().join("out");
+    let stderr = sandbox.path().join("err");
+    let mut child = sandbox
+        .command(&["update"])
+        .stdout(fs::File::create(&stdout).unwrap())
+        .stderr(fs::File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{name}: self-update never started");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    let status = child.wait().unwrap();
+    let output = format!(
+        "{}{}",
+        fs::read_to_string(&stdout).unwrap_or_default(),
+        fs::read_to_string(&stderr).unwrap_or_default()
+    );
+    (status.code(), output)
+}
+
+#[test]
+fn interrupted_update_says_when_the_new_diatweaks_was_already_downloaded() {
+    let (code, output) = interrupted_update(
+        "updateinterrupted",
+        r#"mkdir -p "$DIAPATCH_HOME/staged/DiaTweaks"
+  : > "$DIAPATCH_HOME/staged/DiaTweaks/release.plist""#,
+        0,
+    );
+    assert_eq!(code, Some(130), "{output}");
+    assert!(
+        output.contains(
+            "Stopped after the new DiaTweaks was downloaded. Run `diatweaks update` to install it."
+        ),
+        "{output}"
+    );
+}
+
+#[test]
+fn interrupted_update_stages_nothing_says_nothing_changed() {
+    let (code, output) = interrupted_update("updateinterruptednone", ":", 1);
+    assert_eq!(code, Some(130), "{output}");
+    assert!(output.contains("Cancelled. Nothing changed."), "{output}");
+}
+
+#[test]
+fn local_add_refuses_a_folder_that_links_back_to_itself() {
+    let sandbox = Sandbox::new("addloop");
+    sandbox.diapatch("exit 0");
+    let source = sandbox.path().join("MyTweak");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("MyTweak.m"), "// tweak\n").unwrap();
+    std::os::unix::fs::symlink(".", source.join("Loop")).unwrap();
+
+    let output = sandbox.run(&["add", source.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{}", out(&output));
+    assert!(err(&output).contains("links back"), "{}", err(&output));
+    let local = sandbox.path().join("local");
+    assert_eq!(fs::read_dir(&local).unwrap().count(), 0);
+}
+
+#[test]
+fn local_add_copies_what_a_symlink_to_a_header_points_at() {
+    let sandbox = Sandbox::new("addlink");
+    sandbox.diapatch("exit 0");
+    let shared = sandbox.path().join("Shared");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join("Header.h"), "// header\n").unwrap();
+    let source = sandbox.path().join("MyTweak");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("MyTweak.m"), "// tweak\n").unwrap();
+    std::os::unix::fs::symlink("../Shared/Header.h", source.join("Header.h")).unwrap();
+
+    let output = sandbox.run(&["add", source.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", err(&output));
+    let copied = sandbox.path().join("local/MyTweak/Header.h");
+    assert!(!fs::symlink_metadata(&copied)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read_to_string(&copied).unwrap(), "// header\n");
 }

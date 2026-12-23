@@ -183,7 +183,13 @@ void DPSyncCornerRadius(NSView *container) {
     if (!active && !DPGet(owner, &DPRadiusKey)) return;
     NSValue *requested = DPRequestedFrame(container);
     if (!requested) {
-        if (DPWindowCorners.on && !DPEdgeToEdge.on && DPEdgeToEdge.progress <= 0) DPSetCornerRadius(container, 0, NO);
+        if (!DPWindowCorners.on) return;
+        CGFloat closed = 0;
+        if (active && container.superview && !DPChatCard(container)) {
+            NSEdgeInsets gaps = DPGaps(container.superview, container.frame);
+            if (fabs(gaps.right) <= 0.5 && fabs(gaps.bottom) <= 0.5) closed = DPEdgeToEdgeAmount(container);
+        }
+        DPSetCornerRadius(container, closed, NO);
         return;
     }
     CGFloat amount = active ? DPEdgeToEdgeAmount(container) : 0;
@@ -264,7 +270,10 @@ static void DPContainer_setFrame(NSView *self, SEL _cmd, NSRect frame) {
             DPSet(self, &DPAnimationKey, nil);
             DPSet(self, &DPLiftKey, nil);
         }
+        // The outer container moves with the sidebar even when the page's local origin stays put.
+        CGFloat x = NSMinX(self.frame);
         DPCallOriginal(DPContainer_setFrame, self, frame);
+        if (fabs(x - NSMinX(self.frame)) >= 0.5) DPRelayoutHeaders(self.window);
         return;
     }
     DPClearDropPages(self);
@@ -320,36 +329,33 @@ CGFloat DPRowLift(NSRect row, NSRect toolbar, CGFloat moved) {
     return lift >= 0.5 && lift <= moved + 0.5 ? lift : 0;
 }
 
-// In the sidebar layout Dia centres each header's row (window buttons, sidebar toggle, profile label) on the toolbar beside
-// it, so when the toolbar goes up with the web content, the row follows it: to the toolbar's centre, never past its lift.
-// It also goes left by that much, so the buttons keep one inset from the window's corner with the sidebar open or closed; CornerGap moves Back along with the closed sidebar's corner.
+// Dia centres each header's row (window buttons, sidebar toggle, profile label) on the toolbar beside it, so when the toolbar
+// goes up with the web content the row follows it, and goes left as far, keeping one inset from the window's corner with the
+// sidebar open or closed. In full screen only the closed sidebar's row follows.
 static void DPHeader_layout(NSView *self, SEL _cmd) {
-    BOOL active = DPEdgeToEdgeActive() && !(self.window.styleMask & NSWindowStyleMaskFullScreen);
-    if (!active) {
+    BOOL edge = DPEdgeToEdgeActive(), closed = edge && DPIsCornerHeader(self) && DPSidebarClosed(self);
+    if (edge) [DPHeaders addObject:self];
+    if (!edge || (!closed && (self.window.styleMask & NSWindowStyleMaskFullScreen))) {
         if (DPGet(self, &DPHeaderRetriesKey)) DPSet(self, &DPHeaderRetriesKey, nil);
         if (!DPGet(self, &DPHeaderLiftedKey)) return DPCallOriginal(DPHeader_layout, self);
         DPSet(self, &DPHeaderLiftedKey, nil);
-        for (NSView *sub in self.subviews) {
-            if (![sub isKindOfClass:NSStackView.class]) continue;
-            NSRect dia = DPSidebarRowDiaFrame(sub);
-            DPAssignSidebarRowFrame(sub, dia, dia, YES);
-            break;
-        }
+        NSStackView *row = DPHeaderRow(self);
+        NSRect dia = DPSidebarRowDiaFrame(row);
+        DPAssignSidebarRowFrame(row, dia, dia, YES);
         DPCallOriginal(DPHeader_layout, self);
         return;
     }
     DPCallOriginal(DPHeader_layout, self);
-    [DPHeaders addObject:self];
-    NSStackView *row = nil;
-    for (NSView *sub in self.subviews)
-        if ([sub isKindOfClass:NSStackView.class]) { row = (NSStackView *)sub; break; }
+    NSStackView *row = DPHeaderRow(self);
     if (!row || self.hiddenOrHasHiddenAncestor) return;
     NSRect dia = DPSidebarRowDiaFrame(row);
     CGFloat moved = 0, lift = 0;
     BOOL lifted = NO;
     NSView *bar = DPLiftedToolbar(self.window, &moved, &lifted);
     NSRect barInWindow = bar ? [bar convertRect:bar.bounds toView:nil] : NSZeroRect;
-    if (bar) lift = DPRowLift([self convertRect:dia toView:nil], barInWindow, moved);
+    NSRect rowInWindow = [self convertRect:dia toView:nil];
+    // The open sidebar's row sits beside the toolbar, not over it.
+    if (bar && (!closed || NSIntersectsRect(rowInWindow, barInWindow))) lift = DPRowLift(rowInWindow, barInWindow, moved);
     NSRect target = dia;
     target.origin.y += self.isFlipped ? -lift : lift;
     // Hide Window Controls owns the row's x.
@@ -359,7 +365,7 @@ static void DPHeader_layout(NSView *self, SEL _cmd) {
     DPAssignSidebarRowFrame(row, dia, target, !NSEqualRects(row.frame, target) && DPMayAdjust(row));
     if (DPIsCornerHeader(self) && !NSEqualRects(before, row.frame)) DPRelayoutToolbars();
     NSUInteger retries = [DPGet(self, &DPHeaderRetriesKey) unsignedIntegerValue];
-    BOOL settled = lift > 0 || !lifted;
+    BOOL settled = bar || !lifted;
     if (settled) {
         if (retries) DPSet(self, &DPHeaderRetriesKey, nil);
     } else if (self.window && retries < 8) {
@@ -407,7 +413,7 @@ static NSString *DPVerifyEdgeToEdge(DPPatch *patch) {
         // A Dia 1.62 split clips each pane on its own, so the page's two outer edges can be different layers.
         CALayer *left = nil, *right = nil;
         DPEdgeClips(container, &left, &right);
-        BOOL square = patch->on && DPFullScreen(container);
+        BOOL square = (patch->on && DPFullScreen(container)) || (DPWindowCorners.on && right && right.cornerRadius < 0.5);
         if (left && right && (DPCornersRound(right, YES) == square || (!DPSidebarPage(container) && DPCornersRound(left, NO) == square)))
             return square ? @"corners stay round in full screen" : @"corners are square out of full screen";
         if (!patch->on || DPEdgeToEdgeAmount(subject) == 0 || DPChatCard(subject)) {

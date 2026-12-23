@@ -59,6 +59,58 @@ static void DPCleanIconScratch(void) {
     if (gIconRoot) [NSFileManager.defaultManager removeItemAtPath:gIconRoot error:NULL];
 }
 
+// Doubles as the installed Dia's executable: with --probe-live-tile it draws the Dock tile in-process across live set-icon switches.
+static const char *DPStubSource =
+    "#import \"Patches/AppIcon/AppIcon.h\"\n"
+    "DPPatch DPAppIcon = { .key = @\"appIcon\", .on = YES };\n"
+    "NSString *DPAppSupport(NSString *path) { const char *h = getenv(\"DIAPATCH_HOME\"); return h ? [[@(h) stringByDeletingLastPathComponent] stringByAppendingPathComponent:path] : [@\"/tmp\" stringByAppendingPathComponent:path]; }\n"
+    "void DPHook(const char *cls, SEL sel, IMP imp) {}\n"
+    "IMP DPPushOriginalIMP(id obj, SEL sel, IMP rep, DPHookFrame *frame) { return (IMP)abort; }\n"
+    "void DPPopOriginalIMP(DPHookFrame *frame) {}\n"
+    "static void sample(int *rgb) {\n"
+    "    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:512 pixelsHigh:512 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];\n"
+    "    rep = [rep bitmapImageRepByRetaggingWithColorSpace:NSColorSpace.sRGBColorSpace];\n"
+    "    [NSGraphicsContext saveGraphicsState];\n"
+    "    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];\n"
+    "    [NSApp.applicationIconImage drawInRect:NSMakeRect(0, 0, 512, 512)];\n"
+    "    [NSGraphicsContext restoreGraphicsState];\n"
+    "    NSUInteger p[4] = {0};\n"
+    "    [rep getPixel:p atX:256 y:256];\n"
+    "    for (int i = 0; i < 3; i++) rgb[i] = (int)p[i];\n"
+    "}\n"
+    "static void choose(NSString *domain, NSString *icon, const char *diapatch) {\n"
+    "    CFPreferencesSetAppValue(CFSTR(\"appIconChoice\"), (__bridge CFStringRef)icon, (__bridge CFStringRef)domain);\n"
+    "    CFPreferencesAppSynchronize((__bridge CFStringRef)domain);\n"
+    "    NSTask *task = [NSTask launchedTaskWithLaunchPath:@(diapatch) arguments:@[ @\"set-icon\" ]];\n"
+    "    [task waitUntilExit];\n"
+    "}\n"
+    "int main(int argc, char **argv) {\n"
+    "    if (argc <= 1) return 0;\n"
+    "    if (argc < 4 || strcmp(argv[1], \"--probe-live-tile\")) return 2;\n"
+    "    @autoreleasepool {\n"
+    "        NSString *domain = @(argv[3]);\n"
+    "        [NSApplication sharedApplication];\n"
+    "        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];\n"
+    "        [NSWorkspace.sharedWorkspace iconForFile:NSBundle.mainBundle.bundlePath];\n"
+    "        int blue[3], red[3], neutral[3];\n"
+    "        DPDrawOwnTile();\n"
+    "        sample(blue);\n"
+    "        choose(domain, @\"AppIconRed\", argv[2]);\n"
+    "        DPDrawOwnTile();\n"
+    "        sample(red);\n"
+    "        choose(domain, @\"AppIcon\", argv[2]);\n"
+    "        DPDrawOwnTile();\n"
+    "        sample(neutral);\n"
+    "        printf(\"BLUE=%d,%d,%d RED=%d,%d,%d NEUTRAL=%d,%d,%d\\n\", blue[0], blue[1], blue[2], red[0], red[1], red[2], neutral[0], neutral[1], neutral[2]);\n"
+    "        NSString *folder = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@\"Contents/Resources/Assets.car\"].stringByResolvingSymlinksInPath.stringByDeletingLastPathComponent;\n"
+    "        NSUInteger tiles = [NSFileManager.defaultManager contentsOfDirectoryAtPath:[folder stringByAppendingPathComponent:@\"tiles\"] error:NULL].count;\n"
+    "        BOOL ok = blue[2] > blue[0] + 40 && red[0] > red[2] + 40 && abs(neutral[0] - neutral[2]) < 30\n"
+    "            && !(neutral[0] == red[0] && neutral[1] == red[1] && neutral[2] == red[2]) && tiles == 1;\n"
+    "        if (tiles != 1) printf(\"TILES=%lu\\n\", (unsigned long)tiles);\n"
+    "        return ok ? 0 : 1;\n"
+    "    }\n"
+    "}\n";
+
 int main(void) {
     @autoreleasepool {
         NSFileManager *fm = NSFileManager.defaultManager;
@@ -67,13 +119,14 @@ int main(void) {
         gIconRoot = root;
         gIconDomain = domain;
         DPOnTestCleanup(DPCleanIconScratch);
-        DPArmTestWatchdog(60);
+        DPArmTestWatchdog(180);
         NSString *home = [root stringByAppendingPathComponent:@"home"];
         NSString *cache = [root stringByAppendingPathComponent:@"cache"];
         NSString *installed = [root stringByAppendingPathComponent:@"Dia.app"];
         NSString *pristine = [home stringByAppendingPathComponent:@"pristine/Dia.app"];
         NSString *staged = [home stringByAppendingPathComponent:@"staged/Dia.app"];
         NSString *cwd = fm.currentDirectoryPath;
+        NSString *out = nil;
         NSString *diapatch = [cwd stringByAppendingPathComponent:@"build/diapatch"];
         NSString *neutralCar = [cwd stringByAppendingPathComponent:@"assets/app-icons/AppIconNeutral.car"];
         NSString *blueCar = [cwd stringByAppendingPathComponent:@"assets/app-icons/AppIconBlue.car"];
@@ -85,11 +138,12 @@ int main(void) {
         expect([fm createDirectoryAtPath:[pristine stringByAppendingPathComponent:@"Contents/Resources"] withIntermediateDirectories:YES attributes:nil error:NULL], @"create pristine Resources");
         expect([fm createDirectoryAtPath:[home stringByAppendingPathComponent:@"app-icons"] withIntermediateDirectories:YES attributes:nil error:NULL], @"create app-icons dir");
 
-        // Build a minimal thin arm64 Mach-O executable with headerpad so addLoadCommand succeeds.
-        NSString *src = [root stringByAppendingPathComponent:@"stub.c"];
+        // A thin arm64 Mach-O with headerpad so addLoadCommand succeeds; it exits 0 when run without arguments.
+        NSString *src = [root stringByAppendingPathComponent:@"stub.m"];
         NSString *bin = [pristine stringByAppendingPathComponent:@"Contents/MacOS/Dia"];
-        expect([@"int main(void){return 0;}\n" writeToFile:src atomically:YES encoding:NSUTF8StringEncoding error:NULL], @"write stub.c");
-        expect(runCmd(@[ @"/usr/bin/clang", @"-arch", @"arm64", @"-Wl,-headerpad,0x400", src, @"-o", bin ], nil, NULL) == 0, @"compile arm64 stub");
+        NSString *appIconDir = [cwd stringByAppendingPathComponent:@"src/dylib/Patches/AppIcon"];
+        expect([@(DPStubSource) writeToFile:src atomically:YES encoding:NSUTF8StringEncoding error:NULL], @"write stub.m");
+        expect(runCmd(@[ @"/usr/bin/clang", @"-arch", @"arm64", @"-fobjc-arc", @"-Wl,-headerpad,0x1000", [@"-I" stringByAppendingString:[cwd stringByAppendingPathComponent:@"src/dylib"]], src, [appIconDir stringByAppendingPathComponent:@"DockTile.m"], [appIconDir stringByAppendingPathComponent:@"ClearTile.m"], @"-framework", @"AppKit", @"-framework", @"QuartzCore", @"-o", bin ], nil, &out) == 0, [@"compile arm64 stub: " stringByAppendingString:out ?: @""]);
         expect([fm copyItemAtPath:neutralCar toPath:[pristine stringByAppendingPathComponent:@"Contents/Resources/Assets.car"] error:NULL], @"copy fixture Assets.car");
         expect([fm copyItemAtPath:blueCar toPath:[home stringByAppendingPathComponent:@"app-icons/AppIconBlue.car"] error:NULL], @"copy AppIconBlue.car");
         expect([fm copyItemAtPath:redCar toPath:[home stringByAppendingPathComponent:@"app-icons/AppIconRed.car"] error:NULL], @"copy AppIconRed.car");
@@ -115,7 +169,6 @@ int main(void) {
         };
         setenv("DIATWEAKS_DOMAIN", domain.UTF8String, 1);
 
-        NSString *out = nil;
         expect(runCmd(@[ diapatch, @"build" ], env, &out) == 0, @"diapatch build succeeds with appIcon off");
         expect(runCmd(@[ diapatch, @"apply" ], env, &out) == 0, @"diapatch apply succeeds with appIcon off");
         NSString *installedCar = [installed stringByAppendingPathComponent:@"Contents/Resources/Assets.car"];
@@ -138,6 +191,9 @@ int main(void) {
         expect([installedInfo[@"CFBundleIconName"] isEqual:@"DiaChosenIcon"], @"CFBundleIconName is DiaChosenIcon when appIcon on");
         expect([installedInfo[@"DiaTweaksOwnIcon"] isEqual:@"AppIconNeutral"], @"DiaTweaksOwnIcon records original icon name");
         expect(checkValidity(installed, kSecCSDefaultFlags) == errSecSuccess, @"SecStaticCode(Default) passes when appIcon on");
+        int probe = runCmd(@[ [installed stringByAppendingPathComponent:@"Contents/MacOS/Dia"], @"--probe-live-tile", diapatch, domain ], env, &out);
+        printf("%s", out.UTF8String ?: "");
+        expect(probe == 0, @"Dock tile follows live set-icon switches in the running app");
         setDomainValue(domain, CFSTR("appIconChoice"), CFSTR("AppIconRed"));
         expect(runCmd(@[ diapatch, @"set-icon" ], env, &out) == 0, @"live set-icon succeeds on linked bundle");
         expect(checkValidity(installed, kSecCSDefaultFlags) == errSecSuccess, @"SecStaticCode(Default) still passes after live set-icon");

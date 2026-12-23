@@ -131,7 +131,10 @@ static CGFloat const DPDividerMinHeight = 17;
         for (NSNotificationName name in @[NSViewFrameDidChangeNotification, NSViewBoundsDidChangeNotification])
             [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fitDivider) name:name object:clip];
     }
-    CGFloat others = (table.numberOfRows - 1) * (table.rowHeight + table.intercellSpacing.height);
+    CGFloat others = 0;
+    id<NSTableViewDelegate> delegate = table.delegate;
+    for (NSInteger row = 0; row < table.numberOfRows; row++)
+        if (DPOurRow(table, row) != DPDividerRow) others += [delegate tableView:table heightOfRow:row] + table.intercellSpacing.height;
     CGFloat spare = NSHeight(clip.bounds) - clip.contentInsets.top - clip.contentInsets.bottom - others - 12;
     return self.dividerHeight = MAX(DPDividerMinHeight, floor(spare));
 }
@@ -340,12 +343,25 @@ static void DPSidebar_selectionDidChange(id self, SEL _cmd, NSNotification *noti
     DPCallOriginal(DPSidebar_selectionDidChange, self, notification);
 }
 
+// Dia 1.63 answers these itself and takes our rows for its group gaps; before that the answers are ours alone.
+static BOOL DPDiaAnswers(id self, SEL sel, IMP ours) { return DPDiaIMP(object_getClass(self), sel) != ours; }
+
 static BOOL DPSidebar_shouldSelectRow(id self, SEL _cmd, NSTableView *table, NSInteger row) {
-    return DPOurRow(table, row) != DPDividerRow;
+    DPSidebarRow ours = DPOurRow(table, row);
+    if (ours != DPDiaRow) return ours != DPDividerRow;
+    if (!DPDiaAnswers(self, _cmd, (IMP)DPSidebar_shouldSelectRow)) return YES;
+    return DPCallOriginal(DPSidebar_shouldSelectRow, self, table, row);
 }
 
 static CGFloat DPSidebar_heightOfRow(id self, SEL _cmd, NSTableView *table, NSInteger row) {
-    return DPOurRow(table, row) == DPDividerRow ? [[DPSettings forTable:table] fittedDividerHeight] : table.rowHeight;
+    DPSidebarRow ours = DPOurRow(table, row);
+    if (ours == DPDividerRow) return [[DPSettings forTable:table] fittedDividerHeight];
+    if (ours != DPDiaRow || !DPDiaAnswers(self, _cmd, (IMP)DPSidebar_heightOfRow)) return table.rowHeight;
+    return DPCallOriginal(DPSidebar_heightOfRow, self, table, row);
+}
+
+static NSTableRowView *DPSidebar_rowViewForRow(id self, SEL _cmd, NSTableView *table, NSInteger row) {
+    return DPOurRow(table, row) == DPDiaRow ? DPCallOriginal(DPSidebar_rowViewForRow, self, table, row) : nil;
 }
 
 static NSToolbarItem *DPSettings_toolbarItem(id self, SEL _cmd, NSToolbar *toolbar, NSToolbarItemIdentifier identifier, BOOL willInsert) {
@@ -374,10 +390,10 @@ static NSEvent *DPSettings_findKey(NSEvent *event) {
     return nil;
 }
 
-static void DPAddSidebarMethod(SEL sel, IMP imp) {
-    const char *types = protocol_getMethodDescription(@protocol(NSTableViewDelegate), sel, NO, YES).types;
-    if (!class_addMethod(objc_getClass(DPDiaSettingsSidebar), sel, imp, types))
-        NSLog(@"DiaPatches: can't add -[%s %@]; Dia may implement it now", DPDiaSettingsSidebar, NSStringFromSelector(sel));
+static void DPAnswerForSidebar(SEL sel, IMP imp) {
+    Class cls = objc_getClass(DPDiaSettingsSidebar);
+    if (class_getInstanceMethod(cls, sel)) return DPHookClass(cls, sel, imp);
+    class_addMethod(cls, sel, imp, protocol_getMethodDescription(@protocol(NSTableViewDelegate), sel, NO, YES).types);
 }
 
 void DPInstallSettings(void) {
@@ -387,8 +403,10 @@ void DPInstallSettings(void) {
     DPHook(DPDiaSettingsSidebar, @selector(numberOfRowsInTableView:), (IMP)DPSidebar_numberOfRows);
     DPHook(DPDiaSettingsSidebar, @selector(tableView:viewForTableColumn:row:), (IMP)DPSidebar_viewForRow);
     DPHook(DPDiaSettingsSidebar, @selector(tableViewSelectionDidChange:), (IMP)DPSidebar_selectionDidChange);
-    DPAddSidebarMethod(@selector(tableView:shouldSelectRow:), (IMP)DPSidebar_shouldSelectRow);
-    DPAddSidebarMethod(@selector(tableView:heightOfRow:), (IMP)DPSidebar_heightOfRow);
+    DPAnswerForSidebar(@selector(tableView:shouldSelectRow:), (IMP)DPSidebar_shouldSelectRow);
+    DPAnswerForSidebar(@selector(tableView:heightOfRow:), (IMP)DPSidebar_heightOfRow);
+    if (class_getInstanceMethod(objc_getClass(DPDiaSettingsSidebar), @selector(tableView:rowViewForRow:)))
+        DPHook(DPDiaSettingsSidebar, @selector(tableView:rowViewForRow:), (IMP)DPSidebar_rowViewForRow);
     DPHook(DPDiaSettingsController, @selector(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:), (IMP)DPSettings_toolbarItem);
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) { return DPSettings_findKey(event); }];
 }

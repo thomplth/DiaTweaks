@@ -21,6 +21,9 @@
 @implementation ArcBrowserContext
 @end
 
+static NSMapTable<NSWindow *, id> *gBrowsers;
+static id gFocusedBrowser;
+
 @interface ArcBrowser : NSObject {
 @public
     __weak NSWindow *_window;
@@ -29,8 +32,13 @@
 - (void)setWindow:(NSWindow *)window;
 @end
 @implementation ArcBrowser
-- (void)setWindow:(NSWindow *)window { _window = window; }
+- (void)setWindow:(NSWindow *)window {
+    _window = window;
+    if (window) [gBrowsers setObject:self forKey:window];
+}
 @end
+
+id DPBrowserOfWindow(NSWindow *window) { return gFocusedBrowser ?: [gBrowsers objectForKey:window]; }
 
 @interface _TtC13NavigationBar13ToggleControl : NSControl
 @property (strong) NSTextField *titleField;
@@ -141,6 +149,7 @@ static NSMenu *DPMenu(NSMenuItem **chatOut, NSMenuItem **googleOut) {
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        gBrowsers = [NSMapTable weakToWeakObjectsMapTable];
         DPDestinationToggleEngineName.install();
 
         // Dia's Settings window is first in NSApp.windows and has no toggle: the sweep must survive it.
@@ -202,6 +211,14 @@ int main(void) {
         checkText("second profile follows its engine", otherToggle.titleField, @"Startpage");
         checkText("first profile is unaffected", toggle.titleField, @"Kagi");
 
+        DPTestWindow *shared = DPWindow();
+        ArcBrowser *focusedBrowser = DPBrowser(shared, @"Kagi");
+        ArcBrowser *laterBrowser = DPBrowser(shared, @"DuckDuckGo");
+        gFocusedBrowser = focusedBrowser;
+        check("two browsers on one window use the focused profile", [DPEngineNameForWindow(shared) isEqualToString:@"Kagi"]);
+        gFocusedBrowser = nil;
+        (void)laterBrowser;
+
         DPEngineOf(browser).name = @"Ecosia";
         [field layout];
         checkText("engine change lands", toggle.titleField, @"Ecosia");
@@ -225,14 +242,14 @@ int main(void) {
         [field layout];
         checkText("the next turn relabels again", toggle.titleField, @"Ecosia");
 
-        // The dropdown's content sits in a child window, so the engine resolves through parentWindow: the child is never in DPBrowsers.
+        // The dropdown's content sits in a child window, so the engine resolves through parentWindow: the child is never in gBrowsers.
         NSTextField *chatRow, *googleRow;
         NSWindow *child;
         NSPopover *dropdown = DPDropdown(window, &chatRow, &googleRow, &child);
         NSView *content = dropdown.contentViewController.view;
         check("popover content is in its own window", content.window == child);
         check("that window is a child of the browser window", child.parentWindow == window);
-        check("the child window is not the browser's", [DPBrowsers objectForKey:child] == nil);
+        check("the child window is not the browser's", [gBrowsers objectForKey:child] == nil);
         check("engine resolves through the child window", [DPEngineNameForWindow(child) isEqualToString:@"Ecosia"]);
         DPApplyEngineNameToView(content, nil);
         checkText("Chat row untouched", chatRow, @"Chat");
@@ -271,6 +288,18 @@ int main(void) {
         DPDestinationToggleEngineName.on = YES;
         DPApplyMenu(menu, toggle);
         check("Google item renamed again", [googleItem.title isEqualToString:@"Kagi"]);
+        DPEngineOf(browser).name = @"Ecosia";
+
+        // A kept NSMenu is not a view, so the sweep can't reach it: turning the tweak off must still restore it on its next open.
+        DPDestinationToggleEngineName.on = YES;
+        DPEngineOf(browser).name = @"Kagi";
+        DPApplyMenu(menu, toggle);
+        check("menu still shows Kagi while the tweak is on", [googleItem.title isEqualToString:@"Kagi"]);
+        DPDestinationToggleEngineName.on = NO;
+        DPApplyEngineNameToWindows();
+        DPApplyMenu(menu, toggle);
+        check("turning the tweak off restores a kept menu", [googleItem.title isEqualToString:@"Google"]);
+        DPDestinationToggleEngineName.on = YES;
         DPEngineOf(browser).name = @"Ecosia";
 
         NSMenuItem *outsideChat, *outsideGoogle;

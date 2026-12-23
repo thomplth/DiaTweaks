@@ -1,7 +1,7 @@
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -46,9 +46,13 @@ impl Installer {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        self.script(Path::new(INSTALL), args)
+    }
+
+    fn script(&self, script: &Path, args: &[&str]) -> Command {
         let mut command = Command::new("/bin/sh");
         command
-            .arg(INSTALL)
+            .arg(script)
             .args(args)
             .env(
                 "PATH",
@@ -189,6 +193,39 @@ fn needs_an_apple_silicon_dia() {
     let output = installer.run(&[]);
     assert_eq!(output.status.code(), Some(97), "{}", stderr(&output));
     assert!(String::from_utf8_lossy(&output.stdout).ends_with("Building DiaTweaks...\nmake-ran\n"));
+}
+
+#[test]
+fn a_source_install_drops_a_release_downloaded_earlier() {
+    let installer = Installer::new();
+    installer.fake_dia();
+    installer.stub("lipo", "echo arm64");
+    installer.stub("make", "exit 0");
+    // A copy of the folder with a stand-in build, so nothing real is built, installed or patched.
+    let repo = installer.dir.path().join("repo");
+    fs::create_dir_all(repo.join("build")).unwrap();
+    fs::create_dir_all(repo.join("assets/app-icons")).unwrap();
+    fs::copy(INSTALL, repo.join("install.sh")).unwrap();
+    for name in ["DiaPatches.dylib", "patches.json"] {
+        fs::write(repo.join("build").join(name), "").unwrap();
+    }
+    let diapatch = repo.join("build/diapatch");
+    fs::write(&diapatch, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&diapatch, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let support = installer.support();
+    fs::create_dir_all(support.join("staged/DiaTweaks")).unwrap();
+    fs::write(support.join("staged/DiaTweaks/release.plist"), "old").unwrap();
+    fs::write(support.join("staged/ready"), "1").unwrap();
+
+    let output = installer
+        .script(&repo.join("install.sh"), &["--yes"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!support.join("staged/DiaTweaks").exists());
+    assert!(support.join("staged/ready").exists(), "a staged Dia stays");
 }
 
 #[test]

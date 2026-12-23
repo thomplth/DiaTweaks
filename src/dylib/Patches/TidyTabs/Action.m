@@ -44,7 +44,7 @@ static void DPTidyGroup(id browser, id delegate, NSArray<NSDictionary *> *tabs, 
         NSSet *idSet = [NSSet setWithArray:ids];
         NSMutableDictionary *urls = [NSMutableDictionary dictionary];
         for (NSDictionary *tab in tabs) if ([idSet containsObject:tab[@"session"]]) urls[tab[@"session"]] = tab[@"url"];
-        NSDictionary *places = DPTabPlaces(urls);
+        NSDictionary *places = DPTabPlaces(browser, urls);
         run.phase = DPTidyApplyingGroups;
         NSMutableArray *sent = [NSMutableArray new];
         run.onStop = ^{
@@ -65,6 +65,10 @@ static void DPTidyGroup(id browser, id delegate, NSArray<NSDictionary *> *tabs, 
             if (run == DPTidyActiveRun()) DPTidySetBusy(NO);
         });
     });
+}
+
+void DPTidyStop(void) {
+    DPTidySetBusy(NO);
 }
 
 void DPTidyTabsNow(NSWindow *window) {

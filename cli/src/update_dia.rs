@@ -166,8 +166,15 @@ fn install(env: &Env, ui: &Ui, diapatch: &Diapatch, ready: &str) -> Result<()> {
         return Err(spinner.fail(done.failure("Couldn't install Dia:", 5, &env.support)));
     }
     spinner.check(installed(env, ready, &done))?;
-    spinner.stop(format_args!("Installed Dia {ready} and reopened it"));
-    ui.done(format_args!("Dia {ready} is installed."));
+    if dia::came_back(&env.app) {
+        spinner.stop(format_args!("Installed Dia {ready} and reopened it"));
+        ui.done(format_args!("Dia {ready} is installed."));
+    } else {
+        spinner.stop(format_args!("Installed Dia {ready}"));
+        ui.done(format_args!(
+            "Dia {ready} is installed. Open Dia to use it."
+        ));
+    }
     Ok(())
 }
 

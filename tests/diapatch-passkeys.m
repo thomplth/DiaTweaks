@@ -148,6 +148,84 @@ static void testApplicationsCopy(void) {
     [fm removeItemAtPath:root error:nil];
 }
 
+static BOOL goneWithin(pid_t pid, double seconds) {
+    for (NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds]; deadline.timeIntervalSinceNow > 0; usleep(10000))
+        if (kill(pid, 0) != 0 && errno == ESRCH) return YES;
+    return NO;
+}
+
+// Starts a launcher that starts `app` and waits, like one whose hidden Dia hasn't started the helper yet. Returns Dia's pid.
+static pid_t startLaunch(NSString *app, NSString *watched, NSString *folder, pid_t *launcher, pid_t *watcher) {
+    int out[2];
+    NSCAssert(pipe(out) == 0, @"pipe failed");
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_adddup2(&files, out[1], 1);
+    posix_spawn_file_actions_addclose(&files, out[0]);
+    const char *argv[] = { gSelfExe, "--child-launcher", app.fileSystemRepresentation, watched.fileSystemRepresentation, folder.fileSystemRepresentation, NULL };
+    NSCAssert(posix_spawn(launcher, gSelfExe, &files, NULL, (char *const *)argv, environ) == 0, @"launcher starts");
+    posix_spawn_file_actions_destroy(&files);
+    close(out[1]);
+    pid_t pids[2] = { 0, 0 };
+    NSCAssert(read(out[0], pids, sizeof pids) == sizeof pids && pids[0] > 1 && pids[1] > 1, @"launcher reports its children");
+    close(out[0]);
+    *watcher = pids[1];
+    return pids[0];
+}
+
+static void testAbandonedLaunch(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = [makeTempDir() stringByResolvingSymlinksInPath];
+    NSMutableArray<NSString *> *apps = [NSMutableArray array];
+    for (NSString *name in @[ @"pristine", @"other" ]) {
+        NSString *app = [root stringByAppendingPathComponent:[name stringByAppendingPathComponent:@"Dia.app"]];
+        [fm createDirectoryAtPath:[app stringByAppendingPathComponent:@"Contents/MacOS"] withIntermediateDirectories:YES attributes:nil error:nil];
+        NSCAssert([fm copyItemAtPath:@(gSelfExe) toPath:[app stringByAppendingPathComponent:@"Contents/MacOS/Dia"] error:nil], @"fake Dia copied");
+        [apps addObject:app];
+    }
+    NSString *folder = [root stringByAppendingPathComponent:@"launch"], *socket = [folder stringByAppendingString:@".sock"];
+    int status = 0;
+    pid_t launcher = 0, watcher = 0, dia = startLaunch(apps[0], apps[0], folder, &launcher, &watcher);
+    usleep(200000);
+    NSCAssert(kill(dia, 0) == 0 && kill(watcher, 0) == 0, @"the hidden Dia runs while its launcher does");
+    kill(launcher, SIGKILL);
+    waitpid(launcher, &status, 0);
+    NSCAssert(goneWithin(dia, 10), @"a hidden Dia whose launcher was killed is quit");
+    NSCAssert(goneWithin(watcher, 10), @"the watcher leaves once it has");
+    NSCAssert(![fm fileExistsAtPath:folder] && ![fm fileExistsAtPath:socket], @"the killed launch's folder and socket are removed");
+
+    // Killed at once, the launcher may be gone before the watcher starts watching.
+    dia = startLaunch(apps[0], apps[0], folder, &launcher, &watcher);
+    kill(launcher, SIGKILL);
+    waitpid(launcher, &status, 0);
+    NSCAssert(goneWithin(dia, 10) && goneWithin(watcher, 10), @"a launcher killed right away still has its hidden Dia quit");
+
+    dia = startLaunch(apps[0], apps[0], folder, &launcher, &watcher);
+    usleep(200000);
+    kill(dia, SIGKILL);
+    waitpid(launcher, &status, 0);
+    NSCAssert(WIFEXITED(status) && WEXITSTATUS(status) == 0, @"the watcher leaves the folder to a launcher that's still there (status %d)", status);
+
+    dia = startLaunch(apps[1], apps[0], folder, &launcher, &watcher);
+    usleep(200000);
+    kill(launcher, SIGKILL);
+    waitpid(launcher, &status, 0);
+    NSCAssert(goneWithin(watcher, 10) && kill(dia, 0) == 0, @"a Dia at any other path is left alone");
+    kill(dia, SIGKILL);
+
+    NSString *launches = [root stringByAppendingPathComponent:@"launches"], *dead = @(dia).stringValue, *mine = @(getpid()).stringValue;
+    NSCAssert(goneWithin(dia, 10), @"the other Dia quits");
+    for (NSString *name in @[ dead, mine ]) {
+        [fm createDirectoryAtPath:[launches stringByAppendingPathComponent:name] withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm createFileAtPath:[launches stringByAppendingPathComponent:[name stringByAppendingString:@".sock"]] contents:nil attributes:nil];
+    }
+    [fm createFileAtPath:[launches stringByAppendingPathComponent:@"notes"] contents:nil attributes:nil];
+    removeDeadLaunches(launches);
+    NSArray *left = [[fm contentsOfDirectoryAtPath:launches error:nil] sortedArrayUsingSelector:@selector(compare:)];
+    NSCAssert([left isEqual:(@[ mine, [mine stringByAppendingString:@".sock"], @"notes" ])], @"only dead launches are removed, got %@", left);
+    [fm removeItemAtPath:root error:nil];
+}
+
 static NSDictionary *decodeFramed(uint32_t header, const void *body, size_t bodyLen) {
     NSMutableData *buf = [NSMutableData dataWithCapacity:4 + bodyLen];
     [buf appendBytes:&header length:4];
@@ -653,6 +731,29 @@ int main(int argc, char *argv[]) {
             } while ((now.tv_sec - start.tv_sec) * 1000000 + (now.tv_usec - start.tv_usec) < 50000);
             return 0;
         }
+        if (DPIsPasswordsWatch(argc, (const char **)argv)) return DPRunPasswordsWatch((const char **)argv);
+        if (argc == 2 && !strcmp(argv[1], "--child-dia")) {
+            sleep(60);
+            return 0;
+        }
+        if (argc == 5 && !strcmp(argv[1], "--child-launcher")) {
+            NSString *folder = @(argv[4]), *socket = [folder stringByAppendingString:@".sock"];
+            [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+            [NSFileManager.defaultManager createFileAtPath:socket contents:nil attributes:nil];
+            NSString *exe = [@(argv[2]) stringByAppendingPathComponent:@"Contents/MacOS/Dia"];
+            const char *dia[] = { exe.fileSystemRepresentation, "--child-dia", NULL };
+            pid_t pids[2] = { 0, 0 };
+            posix_spawn_file_actions_t files;
+            posix_spawn_file_actions_init(&files);
+            posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+            if (posix_spawn(&pids[0], dia[0], &files, NULL, (char *const *)dia, environ) != 0) return 2;
+            pids[1] = watchLaunch(pids[0], @(argv[3]), folder, socket);
+            if (write(1, pids, sizeof pids) != sizeof pids) return 3;
+            int status;
+            waitpid(pids[0], &status, 0);
+            waitpid(pids[1], &status, 0);
+            return [NSFileManager.defaultManager fileExistsAtPath:folder] && [NSFileManager.defaultManager fileExistsAtPath:socket] ? 0 : 4;
+        }
         if (argc == 3 && !strcmp(argv[1], "--child-handoff")) {
             setenv(DPHandoffVariable, argv[2], 1);
             return DPRunPasswordsHandoff();
@@ -668,6 +769,7 @@ int main(int argc, char *argv[]) {
         testHeadlessApp();
         testApplicationsCopyUpgradeInvalidation();
         testPasswordsHandoffWithClosedStdin();
+        testAbandonedLaunch();
         testPasskeyMessageValidation();
         testHelperMessageFraming();
         testSpawnEnvironmentOverrides();

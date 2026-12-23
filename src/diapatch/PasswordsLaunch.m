@@ -4,6 +4,7 @@
 #import <poll.h>
 #import <spawn.h>
 #import <sys/clonefile.h>
+#import <sys/event.h>
 #import <sys/file.h>
 #import <sys/stat.h>
 #import <sys/xattr.h>
@@ -136,6 +137,63 @@ static pid_t launchOriginal(NSString *app, NSString *folder, NSString *socket) {
     pid_t pid = DPSpawnDisclaimed(argv, overrides, &files);
     posix_spawn_file_actions_destroy(&files);
     return pid;
+}
+
+static const char kWatch[] = "watch-passwords-launch";
+
+BOOL DPIsPasswordsWatch(int argc, const char *argv[]) { return argc == 7 && !strcmp(argv[1], kWatch); }
+
+// The browser kills this launch when its extension stops waiting, and the hidden Dia would then run on with nobody to
+// quit it, restarting its subprocesses until it crashes. A second process, in its own session, outlives this one to quit it.
+static pid_t watchLaunch(pid_t dia, NSString *app, NSString *folder, NSString *socket) {
+    char executable[PATH_MAX];
+    if (!realpath([app stringByAppendingPathComponent:@"Contents/MacOS/Dia"].fileSystemRepresentation, executable)) return 0;
+    const char *self = NSBundle.mainBundle.executablePath.fileSystemRepresentation;
+    const char *argv[] = { self, kWatch, @(getpid()).stringValue.UTF8String, @(dia).stringValue.UTF8String, executable,
+                           folder.fileSystemRepresentation, socket.fileSystemRepresentation, NULL };
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&files, fd, "/dev/null", fd ? O_WRONLY : O_RDONLY, 0);
+    posix_spawnattr_t attrs;
+    posix_spawnattr_init(&attrs);
+    posix_spawnattr_setflags(&attrs, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID);
+    pid_t pid = 0;
+    int status = posix_spawn(&pid, self, &files, &attrs, (char *const *)argv, environ);
+    posix_spawnattr_destroy(&attrs);
+    posix_spawn_file_actions_destroy(&files);
+    return status == 0 ? pid : 0;
+}
+
+int DPRunPasswordsWatch(const char *argv[]) {
+    pid_t launcher = atoi(argv[2]), dia = atoi(argv[3]);
+    int queue = kqueue();
+    if (queue < 0 || launcher <= 1 || dia <= 1) return 1;
+    struct kevent change, event;
+    EV_SET(&change, dia, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    if (kevent(queue, &change, 1, NULL, 0, NULL) != 0) return 0;
+    EV_SET(&change, launcher, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    // A launcher that died before this started watching has already handed this process to launchd.
+    if (kevent(queue, &change, 1, NULL, 0, NULL) == 0 && getppid() == launcher) {
+        int got;
+        while ((got = kevent(queue, NULL, 0, &event, 1, NULL)) < 0 && errno == EINTR) {}
+        if (got != 1 || event.ident == (uintptr_t)dia) return 0;
+    }
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    // Only ever the copy this was started for, never the Dia in use.
+    if (proc_pidpath(dia, path, sizeof path) > 0 && !strcmp(path, argv[4]) && kill(dia, SIGKILL) == 0)
+        while (kevent(queue, NULL, 0, &event, 1, &(struct timespec){ .tv_sec = 5 }) < 0 && errno == EINTR) {}
+    unlink(argv[6]);
+    [NSFileManager.defaultManager removeItemAtPath:@(argv[5]) error:nil];
+    return 0;
+}
+
+// Folders and sockets are named for the launch's process; one that's gone can't clean up after itself.
+static void removeDeadLaunches(NSString *launches) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    for (NSString *entry in [files contentsOfDirectoryAtPath:launches error:nil]) {
+        pid_t pid = entry.intValue;
+        if (pid > 1 && kill(pid, 0) != 0 && errno == ESRCH) [files removeItemAtPath:[launches stringByAppendingPathComponent:entry] error:nil];
+    }
 }
 
 typedef NS_ENUM(NSUInteger, DPHelperLaunchPhase) { DPHelperLaunchWaiting, DPHelperLaunchExited, DPHelperLaunchAccepted };
@@ -359,10 +417,12 @@ pid_t DPStartHelperThroughOriginalWithFDs(NSString *home, NSString *helperPath, 
     NSString *headless = app ? headlessApp(app) : nil;
     [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:@{ NSFilePosixPermissions : @0700 } error:nil];
     chmod(launches.fileSystemRepresentation, 0700);
+    removeDeadLaunches(launches);
     NSDate *start = NSDate.date;
     int listener = socket ? listenAt(socket) : -1;
     if (listener < 0) logLine(home, problem ?: [NSString stringWithFormat:@"couldn't listen at %@", socket]);
     pid_t dia = listener >= 0 && app ? launchOriginal(headless ?: app, folder, socket) : 0;
+    pid_t watcher = dia ? watchLaunch(dia, app, folder, socket) : 0;
     DPHelperLaunch launch = dia ? acceptSubprocess(listener, dia) : (DPHelperLaunch){ .phase = DPHelperLaunchExited };
     if (listener >= 0) {
         close(listener);
@@ -390,6 +450,10 @@ pid_t DPStartHelperThroughOriginalWithFDs(NSString *home, NSString *helperPath, 
         while (waitpid(launch.browser, NULL, 0) < 0 && errno == EINTR) {}
         DPForgetApp(app);
         if (headless) DPForgetApp(headless);
+    }
+    if (watcher) {
+        kill(watcher, SIGKILL);
+        while (waitpid(watcher, NULL, 0) < 0 && errno == EINTR) {}
     }
     [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
     logLine(home, helper ? [NSString stringWithFormat:@"the original Dia started %@ in %.2f s", helperPath.lastPathComponent, -start.timeIntervalSinceNow]

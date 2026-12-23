@@ -57,6 +57,7 @@ NSMenuItem *DPMenuItem(NSString *title, void (^action)(void)) { return [[NSMenuI
 void DPSetHint(NSView *view, NSString *text) {}
 void DPShowHint(NSView *view) {}
 void DPTidyTabsNow(NSWindow *window) {}
+void DPTidyStop(void) {}
 NSString *DPTidyUnavailableReason(void) { return nil; }
 void DPTrackGrainHost(NSView *host) {}
 void DPRefreshSidebarGrain(void) { gGrainRefreshes++; }

@@ -587,6 +587,15 @@ static void TestPinTabShortcutURLResolutionAndVerify(void) {
                                     isARepeat:NO keyCode:2];
     CHECK(cmdD.window == win, "synthetic Cmd+D event targets test window");
 
+    _TtC5TabUI7TabView *nilSelected = MakePinTab(@"44444444-4444-4444-4444-444444444444", @[ paneA ], @{});
+    nilSelected.viewModel.stateSubject.currentValue.selectionStyle = @"nil";
+    _TtC5TabUI7TabView *selected = MakePinTab(@"55555555-5555-5555-5555-555555555555", @[ paneA ], @{});
+    [win.contentView addSubview:nilSelected];
+    [win.contentView addSubview:selected];
+    CHECK(DPSelectedTab(win) == selected, "Pin Tab Shortcut skips an unselected pinned tab whose selection style reads nil");
+    [nilSelected removeFromSuperview];
+    [selected removeFromSuperview];
+
     // 1. Dia 1.59 webContentURL works and passes verify.
     DPPinController159 *ctrl159 = [DPPinController159 new];
     ctrl159->webContentURL = url159;

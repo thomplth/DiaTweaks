@@ -308,7 +308,7 @@ int main(void) {
         DPPatchCount = patchCountBeforeFooter;
 
 
-        expect(DPTabPlaces(@{ @1 : @"https://example.com" }) == nil, @"DPTabPlaces handles delegate without appleScriptWindows");
+        expect(DPTabPlaces(nil, @{ @1 : @"https://example.com" }) == nil, @"DPTabPlaces handles delegate without appleScriptWindows");
         DPRestorePlaces(nil, nil, @{ @"sessions" : @{}, @"order" : @[] });
         __block BOOL moveFailed = NO;
         DPMoveTab(nil, nil, nil, 0, nil, ^{ moveFailed = YES; });

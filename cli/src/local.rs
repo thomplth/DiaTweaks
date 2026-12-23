@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -125,10 +126,23 @@ pub fn add(env: &Env, ui: &Ui, path: &Path) -> Result<()> {
     let folder = env.local();
     env.check_yours(&folder)?;
     fs::create_dir_all(&folder).with_context(|| format!("Couldn't create {}", folder.display()))?;
+    if fs::canonicalize(&folder)?.starts_with(fs::canonicalize(path)?) {
+        bail!(
+            "{} holds your local tweaks folder, so it can't be added to it.",
+            path.display()
+        );
+    }
     let stem = path.file_stem().context("That path has no name.")?;
     let extension = path.extension().map(|value| value.to_string_lossy());
     let destination = first_free(&folder, &stem.to_string_lossy(), extension.as_deref());
-    copy(path, &destination)?;
+    if let Err(err) = copy(path, &destination) {
+        if destination.is_dir() {
+            let _ = fs::remove_dir_all(&destination);
+        } else {
+            let _ = fs::remove_file(&destination);
+        }
+        return Err(err);
+    }
     let added = destination
         .file_name()
         .unwrap_or_default()
@@ -288,6 +302,61 @@ pub fn remove(env: &Env, ui: &Ui, name: &str) -> Result<()> {
         "Moved {} to the Trash.",
         path.file_name().unwrap_or_default().to_string_lossy()
     ));
+    let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return Ok(());
+    };
+    let shared = fs::read_dir(env.local()).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.')
+                && Path::new(name.as_ref())
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    == Some(id)
+        })
+    });
+    if !shared {
+        if let Err(err) = forget(env, id) {
+            ui.warn(format_args!(
+                "{id} stays listed until Dia opens again: {err:#}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn forget(env: &Env, id: &str) -> Result<()> {
+    let path = env.local_state();
+    let data = match fs::read(&path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).with_context(|| format!("Couldn't read {}", path.display())),
+    };
+    let Ok(mut state) = serde_json::from_slice::<serde_json::Value>(&data) else {
+        return Ok(());
+    };
+    let Some(items) = state
+        .get_mut("items")
+        .and_then(|items| items.as_array_mut())
+    else {
+        return Ok(());
+    };
+    let before = items.len();
+    items.retain(|item| item.get("id").and_then(|value| value.as_str()) != Some(id));
+    if items.len() == before {
+        return Ok(());
+    }
+    let json = serde_json::to_string_pretty(&state)?;
+    let folder = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(json.as_bytes())?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o644))?;
+    file.persist(&path).map_err(|failed| failed.error)?;
     Ok(())
 }
 
@@ -416,20 +485,26 @@ fn find(env: &Env, name: &str) -> Result<PathBuf> {
         .rsplit_once('.')
         .filter(|(_, extension)| EXTENSIONS.contains(extension))
         .map_or(name, |(stem, _)| stem);
+    let mut same_stem = None;
     for entry in
         fs::read_dir(&folder).with_context(|| format!("Couldn't read {}", folder.display()))?
     {
         let entry = entry?;
         let file = entry.file_name();
-        if file == name
-            || Path::new(&file)
+        if file == name {
+            return Ok(entry.path());
+        }
+        if same_stem.is_none()
+            && Path::new(&file)
                 .file_stem()
                 .is_some_and(|stem| stem == wanted)
         {
-            return Ok(entry.path());
+            same_stem = Some(entry.path());
         }
     }
-    bail!("There's no local tweak called \"{name}\". Run `diatweaks local` to see them.")
+    same_stem.ok_or_else(|| {
+        anyhow!("There's no local tweak called \"{name}\". Run `diatweaks local` to see them.")
+    })
 }
 
 fn first_free(folder: &Path, stem: &str, extension: Option<&str>) -> PathBuf {
@@ -450,8 +525,19 @@ fn first_free(folder: &Path, stem: &str, extension: Option<&str>) -> PathBuf {
 fn copy(from: &Path, to: &Path) -> Result<()> {
     if from.is_dir() {
         fs::create_dir_all(to)?;
+        let from_canonical = fs::canonicalize(from)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
+            if entry.file_type()?.is_symlink() {
+                if let Ok(target) = fs::canonicalize(entry.path()) {
+                    if from_canonical.starts_with(&target) {
+                        bail!(
+                            "{} links back to a folder it's in, so it can't be copied.",
+                            entry.path().display()
+                        );
+                    }
+                }
+            }
             copy(&entry.path(), &to.join(entry.file_name()))?;
         }
         Ok(())

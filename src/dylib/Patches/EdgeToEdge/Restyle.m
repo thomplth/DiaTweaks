@@ -17,10 +17,14 @@ static void DPQueueRestyle(NSView *container, BOOL checkChat) {
     if (checkChat) DPSet(container, &DPCheckChatKey, @YES);
     if ([DPGet(container, &DPPendingRestyleKey) boolValue]) return;
     DPSet(container, &DPPendingRestyleKey, @YES);
+    __weak NSView *weak = container;
     dispatch_async(dispatch_get_main_queue(), ^{
+        NSView *container = weak;
+        if (!container) return;
         BOOL check = [DPGet(container, &DPCheckChatKey) boolValue];
         DPSet(container, &DPPendingRestyleKey, nil);
         DPSet(container, &DPCheckChatKey, nil);
+        if (!container.window) return;
         NSView *target = DPPageViewIn(container) ?: container;
         if (check && DPEdgeToEdgeActive()) {
             BOOL chat = DPChatCard(target) != nil;
@@ -66,13 +70,33 @@ static void DPPaneFrame_layoutOrUpdateLayer(NSView *self, SEL _cmd) {
     if (container) DPRestyleContainerBody(container, NO);
 }
 
+// A page Dia lays out before it is in a window gets no window growth, so restyle it once it lands in one.
+static void DPContainer_viewDidMoveToWindow(NSView *self, SEL _cmd) {
+    DPCallOriginal(DPContainer_viewDidMoveToWindow, self);
+    if (!self.window || !DPEdgeToEdgeActive()) return;
+    DPRestyleContainerBody(self, YES);
+    DPQueueRestyle(self, NO);
+}
+
+static void DPPaneFrame_viewDidMoveToWindow(NSView *self, SEL _cmd) {
+    DPCallOriginal(DPPaneFrame_viewDidMoveToWindow, self);
+    if (!self.window || !DPEdgeToEdgeActive()) return;
+    NSView *container = self.superview;
+    while (container && !DPIsKind(container, DPDiaContentContainer)) container = container.superview;
+    if (!container) return;
+    DPRestyleContainerBody(container, NO);
+    DPQueueRestyle(container, NO);
+}
+
 void DPInstallRestyle(void) {
     DPHook(DPDiaContentContainer, @selector(layout), (IMP)DPContainer_layoutOrUpdateLayer);
     DPHook(DPDiaContentContainer, @selector(updateLayer), (IMP)DPContainer_layoutOrUpdateLayer);
+    DPHook(DPDiaContentContainer, @selector(viewDidMoveToWindow), (IMP)DPContainer_viewDidMoveToWindow);
     DPHook(DPDiaShadowView, @selector(layout), (IMP)DPShadow_layout);
     if (objc_getClass(DPDiaPaneFrame)) {
         DPHook(DPDiaPaneFrame, @selector(layout), (IMP)DPPaneFrame_layoutOrUpdateLayer);
         DPHook(DPDiaPaneFrame, @selector(updateLayer), (IMP)DPPaneFrame_layoutOrUpdateLayer);
+        DPHook(DPDiaPaneFrame, @selector(viewDidMoveToWindow), (IMP)DPPaneFrame_viewDidMoveToWindow);
     }
     // AppKit flips the style mask just after each will, and a screen-sized window doesn't lay out.
     NSArray<NSNotificationName> *names = @[NSWindowWillEnterFullScreenNotification, NSWindowDidEnterFullScreenNotification,

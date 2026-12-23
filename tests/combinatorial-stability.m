@@ -130,11 +130,19 @@ NSDictionary *DPDefaultGroupTabsShortcut(void) { return @{ @"keyCode" : @5, @"mo
 // LittleDia runtime stubs (LinkMenu.m + Options.m are real)
 DPPatch DPHideCommandBarChat = { .key = @"hideCommandBarChat" };
 DPPatch DPLittleDia = { .key = @"littleDia", .title = @"Little Dia", .detail = @"", .symbol = @"macwindow", .tint = @"systemMintColor", .section = @"Links" };
+DPPatch DPNewTabNextToCurrent;
 DPPatch DPLittleDiaTabLinks = { .key = @"littleDiaTabLinks", .title = @"Open Links from Tabs", .detail = @"", .symbol = @"macwindow", .tint = @"systemMintColor", .requires = @"littleDia" };
 static NSHashTable<NSWindow *> *gLittleDiaWindows;
 static NSMutableArray<NSURL *> *gLittleDiaOpenedLinks;
 BOOL DPLittleDiaReady(void) { return YES; }
 void DPOpenLinkInLittleDia(NSURL *url) { if (url) [gLittleDiaOpenedLinks addObject:url]; }
+void DPOpenLinkInLittleDiaFrom(NSURL *url, NSDictionary *noted) { DPOpenLinkInLittleDia(url); }
+NSDictionary *DPNoteStackForLink(void) { return @{ @"stack" : @[], @"source" : @0 }; }
+void DPLinkArrived(void) {}
+void DPRestoreStack(NSWindow *little, NSDictionary *noted) {}
+void DPReturnToSource(pid_t pid, NSWindow *little, NSArray<NSDictionary *> *stack) {}
+NSArray<NSDictionary *> *DPWindowStack(void) { return @[]; }
+BOOL DPHideAgain(void) { return NO; }
 BOOL DPIsLittleDiaWindow(NSWindow *window) { return window && [gLittleDiaWindows containsObject:window]; }
 
 // CommandBar spare/swap stubs (CommandBar.m + AutoPip.m + HideTabLayout.m + HideTabParked.m + Tabs.m are real)
@@ -2005,10 +2013,12 @@ static void TestCornerHeaderHideToolbarEdgeToEdgeMatrix(void) {
         SetPatchImmediate(@"hideTrafficLights", YES, YES);
         relayoutAll();
         DPSetTweaksPaused(YES, nil);
+        Check(DPPumpUntil(^BOOL { return DPPatchNamed(@"hideToolbar")->progress == 0; }), @"corner matrix: toolbar returns after pause");
         relayoutAll();
         Check(NSEqualRects(cornerRow.frame, stockCorner) && NSEqualRects(sbRow.frame, stockSb),
               @"corner matrix paused: exact stock frames restored");
         DPSetTweaksPaused(NO, nil);
+        Check(DPPumpUntil(^BOOL { return DPPatchNamed(@"hideToolbar")->progress == 1; }), @"corner matrix: toolbar hides after resume");
         relayoutAll();
         SetPatchImmediate(@"hideTrafficLights", NO, YES);
         relayoutAll();

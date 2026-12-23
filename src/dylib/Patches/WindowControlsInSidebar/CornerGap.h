@@ -1,8 +1,18 @@
-#import <AppKit/AppKit.h>
+#import "StdPatch/StdPatch.h"
 
-BOOL DPIsCornerHeader(NSView *header);
+static inline BOOL DPIsCornerHeader(NSView *header) { return DPIsKind(header.superview, DPDiaSidebarCorner); }
 BOOL DPInFloatingSidebar(NSView *view);
-BOOL DPSidebarClosed(NSView *corner);
+static inline BOOL DPSidebarClosed(NSView *corner) {
+    if (!corner.window) return NO;
+    CGFloat edge = NSMaxX([corner convertRect:corner.bounds toView:nil]) - 0.5;
+    __block BOOL page = NO;
+    NSView *besideSidebar = DPFindView(corner.window.contentView, ^BOOL(NSView *view) {
+        if (!DPIsKind(view, DPDiaContentContainer) || view.hiddenOrHasHiddenAncestor) return NO;
+        page = YES;
+        return NSMinX([view convertRect:view.bounds toView:nil]) >= edge;
+    });
+    return page && !besideSidebar;
+}
 NSStackView *DPHeaderRow(NSView *header);
 void DPRelayoutCorner(NSView *header);
 void DPRelayoutToolbars(void);

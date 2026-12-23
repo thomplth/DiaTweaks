@@ -20,14 +20,16 @@ NSEvent *DPTabLayoutMouseDown(DPCommandBarOverlay *overlay, NSEvent *event) {
     while (button && !DPIsNewTabButton(button)) button = button.superview;
     while (tabView && !(tabCls && [tabView isKindOfClass:tabCls])) tabView = tabView.superview;
     if (!DPInTabLayout(under) || (button && DPHidesTab(DPTabID(overlay.openedTab)))) return event;
-    BOOL onFront = tabView && overlay.returnTab && [DPStripTabID(tabView) isEqual:DPTabID(overlay.returnTab)];
+    NSString *front = overlay.inPlace ? DPActiveTabID(overlay.host) : DPTabID(overlay.returnTab);
+    BOOL onFront = tabView && [DPStripTabID(tabView) isEqual:front];
     if (onFront && event.clickCount < 2) {
         if (event.type == NSEventTypeLeftMouseDown) DPSet(overlay, &DPRefocusKey, @YES);
         dispatch_async(dispatch_get_main_queue(), ^{ DPFocusBar(overlay); });
         return event;
     }
     NSWindow *window = overlay.host;
-    NSString *tab = DPTabID(overlay.openedTab), *front = DPActiveTabID(window);
+    NSString *tab = DPTabID(overlay.openedTab);
+    if (!overlay.inPlace) front = DPActiveTabID(window);
     DPCancelCommandBar(overlay);
     if (onFront) return nil;  // Not on to Dia, which would take it as a double click and rename the tab.
     NSView *favorite = under;

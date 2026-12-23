@@ -10,6 +10,6 @@ DP_PATCH(DPHideRecentTabsButton) {
     .symbol = @"clock.fill",
     .tint = @"systemTealColor",
     .section = @"Sidebar & Tab Bar",
-    .classes = DPClasses(DPDiaSidebarFooter, DPDiaTabStripController),
+    .classes = DPClasses(DPDiaSidebarHeader, DPDiaTabStripController),
     .hides = DPIsRecentTabsButton,
 };

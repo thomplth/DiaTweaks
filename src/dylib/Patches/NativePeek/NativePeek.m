@@ -89,14 +89,22 @@ id DPPeekWebContentsUnder(NSView *container) {
 id DPPeekSourceWebContentsIn(NSWindow *window, NSView *excludingSubtree) {
     NSView *root = window.contentView;
     if (!root) return nil;
-    NSString *active = DPActiveTabID(window);
+    NSString *active = nil;
     id fallback = nil;
     for (id page in DPPeekKnownPages.allObjects) {
         NSView *view = DPPeekNativeViewOf(page);
         if (!view || ![view isDescendantOf:root] || view.isHiddenOrHasHiddenAncestor) continue;
         if (excludingSubtree && [view isDescendantOf:excludingSubtree]) continue;
-        if (active && [DPPageID(page) isEqual:active]) return page;
-        if (!fallback) fallback = page;
+        if (!fallback) {
+            fallback = page;
+            continue;
+        }
+        // Only split panes need a scripting lookup to distinguish visible pages.
+        if (!active) {
+            active = DPActiveTabID(window);
+            if (!active || [DPPageID(fallback) isEqual:active]) return fallback;
+        }
+        if ([DPPageID(page) isEqual:active]) return page;
     }
     return fallback;
 }
@@ -213,13 +221,18 @@ static id DPPeekMakePage(NSWindow *window, id source, void (^attach)(id page)) {
     return page;
 }
 
-// A page for Dia's own Peek, made from the source's factory like a warm page but handed straight to Dia, so it counts as a tab page.
-id DPPeekMakeNativePage(NSWindow *window, id source, NSURL *url) {
+id DPMakeTabPage(NSWindow *window, id source) {
     id page = DPPeekMakePage(window, source, ^(id page) {});
     if (!page) return nil;
     DPPeekMarkNonTab(page, NO);
     DPPeekTrackPage(page);
-    DPPeekLoad(page, url);
+    return page;
+}
+
+// A page for Dia's own Peek, made from the source's factory like a warm page but handed straight to Dia, so it counts as a tab page.
+id DPPeekMakeNativePage(NSWindow *window, id source, NSURL *url) {
+    id page = DPMakeTabPage(window, source);
+    if (page) DPPeekLoad(page, url);
     return page;
 }
 

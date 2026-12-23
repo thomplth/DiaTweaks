@@ -35,6 +35,9 @@ fn acquire_within(env: &Env, ui: &Ui, patience: Duration) -> Result<Lock> {
     let deadline = Instant::now() + patience;
     let mut waiting = false;
     loop {
+        if signals::interrupted() {
+            bail!(Cancelled::nothing_changed());
+        }
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(Lock { _file: file });
         }
@@ -43,9 +46,6 @@ fn acquire_within(env: &Env, ui: &Ui, patience: Duration) -> Result<Lock> {
             io::ErrorKind::Interrupted => continue,
             io::ErrorKind::WouldBlock => {}
             _ => return Err(err).with_context(|| format!("Couldn't lock {}", path.display())),
-        }
-        if signals::interrupted() {
-            bail!(Cancelled::nothing_changed());
         }
         if Instant::now() >= deadline {
             bail!("Another DiaTweaks command is still running. Wait for it to finish, then try again.");

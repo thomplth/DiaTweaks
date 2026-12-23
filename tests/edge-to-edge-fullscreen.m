@@ -11,7 +11,7 @@ BOOL DPPaused;
 DPPatch DPWindowCorners, DPHideTrafficLights, DPWindowControlsInSidebar, DPHideSidebarButton;
 static CGFloat gWindowCornerGrowth;
 CGFloat DPWindowCornerGrowth(NSWindow *window) {
-    return DPWindowCorners.on && !DPWindowFullScreen(window) ? gWindowCornerGrowth : 0;
+    return window && DPWindowCorners.on && !DPWindowFullScreen(window) ? gWindowCornerGrowth : 0;
 }
 BOOL DPTabsAtTop(NSWindow *window) { return NO; }
 BOOL DPAnimating(void) { return NO; }
@@ -465,14 +465,16 @@ static void TestSidebarHeaderFollowsToolbar(void) {
 
     SetPatches(NO, NO);
     _TtC6Window14PlatformWindow *window = MakeWindow(NSMakeSize(900, 600), NO);
-    Fixture f = MakeFixture(window, NSMakeRect(220, 6, 674, 588));
+    Fixture f = MakeFixture(window, NSMakeRect(6, 6, 888, 588));
     f.rounded.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;  // Dia keeps its toolbar at the content's top.
     f.bar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     _TtC10TabSidebar17SidebarHeaderView *header = [[_TtC10TabSidebar17SidebarHeaderView alloc] initWithFrame:NSMakeRect(0, 550, 128, 50)];
     NSRect stock = NSMakeRect(18, 7, 104, 34);
     NSStackView *row = [[NSStackView alloc] initWithFrame:stock];
     [header addSubview:row];
-    [window.contentView addSubview:header];
+    NSView *corner = [[_TtC10TabSidebar17SidebarCornerView alloc] initWithFrame:window.contentView.bounds];
+    [window.contentView addSubview:corner];
+    [corner addSubview:header];
     [header layout];
     Check(NSEqualRects(row.frame, stock), @"header: off leaves Dia's row alone");
     Check(fabs(TopOf(row, window) - TopOf(f.bar, window)) < 0.01, @"header: the fixture starts with the row level with the toolbar");
@@ -481,7 +483,7 @@ static void TestSidebarHeaderFollowsToolbar(void) {
     [header layout];  // Dia lays the header out before it places the page.
     Check(NSEqualRects(row.frame, stock), @"header: nothing to follow until the toolbar is lifted");
     header.needsLayout = NO;
-    f.container.frame = NSMakeRect(220, 6, 674, 588);  // Dia places the page with Edge-to-Edge on.
+    f.container.frame = NSMakeRect(6, 6, 888, 588);  // Dia places the page with Edge-to-Edge on.
     Check(header.needsLayout, @"header: lifting the toolbar lays the header out again");
     [header layout];
     CGFloat lifted = 26 - TopOf(f.bar, window);
@@ -565,7 +567,6 @@ static void TestDia161Headers(void) {
     Check(NSMinX(cornerRow.frame) == NSMinX(cornerStock) - lift && NSMinX(sidebarRow.frame) == NSMinX(sidebarStock) - lift,
           ([NSString stringWithFormat:@"1.61 sidebar open: both rows move left as far as they went up (corner x %.1f, sidebar x %.1f)", NSMinX(cornerRow.frame), NSMinX(sidebarRow.frame)]));
     Check(fabs(TopOf(sidebarRow, window) - TopOf(f.bar, window)) < 0.01, @"1.61 sidebar open: the sidebar's own row follows too");
-
     Check(!DPCornersRound(clip.layer, NO) && DPCornersRound(clip.layer, YES), @"1.61 sidebar open: the pane's corners by the sidebar go square, the window side stays round");
     NSView *right = AddPane(f, NSMakeRect(337, 0, 343, 600));
     f.container.frame = open;
@@ -584,9 +585,18 @@ static void TestDia161Headers(void) {
           @"1.61: with Edge-to-Edge on, the row's x in the window is equal with sidebar open vs closed");
     Check(!DPCornersRound(clip.layer, NO), @"1.61 sidebar closed: the pane's left corners stay square");
 
+    SetFullScreen(window, YES);
+    [cornerHeader layout];
+    Check(fabs(TopOf(cornerRow, window) - TopOf(f.bar, window)) < 0.01,
+          @"1.61 full screen: the visible corner row stays level with the toolbar");
+    f.container.frame = open;
+    [cornerHeader layout];
+    Check(NSEqualRects(cornerRow.frame, cornerStock), @"1.61 full screen: the open sidebar's row keeps Dia's place");
+    SetFullScreen(window, NO);
     f.container.frame = open;
     [cornerHeader layout];
     Check(NSMinX(cornerRow.frame) == NSMinX(cornerStock) - lift, @"1.61 sidebar reopened: the corner row moves left again");
+    f.container.frame = closed;
     DPHideTrafficLights.on = YES;
     [cornerHeader layout];
     Check(NSMinX(cornerRow.frame) == NSMinX(cornerStock) && fabs(TopOf(cornerRow, window) - TopOf(f.bar, window)) < 0.01,
@@ -597,7 +607,7 @@ static void TestDia161Headers(void) {
     Relayout(&DPEdgeToEdge);
     [sidebarHeader layout];
     [cornerHeader layout];
-    Check(NSEqualRects(f.container.frame, open), @"1.61 off: Dia's exact page frame comes back");
+    Check(NSEqualRects(f.container.frame, closed), @"1.61 off: Dia's exact page frame comes back");
     Check(NSEqualRects(cornerRow.frame, cornerStock) && NSEqualRects(sidebarRow.frame, sidebarStock), @"1.61 off: Dia's exact row frames come back");
     Check(DPCornersRound(clip.layer, NO) && DPCornersRound(clip.layer, YES) && clip.layer.maskedCorners == (DPLeftCorners | DPRightCorners),
           @"1.61 off: the pane's corners are Dia's again");
@@ -606,9 +616,10 @@ static void TestDia161Headers(void) {
     [f.container removeFromSuperview];
 
     SetPatches(YES, NO);
-    Fixture g = MakeFixture(window, open);
+    Fixture g = MakeFixture(window, closed);
     [g.bar removeFromSuperview];
-    NSStackView *row = AddHeader(window.contentView, NSMakeRect(0, 550, 128, 50), cornerStock);
+    [window.contentView addSubview:corner];
+    NSStackView *row = AddHeader(corner, corner.bounds, cornerStock);
     NSView *header = row.superview;
     g.rounded.frame = g.container.bounds;
     [window.contentView layoutSubtreeIfNeeded];
@@ -1162,6 +1173,100 @@ static void TestDia162PageView(void) {
     TestDia162Split();
 }
 
+static void CheckSquarePage(NSString *name, NSWindow *window, NSArray<NSView *> *clips) {
+    for (NSView *clip in clips)
+        Check(clip.layer.cornerRadius == 0 && !DPCornersRound(clip.layer, NO) && !DPCornersRound(clip.layer, YES),
+              Named(name, ([NSString stringWithFormat:@"every page corner is square (%.1f)", clip.layer.cornerRadius])));
+    NSString *edge = DPEdgeToEdge.verify(&DPEdgeToEdge), *side = DPSquareSidebarCorners.verify(&DPSquareSidebarCorners), *page = DPVerifyWindowPageCorners(window);
+    Check(edge == nil, Named(name, ([NSString stringWithFormat:@"edge-to-edge verifies (%@)", edge])));
+    Check(side == nil, Named(name, ([NSString stringWithFormat:@"square corners verify (%@)", side])));
+    Check(page == nil, Named(name, ([NSString stringWithFormat:@"window corners verify (%@)", page])));
+    DPSquareSidebarCorners.on = NO;
+    DPSquareSidebarCorners.progress = 0;
+    Reapply();
+    side = DPSquareSidebarCorners.verify(&DPSquareSidebarCorners);
+    Check(side == nil, Named(name, ([NSString stringWithFormat:@"square corners off still verifies on a square window (%@)", side])));
+    DPSquareSidebarCorners.on = YES;
+    DPSquareSidebarCorners.progress = 1;
+    Reapply();
+}
+
+static void EndSquareWindow(NSView *container, NSWindow *window) {
+    SetPatches(NO, NO);
+    DPSquareSidebarCorners.on = NO;
+    DPSquareSidebarCorners.progress = 0;
+    SetWindowCorners(NO, 0);
+    [container removeFromSuperview];
+    [window close];
+}
+
+// #773: Edge-to-Edge, Square Corners Next to Sidebar and a 0 pt Window Corners square every page corner, and every check agrees.
+static void TestSquareWindowPages(void) {
+    for (int top = 0; top < 2; top++) {
+        for (NSView *c in DPFindViews(DPDiaContentContainer)) [c removeFromSuperview];
+        SetPatches(YES, NO);
+        SetWindowCorners(YES, -16);
+        _TtC6Window14PlatformWindow *window = MakeWindow(NSMakeSize(900, 600), NO);
+        PageFixture f = top ? MakePageFixture(window, NSMakeRect(0, 42, 900, 558), NSMakeRect(5, 5, 890, 548))
+                            : MakePageFixture(window, NSMakeRect(220, 0, 680, 600), NSMakeRect(0, 5, 675, 595));
+        Reapply();
+        CheckSquarePage(top ? @"#773 1.62 top tabs" : @"#773 1.62 sidebar", window, @[ f.rounded ]);
+        EndSquareWindow(f.container, window);
+    }
+    for (int top = 0; top < 2; top++) {
+        for (NSView *c in DPFindViews(DPDiaContentContainer)) [c removeFromSuperview];
+        SetPatches(YES, NO);
+        SetWindowCorners(YES, -16);
+        _TtC6Window14PlatformWindow *window = MakeWindow(NSMakeSize(900, 600), NO);
+        NSView *host = window.contentView;
+        if (top) {
+            host = [[DPTestFlippedView alloc] initWithFrame:window.contentView.bounds];
+            [window.contentView addSubview:host];
+        }
+        Dia161Fixture f = MakeDia161Fixture(host, top ? NSMakeRect(6, 42, 888, 552) : NSMakeRect(220, 6, 674, 588), YES);
+        Reapply();
+        CheckSquarePage(top ? @"#773 1.61 top tabs" : @"#773 1.61 sidebar", window, @[ f.outerClip, f.clip ]);
+        EndSquareWindow(f.container, window);
+    }
+
+    // Dia lays a new window's page out before the page is in the window, where there is no window radius to follow yet.
+    for (NSView *c in DPFindViews(DPDiaContentContainer)) [c removeFromSuperview];
+    SetPatches(YES, NO);
+    SetWindowCorners(YES, -16);
+    _TtC6Window14PlatformWindow *window = MakeWindow(NSMakeSize(900, 600), NO);
+    _TtC6Window20ContentContainerView *container = [[_TtC6Window20ContentContainerView alloc] initWithFrame:NSMakeRect(220, 0, 680, 600)];
+    container->cornerRadius = 10;
+    NSView *drop = [[_TtC15TabPresentation24TabPaneDropContainerView alloc] initWithFrame:container.bounds];
+    [container addSubview:drop];
+    NSView *page = [[_TtC5ARCUI11FlippedView alloc] initWithFrame:NSMakeRect(0, 5, 675, 595)];
+    [drop addSubview:page];
+    NSView *pane = [[_TtCC15TabPresentation27TabPaneLayoutViewController13PaneFrameView alloc] initWithFrame:page.bounds];
+    [page addSubview:pane];
+    NSView *clip = [[NSView alloc] initWithFrame:pane.bounds];
+    clip.wantsLayer = YES;
+    clip.layer.masksToBounds = YES;
+    clip.layer.cornerRadius = 12;
+    clip.layer.cornerCurve = kCACornerCurveCircular;
+    [pane addSubview:clip];
+    page.frame = NSMakeRect(0, 5, 675, 595);
+    pane.frame = page.bounds;
+    clip.frame = pane.bounds;
+    Check(container.window == nil && clip.layer.cornerRadius == 16,
+          ([NSString stringWithFormat:@"#773 detached: a page laid out outside a window closes its padding to 16 (%.1f)", clip.layer.cornerRadius]));
+    [window.contentView addSubview:container];
+    // Checked before any run loop turn, since AppKit's own layout pass of the window may never come.
+    Check(clip.layer.cornerRadius == 0 && !DPCornersRound(clip.layer, YES),
+          ([NSString stringWithFormat:@"#773 detached: the page squares its corners as soon as it is in a 0 pt window (%.1f)", clip.layer.cornerRadius]));
+    DrainMain();
+    Check(clip.layer.cornerRadius == 0 && !DPCornersRound(clip.layer, YES),
+          ([NSString stringWithFormat:@"#773 detached: the page stays square after the queued restyle (%.1f)", clip.layer.cornerRadius]));
+    NSString *edge = DPEdgeToEdge.verify(&DPEdgeToEdge), *pageProblem = DPVerifyWindowPageCorners(window);
+    Check(edge == nil, ([NSString stringWithFormat:@"#773 detached: edge-to-edge verifies (%@)", edge]));
+    Check(pageProblem == nil, ([NSString stringWithFormat:@"#773 detached: window corners verify (%@)", pageProblem]));
+    EndSquareWindow(container, window);
+    gWindowCornerGrowth = 0;
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -1182,6 +1287,7 @@ int main(void) {
         TestSidebarCollapseAndTopTabs();
         TestDia161DropContainer();
         TestDia162PageView();
+        TestSquareWindowPages();
     }
     if (failures) return 1;
     puts("PASS: per-window full-screen edge-to-edge, transitions, live toggles, corners, chat card, popover, pause, verify, off, and Dia 1.61/1.62 layouts");

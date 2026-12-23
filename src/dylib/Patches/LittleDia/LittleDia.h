@@ -24,6 +24,7 @@ void DPSyncLittleDiaEscape(void);
 
 void DPInstallLittleDiaRoute(void);
 void DPOpenLinkInLittleDia(NSURL *url);
+void DPOpenLinkInLittleDiaFrom(NSURL *url, NSDictionary *noted);
 #define DPTabLinkWidth 0.8
 #define DPTabLinkEdge 12
 void DPOpenTabLinkInLittleDia(NSURL *url, NSWindow *source);
@@ -35,6 +36,8 @@ NSString *DPLittleDiaLinkMenuProblem(void);
 void DPInstallLittleDiaNewWindow(void);
 void DPRefreshLittleDiaNewWindow(void);
 NSString *DPLittleDiaNewWindowProblem(void);
+BOOL DPLittleDiaHotKeyRegistered(void);
+void DPFireLittleDiaHotKey(void);
 
 void DPShowLittleDiaLauncher(void);
 void DPToggleLittleDiaLauncher(void);

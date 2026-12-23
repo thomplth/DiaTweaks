@@ -38,6 +38,7 @@ static const CGFloat DPLauncherWidth = 420, DPLauncherHeight = 48, DPLauncherIns
 @property (nonatomic, strong) DPLittleDiaLauncherPanel *panel;
 @property (nonatomic, strong) NSTextField *field;
 @property (nonatomic, strong) id resignObserver;
+@property (nonatomic, copy) NSDictionary *notedStack;
 @property (nonatomic) BOOL closing;
 @end
 
@@ -113,6 +114,9 @@ static DPLittleDiaLauncherController *DPLauncher;
     if (!DPLittleDia.on || !DPLittleDiaLauncher.on) return;
     if (!self.panel) self.panel = [self makePanel];
     self.closing = NO;
+    BOOL wasActive = NSApp.isActive;
+    NSDictionary *noted = wasActive ? nil : DPNoteStackForLink();
+    self.notedStack = noted;
     self.field.stringValue = @"";
     NSScreen *screen = nil;
     NSPoint mouse = NSEvent.mouseLocation;
@@ -126,6 +130,11 @@ static DPLittleDiaLauncherController *DPLauncher;
                               DPLauncherWidth, DPLauncherHeight);
     [self.panel setFrame:frame display:NO];
     [self.panel makeKeyAndOrderFront:nil];
+    if (!wasActive) {
+        [NSApp activateIgnoringOtherApps:YES];
+        DPLinkArrived();
+        DPRestoreStack(self.panel, noted);
+    }
     [self.panel makeFirstResponder:self.field];
     if (!self.resignObserver)
         self.resignObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidResignActiveNotification object:nil
@@ -136,20 +145,34 @@ static DPLittleDiaLauncherController *DPLauncher;
 - (void)close {
     if (self.closing) return;
     self.closing = YES;
+    self.notedStack = nil;
     [self.panel orderOut:nil];
     if (self.resignObserver) {
         [NSNotificationCenter.defaultCenter removeObserver:self.resignObserver];
         self.resignObserver = nil;
     }
+    if (!NSApp.isActive) DPHideAgain();
     self.closing = NO;
+}
+
+- (void)dismiss {
+    NSDictionary *noted = self.notedStack;
+    self.notedStack = nil;
+    [self close];
+    if (!noted) return;
+    pid_t source = [noted[@"source"] intValue];
+    NSArray<NSDictionary *> *stack = [noted[@"stack"] count] ? noted[@"stack"] : DPWindowStack();
+    if (!DPHideAgain() && source) DPReturnToSource(source, self.panel, stack);
 }
 
 - (void)submit {
     NSString *text = [self.field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSURL *url = text.length ? (DPAddressURL(text) ?: DPLittleDiaSearchURL(text)) : nil;
     if (!url) return (void)NSBeep();
+    NSDictionary *noted = self.notedStack;
+    self.notedStack = nil;
     [self close];
-    DPOpenLinkInLittleDia(url);
+    DPOpenLinkInLittleDiaFrom(url, noted);
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
@@ -158,7 +181,7 @@ static DPLittleDiaLauncherController *DPLauncher;
         return YES;
     }
     if (command == @selector(cancelOperation:)) {
-        [self close];
+        [self dismiss];
         return YES;
     }
     return NO;
@@ -175,7 +198,7 @@ BOOL DPLittleDiaLauncherVisible(void) { return DPLauncher.panel.isVisible; }
 void DPShowLittleDiaLauncher(void) { [[DPLittleDiaLauncherController shared] show]; }
 
 void DPToggleLittleDiaLauncher(void) {
-    if (DPLittleDiaLauncherVisible()) [[DPLittleDiaLauncherController shared] close];
+    if (DPLittleDiaLauncherVisible()) [[DPLittleDiaLauncherController shared] dismiss];
     else DPShowLittleDiaLauncher();
 }
 

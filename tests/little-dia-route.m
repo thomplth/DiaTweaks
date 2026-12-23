@@ -328,6 +328,19 @@ int main(void) {
         [veiledWin orderOut:nil];
 
         reset(browser);
+        browser.context.extensions.extensionSystemReady = NO;
+        [manager handleEvent:makeGetURL(@"https://example.com/waits", getpid() + 1, YES) withReplyEvent:nullReply];
+        expect(browser.sentPayloads.count == 0 && gOriginalEvents.count == 0, @"a link waits while the extension system starts");
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+        DPLittleDia.on = NO;
+        browser.context.extensions.extensionSystemReady = YES;
+        gReadyCache = -1;
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
+        expect(browser.sentPayloads.count == 0 && gOriginalEvents.count == 1,
+               @"a waiting link goes back to Dia once Little Dia is switched off");
+        DPLittleDia.on = YES;
+
+        reset(browser);
         gReadyCache = -1;
         browser.context.extensions.infoProbes = 0;
         expect(DPLittleDiaReady() && DPLittleDiaReady() && DPLittleDiaReady(), @"DPLittleDiaReady reports YES while enabled");

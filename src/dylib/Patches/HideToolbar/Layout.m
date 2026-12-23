@@ -45,19 +45,21 @@ static BOOL DPShowsNewTab(NSView *pane) {
     return NO;
 }
 
-// Only the sidebar layout has a footer, even with the sidebar hidden.
+// Only the sidebar layout has a sidebar header or footer, even with the sidebar hidden.
 BOOL DPTabsAtTop(NSWindow *window) {
     if (!window) return NO;
-    static NSMapTable<NSWindow *, NSView *> *footers;
-    if (!footers) footers = [NSMapTable weakToWeakObjectsMapTable];
-    NSView *footer = [footers objectForKey:window];
-    if (footer && footer.window == window) return NO;
-    footer = DPFindView(window.contentView, ^BOOL(NSView *view) { return DPIsKind(view, DPDiaSidebarFooter); });
-    if (footer) {
-        [footers setObject:footer forKey:window];
+    static NSMapTable<NSWindow *, NSView *> *markers;
+    if (!markers) markers = [NSMapTable weakToWeakObjectsMapTable];
+    NSView *marker = [markers objectForKey:window];
+    if (marker && marker.window == window) return NO;
+    marker = DPFindView(window.contentView, ^BOOL(NSView *view) {
+        return DPIsKind(view, DPDiaSidebarHeader) || DPIsKind(view, DPDiaSidebarFooter);
+    });
+    if (marker) {
+        [markers setObject:marker forKey:window];
         return NO;
     }
-    [footers removeObjectForKey:window];
+    [markers removeObjectForKey:window];
     return YES;
 }
 

@@ -24,7 +24,7 @@ DP_PATCH(DP$name) {
     .title = @"TODO",
     .detail = @"TODO",
     .symbol = @"questionmark.square",
-    .tint = @"systemGrayColor",
+    .tint = @"systemIndigoColor",
     .section = @"Toolbar",
     .hides = DPIsTarget,
 };

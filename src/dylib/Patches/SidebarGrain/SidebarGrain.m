@@ -71,7 +71,7 @@ DP_PATCH(DPSidebarGrain) {
     .symbol = @"circle.dotted",
     .tint = @"systemTealColor",
     .section = @"Sidebar & Tab Bar",
-    .classes = DPClasses(DPDiaSidebarController, DPDiaSidebarFooter, DPDiaTabStripController, DPDiaTabStrip, DPDiaSpaceSwitcher, DPDiaSpaceSwitcherItem, DPDiaPageIndicatorDot),
+    .classes = DPClasses(DPDiaSidebarController, DPDiaSidebarHeader, DPDiaTabStripController, DPDiaTabStrip, DPDiaSpaceSwitcher, DPDiaSpaceSwitcherItem, DPDiaPageIndicatorDot),
     .install = DPInstallSidebarGrain,
     .apply = DPApplySidebarGrain,
     .verify = DPVerifyGrainHosts,

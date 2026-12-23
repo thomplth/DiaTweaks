@@ -22,6 +22,16 @@ static id DPDiaToolbarItem(id self, SEL _cmd, NSToolbar *toolbar, NSString *iden
 
 static NSInteger DPTwoRows(id self, SEL _cmd, NSTableView *table) { return 2; }
 
+@interface DPFakeGapRowView : NSTableRowView @end
+@implementation DPFakeGapRowView @end
+
+// Dia 1.63 answers these itself: row 0 is a normal row, and every index past it is a group gap, ours included.
+static BOOL DPDiaShouldSelect(id self, SEL _cmd, NSTableView *table, NSInteger row) { return row == 0; }
+
+static CGFloat DPDiaHeight(id self, SEL _cmd, NSTableView *table, NSInteger row) { return row == 0 ? 30 : 15; }
+
+static NSTableRowView *DPDiaRowView(id self, SEL _cmd, NSTableView *table, NSInteger row) { return row == 0 ? nil : [DPFakeGapRowView new]; }
+
 static NSView *DPDiaCell(id self, SEL _cmd, NSTableView *table, NSTableColumn *column, NSInteger row) { return [NSTableCellView new]; }
 
 static void DPSelectionChanged(id self, SEL _cmd, NSNotification *note) {}
@@ -68,6 +78,8 @@ static NSArray<NSString *> *DPSearchOnly(id self, SEL _cmd, NSToolbar *toolbar) 
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        BOOL gaps = NO;
+        for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--dia-1-63")) gaps = YES;
         [NSApplication sharedApplication];
         expect(objc_getClass(DPDiaSettingsSidebarCell) == Nil, @"Dia's sidebar cell class is missing, as in a Dia that renamed it");
 
@@ -89,6 +101,11 @@ int main(int argc, const char *argv[]) {
         class_addMethod(sidebar, @selector(numberOfRowsInTableView:), (IMP)DPTwoRows, "q@:@");
         class_addMethod(sidebar, @selector(tableView:viewForTableColumn:row:), (IMP)DPDiaCell, "@@:@@q");
         class_addMethod(sidebar, @selector(tableViewSelectionDidChange:), (IMP)DPSelectionChanged, "v@:@");
+        if (gaps) {
+            class_addMethod(sidebar, @selector(tableView:shouldSelectRow:), (IMP)DPDiaShouldSelect, "B@:@q");
+            class_addMethod(sidebar, @selector(tableView:heightOfRow:), (IMP)DPDiaHeight, "d@:@q");
+            class_addMethod(sidebar, @selector(tableView:rowViewForRow:), (IMP)DPDiaRowView, "@@:@q");
+        }
         objc_registerClassPair(sidebar);
 
         DPInstallSettings();
@@ -117,6 +134,38 @@ int main(int argc, const char *argv[]) {
         }
         NSView *dia = [delegate tableView:table viewForTableColumn:column row:0];
         expect([dia isKindOfClass:NSTableCellView.class] && ![dia.identifier hasPrefix:@"DiaPatches"], @"Dia's own rows still come from Dia");
+
+        id<NSTableViewDelegate> rows = delegate;
+        expect([rows tableView:table shouldSelectRow:3] && [rows tableView:table shouldSelectRow:4], @"Home and Patches can be selected");
+        expect(![rows tableView:table shouldSelectRow:2], @"the divider can't be selected");
+        expect([rows tableView:table heightOfRow:3] == table.rowHeight && [rows tableView:table heightOfRow:4] == table.rowHeight,
+               @"Home and Patches are a full row tall");
+        expect([rows tableView:table shouldSelectRow:0], @"Dia's own row can be selected");
+        if (gaps) {
+            expect(![rows tableView:table shouldSelectRow:1] && [rows tableView:table heightOfRow:1] == 15 && [rows tableView:table heightOfRow:0] == 30,
+                   @"Dia's own gap row keeps Dia's answers");
+            expect([[rows tableView:table rowViewForRow:1] isKindOfClass:DPFakeGapRowView.class], @"Dia's gap row keeps its row view");
+            expect(![rows tableView:table rowViewForRow:2] && ![rows tableView:table rowViewForRow:3] && ![rows tableView:table rowViewForRow:4],
+                   @"our rows get a plain row view, not Dia's gap");
+        } else {
+            expect(![delegate respondsToSelector:@selector(tableView:rowViewForRow:)], @"no row-view method is added to a Dia that has none");
+            expect([rows tableView:table heightOfRow:0] == table.rowHeight, @"Dia's own row is a full row tall");
+        }
+
+        NSScrollView *fitScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 200, 400)];
+        NSTableView *fit = [NSTableView new];
+        [fit addTableColumn:[[NSTableColumn alloc] initWithIdentifier:@"sidebar"]];
+        fit.headerView = nil;
+        fit.style = NSTableViewStyleSourceList;  // Dia's style; the automatic one pads the first row down 10pt
+        fit.rowHeight = 30;
+        fit.intercellSpacing = NSZeroSize;
+        fit.dataSource = delegate;
+        fit.delegate = delegate;
+        fitScroll.documentView = fit;
+        [fit reloadData];
+        NSClipView *clip = fitScroll.contentView;
+        CGFloat fitEnd = NSMaxY([fit rectOfRow:4]), fitWant = NSHeight(clip.bounds) - clip.contentInsets.top - clip.contentInsets.bottom - 12;
+        expect(fabs(fitEnd - fitWant) < 1, [NSString stringWithFormat:@"Patches ends 12pt above the bottom of the sidebar: %g of %g", fitEnd, fitWant]);
 
         NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 200, 400)];
         NSTableView *shown = [[NSTableView alloc] initWithFrame:NSMakeRect(0, 0, 200, 400)];

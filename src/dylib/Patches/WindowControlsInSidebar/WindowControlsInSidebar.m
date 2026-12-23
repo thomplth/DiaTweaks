@@ -10,8 +10,7 @@ static BOOL DPWriting;
 static BOOL DPBusy(void) { return DPWindowControlsInSidebar.on || DPHeld.count; }
 
 static BOOL DPControlsInSidebar(NSWindow *window) {
-    return DPWindowControlsInSidebar.on && !DPHideTrafficLights.on && window && !(window.styleMask & NSWindowStyleMaskFullScreen) &&
-           !DPTabsAtTop(window);
+    return DPWindowControlsInSidebar.on && !DPHideTrafficLights.on && window && !DPTabsAtTop(window);
 }
 
 static NSView *DPLightsIn(NSView *header) {

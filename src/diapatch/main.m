@@ -163,9 +163,12 @@ static int runWithInput(NSArray<NSString *> *argv, NSString *input, NSString **o
     NSPipe *pipe = NSPipe.pipe;
     task.standardInput = NSFileHandle.fileHandleWithNullDevice;
     task.standardOutput = task.standardError = pipe;
+    dispatch_semaphore_t exited = dispatch_semaphore_create(0);
+    // waitUntilExit polls, and returns about 65 ms after the child is gone.
+    task.terminationHandler = ^(NSTask *_) { dispatch_semaphore_signal(exited); };
     if (![task launchAndReturnError:NULL]) return -1;
     NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
-    [task waitUntilExit];
+    dispatch_semaphore_wait(exited, DISPATCH_TIME_FOREVER);
     if (output)
         *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
             ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] ?: @"";
@@ -337,6 +340,9 @@ static void waitForQuit(pid_t pid) {
     for (int i = 0; i < 240 && ((pid > 0 && kill(pid, 0) == 0) || appRunning()); i++) usleep(250000);
 }
 
+// Dia can cancel its own quit (a page's "Leave site?" prompt), and then nothing may change under it.
+static BOOL quitCancelled(pid_t pid) { return pid > 0 && (kill(pid, 0) == 0 || errno == EPERM); }
+
 static DPDiaBuildResult malformed(NSString *path) {
     fail(@"%@ has malformed load commands", path);
     return DiaBuildRejected;
@@ -434,6 +440,7 @@ static BOOL configureInfo(NSString *app) {
     NSURL *url = [NSURL fileURLWithPath:[app stringByAppendingPathComponent:@"Contents/Info.plist"]];
     NSError *error;
     NSMutableDictionary *info = [[NSMutableDictionary alloc] initWithContentsOfURL:url error:&error];
+    if (!info) return fail(@"cannot read %@: %@", url.path, error.localizedDescription);
     info[@"SUEnableAutomaticChecks"] = info[@"SUAutomaticallyUpdate"] = @NO;
     info[@"DiaPatches"] = @YES;
     [info removeObjectForKey:@"SUFeedURL"];
@@ -1499,14 +1506,14 @@ static BOOL purge(void) {
         say(@"deleted %@", link);
     }
     for (NSString *name in @[ @"bin", @DYLIB, @"patches.json", @"release.plist", @"pristine", @"staged", @"identity", @"diapatch.log", @"diapatch.old.log", @"safe-mode.plist", @"paused",
-                              @".diatweaks.lock", @".restore.lock", @".incoming", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch", @"passwords-persist",
-                              @"passkey-helper", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"icloud-passwords-persist-extension", @"icloud-passwords-persist-extension.key", @"last-check", @"unpatchable.plist",
+                              @".diatweaks.lock", @".restore.lock", @".incoming", @".cache", @"icons", @"app-icons", @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-launch", @"passwords-persist",
+                              @"passkey-helper", @"passkey-helper.lock", @"passkeys-extension", @"passkeys-extension.key", @"icloud-passwords-persist-extension", @"icloud-passwords-persist-extension.key", @"last-check", @"unpatchable.plist", @"local-state.json",
                               @"methods.txt", @"views.txt", @"layout-loops.txt", @"source-dir", @"dia-app", @"keychain-password" ])
         if (!discard(inHome(name))) return NO;
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:gHome error:NULL])
         if (([name hasPrefix:@".update-"] || [name hasPrefix:@"little-dia-"]) && !removeTree(inHome(name))) return NO;
     removeSetAside();
-    for (NSString *name in @[ @"download", @"release", @"previews" ])
+    for (NSString *name in @[ @"download", @"release", @"previews", @"feed.plist", @"tweaks.plist", @"local" ])
         if (!removeTree([gCache stringByAppendingPathComponent:name])) return NO;
     rmdir(gCache.fileSystemRepresentation);
     if (!discard(inHome(@".restore-staged"))) return NO;
@@ -1693,6 +1700,7 @@ static BOOL runCommand(NSString *command, NSSet<NSString *> *flags) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (DPIsPasswordsHandoff(argc, argv)) return DPRunPasswordsHandoff();
+        if (DPIsPasswordsWatch(argc, argv)) return DPRunPasswordsWatch(argv);
         signal(SIGPIPE, SIG_IGN);
         gHome = (env("DIAPATCH_HOME") ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/DiaPatches"]).stringByStandardizingPath;
         gCache = (env("DIAPATCH_CACHE") ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/DiaPatches"]).stringByStandardizingPath;
@@ -1753,6 +1761,10 @@ int main(int argc, const char *argv[]) {
         }
         setvbuf(gLog, NULL, _IOLBF, 0);
         if (pid) waitForQuit(pid);
+        if (quitCancelled(pid)) {
+            fail(@"Dia didn't quit, so nothing was changed. Try again from Dia's Settings.");
+            return 1;
+        }
         int restoreGuard = -1;
         if ([command isEqualToString:@"scheduled"] || [command isEqualToString:@"apply"]) {
             BOOL restoring = NO;

@@ -23,9 +23,17 @@ static NSMutableArray *DPTabIDsOf(NSArray *tabs) {
     return ids;
 }
 
-NSDictionary *DPTabPlaces(NSDictionary<NSNumber *, NSString *> *urls) {
+static NSArray *DPBrowserTabs(id browser) {
+    NSString *identifier = DPBrowserWindow(browser).identifier;
+    if (!identifier) return nil;
+    for (id window in DPAppleScriptWindows())
+        if ([DPValueForKey(window, @"windowId") isEqual:identifier]) return DPAppleScriptTabs(window);
+    return nil;
+}
+
+NSDictionary *DPTabPlaces(id browser, NSDictionary<NSNumber *, NSString *> *urls) {
     NSSet *wanted = [NSSet setWithArray:urls.allValues];
-    NSArray *tabs = DPWindowTabsMatching(^BOOL(id tab) { return [wanted containsObject:DPURLOf(tab)]; });
+    NSArray *tabs = DPBrowserTabs(browser) ?: DPWindowTabsMatching(^BOOL(id tab) { return [wanted containsObject:DPURLOf(tab)]; });
     NSMutableDictionary<NSString *, NSNumber *> *sessions = [NSMutableDictionary new];
     for (NSNumber *sid in urls)
         for (id tab in tabs) {

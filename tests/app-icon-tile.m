@@ -1,6 +1,7 @@
 #import "Patches/AppIcon/AppIcon.h"
 
 DPPatch DPAppIcon;
+NSString *DPAppSupport(NSString *path) { return [NSTemporaryDirectory() stringByAppendingPathComponent:path]; }
 NSImage *DPClearTile(NSImage *icon, BOOL dark) { return icon; }
 #import "Patches/AppIcon/DockTile.m"
 

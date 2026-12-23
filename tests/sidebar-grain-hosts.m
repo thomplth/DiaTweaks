@@ -9,6 +9,12 @@
 - (id)safeSwiftValueForKey:(NSString *)key { return [self valueForKey:key]; }
 @end
 
+@interface DPGrainVisibleWindow : NSWindow
+@end
+@implementation DPGrainVisibleWindow
+- (BOOL)isVisible { return YES; }
+@end
+
 static NSView *DPTestHostView(const char *name, NSRect frame) {
     Class cls = objc_getClass(name);
     if (!cls) {
@@ -61,6 +67,8 @@ void DPTestTextureHosts(void) {
     NSView *content = DPTestHostView(DPDiaContentContainer, NSMakeRect(0, 0, 600, 480));
     // Registered before the first lookup, as in Dia: a class that isn't there is only looked for again when a library loads.
     DPTestHostView(DPDiaSpaceSwitcher, NSZeroRect);
+    DPTestHostView(DPDiaSidebarHeader, NSZeroRect);
+    DPTestHostView(DPDiaSidebarCorner, NSZeroRect);
     [window.contentView addSubview:content];
     [window.contentView addSubview:sidebar]; [sidebar addSubview:footer];
     [window.contentView addSubview:strip];
@@ -96,4 +104,32 @@ void DPTestTextureHosts(void) {
     DPTestTextureProfiles(window, sidebar, footer);
     DPSidebarGrain.on = NO; DPRefreshSidebarGrain();
     [sidebar removeFromSuperview];
+    NSWindow *win163 = [[DPGrainVisibleWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 500)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    NSView *sidebar163 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 500)];
+    NSView *header163 = DPTestHostView(DPDiaSidebarHeader, NSMakeRect(0, 0, 200, 50));
+    NSView *corner163 = DPTestHostView(DPDiaSidebarCorner, NSMakeRect(0, 0, 128, 50));
+    NSView *cornerHeader163 = DPTestHostView(DPDiaSidebarHeader, NSMakeRect(0, 0, 128, 50));
+    NSView *strip163 = DPTestHostView(DPDiaTabStrip, NSMakeRect(0, 460, 600, 40));
+    NSView *content163 = DPTestHostView(DPDiaContentContainer, NSMakeRect(200, 0, 400, 500));
+    [sidebar163 addSubview:header163];
+    [corner163 addSubview:cornerHeader163];
+    [win163.contentView addSubview:content163];
+    [win163.contentView addSubview:sidebar163];
+    [win163.contentView addSubview:corner163];
+    [win163.contentView addSubview:strip163];
+    DPSidebarGrain.on = YES;
+    assert([DPVerifyGrainHosts(&DPSidebarGrain) isEqual:@"tab texture is missing"]);
+    DPTrackGrainHost(sidebar163);
+    DPTrackGrainHost(corner163);
+    DPTrackGrainHost(strip163);
+    assert(DPTextureCount(sidebar163) == 1 && DPTextureCount(corner163) == 0 && DPTextureCount(strip163) == 0);
+    assert(DPVerifyGrainHosts(&DPSidebarGrain) == nil);
+    DPSidebarGrain.on = NO;
+    DPRefreshSidebarGrain();
+    assert(DPTextureCount(sidebar163) == 0 && DPVerifyGrainHosts(&DPSidebarGrain) == nil);
+    [sidebar163 removeFromSuperview];
+    [corner163 removeFromSuperview];
+    [strip163 removeFromSuperview];
+    [win163 orderOut:nil];
 }

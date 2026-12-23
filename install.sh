@@ -187,6 +187,7 @@ trap 'interrupted=1' INT TERM HUP
     mv -f "$incoming/diapatch" ${cli:+"$incoming/diatweaks"} "$support/bin/"
     rm -rf "$support/app-icons"
     rm -f "$support/release.plist"  # this is a source build now, not a release
+    rm -rf "$support/staged/DiaTweaks"  # or a release downloaded earlier would later replace this build
     mv -f "$incoming/app-icons" "$support/"
     printf '%s\n' "$repo" > "$support/source-dir"
 )

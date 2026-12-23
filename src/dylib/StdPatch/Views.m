@@ -115,10 +115,11 @@ NSArray<NSView *> *DPFindViews(const char *className) { return DPViewsOfClass(cl
 NSArray<NSView *> *DPFindAllViews(const char *className) { return DPViewsOfClass(className, YES); }
 
 NSString *DPTabLayout(void) {
-    Class cls = DPClassNamed(DPDiaSidebarFooter);
-    if (cls)
-        for (NSWindow *window in NSApp.windows)
-            if (window.isVisible && DPFindView(window.contentView, ^BOOL(NSView *v) { return [v isKindOfClass:cls]; })) return @"vertical";
+    for (NSWindow *window in NSApp.windows)
+        if (window.isVisible && DPFindView(window.contentView, ^BOOL(NSView *v) {
+                return DPIsKind(v, DPDiaSidebarHeader) || DPIsKind(v, DPDiaSidebarFooter);
+            }))
+            return @"vertical";
     return @"horizontal";
 }
 

@@ -276,7 +276,10 @@ impl Prepared {
     }
 
     fn is_empty(&self) -> bool {
-        self.tweaks() == 0 && self.settings.is_empty() && self.cleared_settings.is_empty()
+        self.tweaks() == 0
+            && self.settings.is_empty()
+            && self.cleared_settings.is_empty()
+            && self.clears.is_empty()
     }
 
     fn tweaks(&self) -> usize {
@@ -400,7 +403,12 @@ fn preview(env: &Env, ui: &Ui, path: PathBuf, replace: bool) -> Result<()> {
         ui.done(format!("Already matches {name}: nothing to change."));
         return Ok(());
     }
-    let mut summary = vec![count(prepared.tweaks(), "tweak")];
+    let resets = prepared
+        .clears
+        .iter()
+        .filter(|index| !prepared.changes.contains(index))
+        .count();
+    let mut summary = vec![count(prepared.tweaks() + resets, "tweak")];
     let settings = prepared.settings.len() + prepared.cleared_settings.len();
     if settings > 0 {
         summary.push(count(settings, "setting"));

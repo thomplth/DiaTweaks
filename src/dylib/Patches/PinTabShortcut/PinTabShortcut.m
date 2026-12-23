@@ -7,11 +7,6 @@ extern DPPatch DPPinTabShortcut;
 
 static NSDictionary *DPDefaultPinShortcut(void) { return @{ @"keyCode" : @2, @"modifiers" : @(NSEventModifierFlagCommand), @"key" : @"D" }; }
 
-static BOOL DPTabSelected(NSView *tab) {
-    NSString *style = [[DPSwiftValue(DPTabState(tab), @"selectionStyle") description] lowercaseString];
-    return style && ![style containsString:@"none"] && ![style containsString:@"above"] && ![style containsString:@"below"];
-}
-
 // Skip recycled hidden cells, but allow collapsed sidebars and auto-hidden strips.
 static BOOL DPTabShown(NSView *tab) {
     for (NSView *view = tab; view && ![view isKindOfClass:NSCollectionView.class] && !DPIsKind(view, DPDiaTabStrip); view = view.superview)
@@ -106,7 +101,7 @@ static NSURL *DPTabURL(NSView *tab) {
 
 static NSView *DPSelectedTab(NSWindow *window) {
     for (NSView *tab in DPFindViews(DPDiaTabView))
-        if (tab.window == window && DPTabShown(tab) && DPTabSelected(tab)) return tab;
+        if (tab.window == window && DPTabShown(tab) && DPStateSelected(DPTabState(tab))) return tab;
     return nil;
 }
 
@@ -188,7 +183,7 @@ static NSString *DPVerifyPinTabShortcut(DPPatch *patch) {
         BOOL hasWebURL = DPIvar(controller, "webContentURL") || [controller respondsToSelector:NSSelectorFromString(@"webContentURL")];
         BOOL hasAttrs = DPIvar(controller, "attributesController") || [controller respondsToSelector:NSSelectorFromString(@"attributesController")];
         if (!hasWebURL && !hasAttrs && !DPTabURL(tab)) return @"can't read a tab's URL";
-        if (DPTabSelected(tab)) {
+        if (DPStateSelected(DPTabState(tab))) {
             NSString *tabID = DPUUIDsIn([DPSwiftValue(controller, @"tabID") description]).firstObject
                 ?: DPUUIDsIn([DPSwiftValue(DPContentController(contentView), @"tabID") description]).firstObject;
             NSURL *scriptURL = tabID && tab.window ? DPScriptTabURL(tab.window, tabID) : nil;

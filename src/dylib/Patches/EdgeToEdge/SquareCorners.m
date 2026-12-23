@@ -391,9 +391,11 @@ static NSString *DPVerifySquareCorners(DPPatch *patch) {
     for (NSView *container in DPFindViews(DPDiaContentContainer)) {
         if (!DPRoundedContent(container).layer) return @"no rounded web content found";
         if (!DPSidebarPage(container)) continue;
-        BOOL square = (patch->on && DPEdgeToEdgeAmount(container) > 0.5) || (!DPBesideSidebar(container) && DPEdgeToEdge.on && DPFullScreen(container));
         CALayer *layer = nil, *unused = nil;
         DPEdgeClips(container, &layer, &unused);
+        BOOL square = (patch->on && DPEdgeToEdgeAmount(container) > 0.5)
+            || (!DPBesideSidebar(container) && DPEdgeToEdge.on && DPFullScreen(container))
+            || (DPWindowCorners.on && layer && layer.cornerRadius < 0.5);
         if (DPCornersRound(layer, NO) == square) return square ? @"corners by the sidebar are round" : @"corners by the sidebar are square";
     }
     return nil;

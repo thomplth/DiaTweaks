@@ -216,6 +216,9 @@ int main(void) {
         expect(DPTerminateCount == 2, @"a handoff whose quit was cancelled doesn't swallow the next DPHandOffAndQuit once its diapatch gives up");
         pumpUntil(^BOOL { return DPHandoffPhase() == DPHandoffIdle; }, 3);
 
+        // Building suView started a check; if it is still running, the next check: joins it and gets the old stub's answer.
+        pumpUntil(^BOOL { return !updates.checking; }, 5);
+
         writeStubCLI(cli, @"#!/bin/sh\nprintf '{\"dia\":null,\"tweaks\":{\"installed\":\"v1.1.9\",\"latest\":\"v1.2.0\",\"size\":10,\"staged\":null,\"available\":true,\"releaseNotes\":\"\",\"error\":null}}'\n");
         checked = NO;
         [updates check:^{ checked = YES; }];

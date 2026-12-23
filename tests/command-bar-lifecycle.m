@@ -28,6 +28,67 @@ static int gCleanHideTabCalls, gUpdateSpareTimerCalls, gForgetSpareCalls, gDropS
 static DPCommandBarOverlay *gHandedOver;
 static NSString *gChoice = @"macos";
 static NSArray<NSWindow *> *gWindows;
+DPPatch DPNewTabNextToCurrent;
+
+@interface ArcWebContentsNavigationController : NSObject
+@property NSURL *loadedURL, *origin;
+@property NSInteger transition;
+@property BOOL typedHTTP;
+- (id)load:(NSURL *)url initiatorOrigin:(NSURL *)origin transition:(NSInteger)transition fromAddressBar:(BOOL)address typedWithHttpScheme:(BOOL)http;
+@end
+
+@implementation ArcWebContentsNavigationController
+- (id)load:(NSURL *)url initiatorOrigin:(NSURL *)origin transition:(NSInteger)transition fromAddressBar:(BOOL)address typedWithHttpScheme:(BOOL)http {
+    self.loadedURL = url;
+    self.origin = origin;
+    self.transition = transition;
+    self.typedHTTP = http;
+    return self;
+}
+@end
+
+@interface ArcWebContents : NSObject
+@property ArcWebContentsNavigationController *navigationController;
+@property BOOL closed;
+- (void)close;
+@end
+
+@implementation ArcWebContents
+- (void)close { self.closed = YES; }
+- (instancetype)init {
+    if ((self = [super init])) _navigationController = [ArcWebContentsNavigationController new];
+    return self;
+}
+@end
+
+@interface DPBarTestDelegate : NSObject
+@property ArcWebContents *foreground;
+@property id resultBrowser;
+- (void)browser:(id)browser didCreateNewWebContents:(id)page isActive:(BOOL)active;
+@end
+
+@implementation DPBarTestDelegate
+- (void)browser:(id)browser didCreateNewWebContents:(id)page isActive:(BOOL)active {
+    self.resultBrowser = browser;
+    if (active) self.foreground = page;
+}
+@end
+
+static ArcWebContents *gBarSource;
+static NSObject *gResultBrowser;
+static __weak DPBarTestDelegate *gBarDelegate;
+static BOOL gFailBarPage, gUnsupportedBarPage;
+static ArcWebContents *gCreatedBarPage;
+id DPBrowserOfContents(id page) { return page == gBarSource ? gResultBrowser : nil; }
+id DPBrowserOfWindow(NSWindow *window) { return nil; }
+id DPGroupingDelegate(id browser) { return browser && browser == gResultBrowser ? gBarDelegate : nil; }
+id DPPeekSourceWebContentsIn(NSWindow *window, NSView *excludingSubtree) { return gBarSource; }
+id DPMakeTabPage(NSWindow *window, id source) {
+    if (gFailBarPage) return nil;
+    gCreatedBarPage = [ArcWebContents new];
+    if (gUnsupportedBarPage) gCreatedBarPage.navigationController = nil;
+    return gCreatedBarPage;
+}
 
 NSString *DPChoice(DPPatch *patch) { return gChoice; }
 void DPInstallAutoPipHold(void) {}
@@ -160,10 +221,15 @@ static void DPEvent_removeMonitor(Class self, SEL _cmd, id monitor) {
 @interface _TtC6Window14PlatformWindow : NSWindow
 @property (strong) NSWindow *fakeSheet;
 @property (weak) NSResponder *fakeResponder;
+@property NSUInteger focusRequests;
 @end
 @implementation _TtC6Window14PlatformWindow
 - (NSWindow *)attachedSheet { return self.fakeSheet; }
 - (NSResponder *)firstResponder { return self.fakeResponder ?: [super firstResponder]; }
+- (BOOL)makeFirstResponder:(NSResponder *)responder {
+    self.focusRequests++;
+    return [super makeFirstResponder:responder];
+}
 - (BOOL)isVisible { return NO; }
 @end
 
@@ -243,8 +309,13 @@ CGFloat DPTrim(NSView *container) { return [container isKindOfClass:DPTrimmedPan
 @end
 
 @interface _TtCC14DynamicPopover28DynamicPopoverViewControllerP33_AB0357A1429F4D6D7F128058B713C93F8RootView : NSView
+@property BOOL layoutAnimated;
 @end
 @implementation _TtCC14DynamicPopover28DynamicPopoverViewControllerP33_AB0357A1429F4D6D7F128058B713C93F8RootView
+- (void)layoutSubtreeIfNeeded {
+    self.layoutAnimated = NSAnimationContext.currentContext.allowsImplicitAnimation;
+    [super layoutSubtreeIfNeeded];
+}
 @end
 
 @interface DPCountingMenu : NSMenu
@@ -611,6 +682,23 @@ static void DPCheckFrontTabNoted(Class pageCls, Class stripCls, Class plusCls, C
     [NSNotificationCenter.defaultCenter postNotificationName:NSMenuWillSendActionNotification object:nil userInfo:@{ @"MenuItem" : other }];
     CHECK(DPRecentIs(window, site, stale), "other menu actions leave the recent tabs alone");
     DPSet(window, &DPNewGroupAtKey, nil);
+    DPSet(window, &DPClosedAtKey, @(NSProcessInfo.processInfo.systemUptime));
+    [NSNotificationCenter.defaultCenter postNotificationName:NSMenuWillSendActionNotification object:nil userInfo:@{ @"MenuItem" : newTabItem }];
+    DPFakeTab *menuTab = DPTab(@"front-menu", @"");
+    [script.front.appleScriptTabs addObject:menuTab];
+    script.activeTab = menuTab;
+    NSView *menuPage = [[pageCls alloc] initWithFrame:window.contentView.bounds];
+    [menuPage addSubview:[[_TtC20AssistantPanelUIBase22AssistantPanelRootView alloc] initWithFrame:NSMakeRect(0, 0, 400, 60)]];
+    [window.contentView addSubview:menuPage];
+    DPSpin(0.05);
+    DPCommandBarOverlay *menuBar = DPGet(window, &DPOverlayKey);
+    CHECK(menuBar && menuBar.openedTab == menuTab, "File > New Tab right after closing a tab opens the bar");
+    if (menuBar) DPDismiss(menuBar, NO);
+    [menuPage removeFromSuperview];
+    [script.front.appleScriptTabs removeObject:menuTab];
+    script.activeTab = site;
+    DPSet(window, &DPBlankKey, nil);
+    DPSet(window, &DPClosedAtKey, nil);
     gKeyWindow = nil;
 
     // A new tab's bar leaves the tab it came from in front, so the tab in front says nothing new.
@@ -856,8 +944,98 @@ int main(void) {
         CHECK(gCleanHideTabCalls == 1 && gUpdateSpareTimerCalls == 1 && gDropSpareCalls == 1 && gClearCatchUpCalls == 1 && gFinishHandOverCalls == 1,
               "turning CommandBar off cleans HideTab, spare timer, spares, catch-up, and hand-over");
 
+        Class toolbarCls = objc_allocateClassPair(NSView.class, DPDiaCommandBarToolbar, 0);
+        objc_registerClassPair(toolbarCls);
+        Class groupCls = objc_allocateClassPair(NSView.class, DPDiaCommandBarResponseGroup, 0);
+        objc_registerClassPair(groupCls);
         DPInstallCommandBar();
+        CHECK(!DPIsHooked(NSStackView.class, @selector(layoutSubtreeIfNeeded), (IMP)DPBarControls_layoutSubtreeIfNeeded),
+              "leaving the bar off at launch avoids hooking stack layout");
         DPCommandBar.on = YES;
+        DPWatchCommandBarKeys(YES);
+        NSView *openingToolbar = [toolbarCls new];
+        NSStackView *openingStack = [NSStackView new];
+        NSView *openingGroup = [groupCls new];
+        [openingToolbar addSubview:openingStack];
+        [openingStack addArrangedSubview:openingGroup];
+        openingStack.needsLayout = openingGroup.needsLayout = YES;
+        DPOpeningInPlace = browser;
+        [openingGroup layoutSubtreeIfNeeded];
+        [openingStack layoutSubtreeIfNeeded];
+        CHECK(openingGroup.needsLayout && openingStack.needsLayout, "detached bar controls keep their pending layout during an in-place open");
+        [browser.contentView addSubview:openingToolbar];
+        [openingStack layoutSubtreeIfNeeded];
+        CHECK(!openingStack.needsLayout && !openingGroup.needsLayout, "the attached toolbar still lays out its controls during the open");
+        DPOpeningInPlace = nil;
+        [openingToolbar removeFromSuperview];
+        openingGroup.needsLayout = YES;
+        [openingGroup layoutSubtreeIfNeeded];
+        CHECK(!openingGroup.needsLayout, "detached controls outside an in-place open keep their normal layout");
+
+        __typeof__(popover) shortcutPopover = [[popover.class alloc] initWithFrame:browser.contentView.bounds];
+        NSView *shortcutPanel = [[_TtC20AssistantPanelUIBase22AssistantPanelRootView alloc] initWithFrame:NSMakeRect(0, 0, 400, 100)];
+        [shortcutPanel addSubview:[[NSTextView alloc] initWithFrame:shortcutPanel.bounds]];
+        [shortcutPopover addSubview:shortcutPanel];
+        DPFakeAppDelegate *shortcutDelegate = [DPFakeAppDelegate new];
+        browser.identifier = @"in-place-opening";
+        NSApp.delegate = (id)shortcutDelegate;
+        DPClearScriptWindowCache();
+        gScriptReads = 0;
+        NSUInteger focusBeforeLift = browser.focusRequests;
+        DPOpeningInPlace = browser;
+        [browser.contentView addSubview:shortcutPopover];
+        DPOpeningInPlace = nil;
+        CHECK(gScriptReads == 0, "opening in place does not read the scripting bridge");
+        CHECK(browser.focusRequests == focusBeforeLift, "lifting the native popover lets Dia focus the field first");
+        DPCommandBarOverlay *shortcutBar = DPGet(browser, &DPOverlayKey);
+        CHECK(shortcutBar.inPlace && !shortcutBar.textWatch, "Dia owns text layout and dismissal for the in-place popover");
+        [NSAnimationContext beginGrouping];
+        NSAnimationContext.currentContext.allowsImplicitAnimation = YES;
+        [shortcutPopover layoutSubtreeIfNeeded];
+        CHECK(!shortcutPopover.layoutAnimated && NSAnimationContext.currentContext.allowsImplicitAnimation,
+              "the deferred opening layout suppresses animation inside the popover only");
+        [shortcutPopover layoutSubtreeIfNeeded];
+        CHECK(shortcutPopover.layoutAnimated, "later command bar layouts retain Dia's animation setting");
+        [NSAnimationContext endGrouping];
+        [shortcutPopover removeFromSuperview];
+        NSApp.delegate = nil;
+        gBarSource = [ArcWebContents new];
+        DPBarTestDelegate *barDelegate = [DPBarTestDelegate new];
+        gBarDelegate = barDelegate;
+        gResultBrowser = [NSObject new];
+        ArcWebContentsNavigationController *sourceController = gBarSource.navigationController;
+        NSURL *destination = [NSURL URLWithString:@"http://example.org/result"], *origin = [NSURL URLWithString:@"https://example.org/"];
+        NSWindow *priorKeyWindow = gKeyWindow;
+        gKeyWindow = browser;
+        CHECK(DPBeginBarNavigation(browser), "a supported page can host the bar before opening a tab");
+        ArcWebContentsNavigationController *unrelated = [ArcWebContentsNavigationController new];
+        [unrelated load:destination initiatorOrigin:nil transition:0 fromAddressBar:YES typedWithHttpScheme:NO];
+        CHECK(unrelated.loadedURL == destination && !barDelegate.foreground, "a different page's navigation never takes the bar's route");
+        DPEndBarNavigation(browser, YES);
+        id receipt = [sourceController load:destination initiatorOrigin:origin transition:3 fromAddressBar:YES typedWithHttpScheme:YES];
+        ArcWebContentsNavigationController *result = barDelegate.foreground.navigationController;
+        CHECK(receipt == result && result.loadedURL == destination && result.origin == origin && result.transition == 3 && result.typedHTTP && !sourceController.loadedURL,
+              "after dismissal, Dia's exact navigation goes to one foreground tab and leaves the source alone");
+        CHECK(barDelegate.resultBrowser == gResultBrowser, "Dia creates the result as a new tab in its own browser, with its normal placement");
+        gFailBarPage = YES;
+        CHECK(DPBeginBarNavigation(browser), "a failed page creation can be tested");
+        CHECK(![sourceController load:destination initiatorOrigin:nil transition:0 fromAddressBar:YES typedWithHttpScheme:NO]
+              && !sourceController.loadedURL, "failed new-tab creation leaves the source URL untouched");
+        gFailBarPage = NO;
+        gUnsupportedBarPage = YES;
+        CHECK(DPBeginBarNavigation(browser), "an unsupported destination controller can be tested");
+        CHECK(![sourceController load:destination initiatorOrigin:nil transition:0 fromAddressBar:YES typedWithHttpScheme:NO]
+              && !sourceController.loadedURL && gCreatedBarPage.closed, "an unsupported new page is closed without navigating the source");
+        gUnsupportedBarPage = NO;
+        gCreatedBarPage = nil;
+        CHECK(DPBeginBarNavigation(browser), "the in-place bar can reopen after submitting");
+        DPEndBarNavigation(browser, NO);
+        [sourceController load:destination initiatorOrigin:nil transition:0 fromAddressBar:YES typedWithHttpScheme:NO];
+        CHECK(sourceController.loadedURL == destination && barDelegate.foreground.navigationController == result,
+              "cancelling restores normal address bar navigation");
+        gBarSource = nil;
+        gResultBrowser = nil;
+        gKeyWindow = priorKeyWindow;
         DPCommandBarOverlay *openOverlay = [[DPCommandBarOverlay alloc] initWithFrame:browser.contentView.bounds];
         openOverlay.host = browser;
         openOverlay.watch = [NSTimer scheduledTimerWithTimeInterval:60 repeats:YES block:^(NSTimer *timer) {}];
@@ -1028,6 +1206,21 @@ int main(void) {
         barField.string = @"example.net";
         [barPanel addSubview:barField];
         scene.overlay.panel = barPanel;
+        scene.overlay.keyMonitor = DPWatchKeys(scene.overlay);
+        [barField insertText:@"" replacementRange:NSMakeRange(0, barField.string.length)];
+        DPDrainMainQueue(0);
+        CHECK(scene.open && scene.overlay.alphaValue == 1, "clearing unsubmitted text leaves the command bar visible");
+        [barField insertText:@"example.net" replacementRange:NSMakeRange(0, 0)];
+        scene.overlay.picked = YES;
+        barField.string = @"";
+        CHECK(scene.overlay.alphaValue == 0 && scene.open, "a submitted field disappears before deferred tab cleanup");
+        DPDrainMainQueue(0);
+        CHECK(!scene.open && !scene.bar.closed, "Dia clearing submitted text directly dismisses the bar without waiting for the tab watcher");
+        if (scene.open) DPDismiss(scene.overlay, NO);
+
+        scene = [[DPScene alloc] initIn:browser];
+        scene.overlay.panel = barPanel;
+        barField.string = @"example.net";
         scene.overlay.picked = YES;
         [scene leave];
         [scene watch];
@@ -1440,8 +1633,6 @@ int main(void) {
         CHECK(topB == round(NSMidY(popoverBarB.bounds) - 42),
               "a window without a bar of its own places Cmd+L from its own height, not another window's");
 
-        Class toolbarCls = objc_allocateClassPair(NSView.class, DPDiaCommandBarToolbar, 0);
-        objc_registerClassPair(toolbarCls);
         for (NSString *position in @[ @"macos", @"window", @"page" ])
             for (NSNumber *compact in @[ @NO, @YES ])
                 DPCheckFirstCommandL(popover.class, barCls, suggestionsCls, toolbarCls, position, compact.boolValue);
@@ -1484,6 +1675,11 @@ int main(void) {
               "100 slider ticks keep the same shade and blur views");
         CHECK(firstShadow != nil && [shadeBar.panel.shadow.shadowColor isEqual:firstShadow.shadowColor],
               "refreshing the shade leaves the panel's shadow as it was");
+        DPCommandBarBlur.on = NO;
+        DPCommandBarDarken.on = NO;
+        DPShowShade(shadeBar);
+        CHECK(!shadeBar.shade && !shadeBar.windowBlur && shadeBar.panel.shadow,
+              "shadow without blur or dimming does not add a transparent page layer");
         [tuning removeObjectForKey:@"commandBarDarkness"];
         [tuning removeObjectForKey:@"commandBarBlurRadius"];
         DPCommandBarBlur.on = YES;
@@ -1610,8 +1806,6 @@ int main(void) {
         // #685: Dia 1.60+ Chat submits from the lifted command bar without clearing text or setting tab.URL.
         Class buttonCls = objc_allocateClassPair(NSView.class, DPDiaCommandBarButton, 0);
         objc_registerClassPair(buttonCls);
-        Class groupCls = objc_allocateClassPair(NSView.class, "_TtC15BoostCommandBar24ResponseCommandGroupView", 0);
-        objc_registerClassPair(groupCls);
         Class chevronCls = objc_allocateClassPair(NSView.class, "_TtC5ARCUI15HoverableButton", 0);
         objc_registerClassPair(chevronCls);
 

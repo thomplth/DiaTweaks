@@ -1,4 +1,5 @@
 #import "StdPatch/StdPatch.h"
+#import "Patches/WindowControlsInSidebar/CornerGap.h"
 
 extern DPPatch DPCompactSidebarHeader;
 static const CGFloat DPHeaderTrim = 10;
@@ -11,11 +12,27 @@ static NSRect DPLaidOutHeader(NSView *header) {
     return [DPDiaValue(header, &DPHeaderFrameKey, @(header.frame)) rectValue];
 }
 
+static NSRect DPCompactButtonsRow(NSView *row, NSView *lights, NSRect dia) {
+    NSRect target = DPCorneredButtonsRow(row, lights, dia);
+    // The corner's traffic lights can detach and return with a different height in full screen.
+    if (DPIsCornerHeader(row.superview)) {
+        for (NSView *sidebar in DPSidebars) {
+            if (sidebar.window != row.window || sidebar.hiddenOrHasHiddenAncestor) continue;
+            NSView *header = DPSubview(sidebar, DPDiaSidebarHeader);
+            NSView *stack = DPSubview(header, "NSStackView");
+            if (stack && NSHeight(stack.frame) > 0)
+                target.origin.y = NSMidY([stack convertRect:stack.bounds toView:row.superview]) - NSHeight(dia) / 2;
+            break;
+        }
+    }
+    return target;
+}
+
 static void DPButtonsRow_setFrame(NSView *self, SEL _cmd, NSRect frame) {
     if (DPCompactSidebarHeader.on) {
         NSView *lights = DPGet(self, &DPButtonsKey);
         if (lights && !lights.hiddenOrHasHiddenAncestor) {
-            NSRect dia = DPSidebarRowDiaFrameFor(self, frame), cornered = DPCorneredButtonsRow(self, lights, dia);
+            NSRect dia = DPSidebarRowDiaFrameFor(self, frame), cornered = DPCompactButtonsRow(self, lights, dia);
             if (!NSEqualRects(dia, cornered)) {
                 DPAssignSidebarRowFrame(self, dia, cornered, NO);
                 if (self.superview) DPSet(self.superview, &DPCorneredKey, self);
@@ -41,13 +58,18 @@ static NSView *DPNoteButtons(NSView *header) {
 }
 
 static void DPHeader_layout(NSView *self, SEL _cmd) {
-    if (!DPCompactSidebarHeader.on) {
+    if (!DPCompactSidebarHeader.on || (DPIsCornerHeader(self) && DPSidebarClosed(self))) {
         if (DPGet(self, &DPRetriesKey)) DPSet(self, &DPRetriesKey, nil);
         NSView *row = DPGet(self, &DPCorneredKey);
         if (row) {
+            DPSet(row, &DPButtonsKey, nil);
             DPSet(self, &DPCorneredKey, nil);
             NSRect dia = DPSidebarRowDiaFrame(row);
             DPAssignSidebarRowFrame(row, dia, dia, row.superview == self);
+            // Back may already have used the compact row's old leading inset.
+            if (DPIsCornerHeader(self))
+                for (NSView *bar in DPFindViews(DPDiaToolbar))
+                    if (bar.window == self.window) bar.needsLayout = YES;
         }
         DPCallOriginal(DPHeader_layout, self);
         return;
@@ -55,10 +77,16 @@ static void DPHeader_layout(NSView *self, SEL _cmd) {
     DPNoteButtons(self);
     DPCallOriginal(DPHeader_layout, self);
     NSView *lights = DPNoteButtons(self), *row = lights.superview;
-    if (!lights || lights.hiddenOrHasHiddenAncestor || !row || row == self) return;
-    NSRect dia = DPSidebarRowDiaFrame(row), cornered = DPCorneredButtonsRow(row, lights, dia);
+    // Hide Window Controls detaches the lights, leaving the sidebar toggle in the stack.
+    if (!lights || lights.hiddenOrHasHiddenAncestor) {
+        if (!DPIsCornerHeader(self)) return;
+        row = DPSubview(self, "NSStackView");
+    }
+    if (!row || row == self) return;
+    NSRect dia = DPSidebarRowDiaFrame(row), cornered = DPCompactButtonsRow(row, lights, dia);
     DPSet(self, &DPCorneredKey, NSEqualRects(dia, cornered) ? nil : row);
     DPAssignSidebarRowFrame(row, dia, cornered, !NSEqualRects(cornered, row.frame) && DPMayAdjust(row));
+    if (!lights || lights.hiddenOrHasHiddenAncestor) return;
     NSUInteger retries = [DPGet(self, &DPRetriesKey) unsignedIntegerValue];
     if (DPNearWindowCorner(DPCloseButtonInWindow(lights))) {
         if (retries) DPSet(self, &DPRetriesKey, nil);
@@ -125,7 +153,17 @@ static void DPSidebar_viewWillLayout(NSViewController *self, SEL _cmd) {
     DPCallOriginal(DPSidebar_viewWillLayout, self);
 }
 
+// Dia reuses the corner header when the sidebar slides out of the way.
+static void DPContainer_setFrame(NSView *self, SEL _cmd, NSRect frame) {
+    CGFloat x = NSMinX(self.frame);
+    DPCallOriginal(DPContainer_setFrame, self, frame);
+    if (!DPCompactSidebarHeader.on || fabs(x - NSMinX(self.frame)) < 0.5) return;
+    NSView *corner = DPSubview(self.superview, DPDiaSidebarCorner);
+    DPSubview(corner, DPDiaSidebarHeader).needsLayout = YES;
+}
+
 static void DPInstallCompactSidebarHeader(void) {
+    DPHook(DPDiaContentContainer, @selector(setFrame:), (IMP)DPContainer_setFrame);
     DPSidebars = [NSHashTable weakObjectsHashTable];
     NSPointerFunctionsOptions opaque = NSPointerFunctionsOpaqueMemory | NSPointerFunctionsObjectPointerPersonality;
     DPFramedClasses = [NSHashTable hashTableWithOptions:opaque];
@@ -145,7 +183,7 @@ static void DPApplyCompactSidebarHeader(DPPatch *patch) {
 
 static NSString *DPVerifyCompactSidebarHeader(DPPatch *patch) {
     for (NSView *header in DPFindViews(DPDiaSidebarHeader)) {
-        if (header.hiddenOrHasHiddenAncestor) continue;
+        if (header.hiddenOrHasHiddenAncestor || (DPIsCornerHeader(header) && DPSidebarClosed(header))) continue;
         if (DPGet(header.superview, &DPSidebarKey) && header.superview.isFlipped) {
             CGFloat trimmed = NSHeight(DPLaidOutHeader(header)) - NSHeight(header.frame);
             if (fabs(trimmed - (patch->on ? DPHeaderTrim : 0)) > 0.5) return patch->on ? @"header is full height" : @"header is still trimmed";

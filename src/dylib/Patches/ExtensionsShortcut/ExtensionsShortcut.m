@@ -1,16 +1,10 @@
-#import "StdPatch/StdPatch.h"
+#import "Commands/GroupTabs/GroupTabs.h"
 
 extern DPPatch DPExtensionsShortcut;
-static NSMapTable<NSWindow *, id> *DPBrowsers;
 static id DPKeyMonitor;
 
 static NSDictionary *DPDefaultExtensionsShortcut(void) {
     return @{ @"keyCode" : @7, @"modifiers" : @(NSEventModifierFlagShift | NSEventModifierFlagCommand), @"key" : @"X" };
-}
-
-static void DPBrowser_setWindow(id self, SEL _cmd, NSWindow *window) {
-    DPCallOriginal(DPBrowser_setWindow, self, window);
-    if (window) [DPBrowsers setObject:self forKey:window];
 }
 
 // Chromium's icon can be blank, so prefer the pinned toolbar icon.
@@ -65,7 +59,7 @@ static void DPApplyExtensionsShortcut(DPPatch *patch) {
     DPSyncMonitor(&DPKeyMonitor, patch->on, NSEventMaskKeyDown, ^NSEvent *(NSEvent *event) {
         if (!DPExtensionsShortcut.on || !DPShortcutMatches(event, &DPExtensionsShortcut)) return event;
         NSWindow *window = event.window;
-        id browser = window ? [DPBrowsers objectForKey:window] : nil;
+        id browser = window ? DPBrowserOfWindow(window) : nil;
         if (!browser) return event;
         if (!event.isARepeat) dispatch_async(dispatch_get_main_queue(), ^{ DPShowExtensions(window, browser); });
         return nil;
@@ -73,8 +67,6 @@ static void DPApplyExtensionsShortcut(DPPatch *patch) {
 }
 
 static void DPInstallExtensionsShortcut(void) {
-    DPBrowsers = [NSMapTable weakToWeakObjectsMapTable];
-    DPHook(DPDiaBrowser, @selector(setWindow:), (IMP)DPBrowser_setWindow);
     DPApplyExtensionsShortcut(&DPExtensionsShortcut);
 }
 

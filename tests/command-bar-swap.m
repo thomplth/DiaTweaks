@@ -1,6 +1,9 @@
 #import "Patches/CommandBar/CommandBarSwap.m"
 #import "Patches/CommandBar/HideTabButton.m"
 #import "Patches/CommandBar/HideTabRows.m"
+#import "Patches/CommandBar/HideTabLayout.m"
+#import "Patches/CommandBar/HideTabParked.m"
+#import "runloop.h"
 
 DPPatch DPCommandBar = { .on = YES };
 char DPOverlayKey;
@@ -20,6 +23,8 @@ static uint8_t gShape = 0;
 
 BOOL DPHiding(void) { return gHiding; }
 BOOL DPHidesTab(NSString *tabID) { return gHiding && tabID && [gHidden containsObject:tabID]; }
+BOOL DPHidingATab(NSWindow *window) { return gHiding && gHidden.count > 0; }
+BOOL DPParkingAny(void) { return NO; }
 @interface TabUI_TabBackgroundView : NSView {
   @public
     uintptr_t style;
@@ -133,6 +138,25 @@ static DPCommandBarOverlay *DPOverlay(NSWindow *window, id tab) {
 @implementation DPFakeTabView
 @end
 
+@interface DPFakeTabLayout : NSCollectionViewLayout
+@end
+@implementation DPFakeTabLayout
+- (void)prepareLayout {}
+- (NSSize)collectionViewContentSize { return NSMakeSize(200, 200); }
+- (NSCollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)path {
+    NSCollectionViewLayoutAttributes *a = [NSCollectionViewLayoutAttributes layoutAttributesForItemWithIndexPath:path];
+    a.frame = NSMakeRect(0, 40 + path.item * 30, 100, 30);
+    return a;
+}
+- (NSArray<NSCollectionViewLayoutAttributes *> *)layoutAttributesForElementsInRect:(NSRect)rect { return @[]; }
+- (NSCollectionViewLayoutAttributes *)initialLayoutAttributesForAppearingItemAtIndexPath:(NSIndexPath *)path {
+    return [self layoutAttributesForItemAtIndexPath:path];
+}
+- (NSCollectionViewLayoutAttributes *)finalLayoutAttributesForDisappearingItemAtIndexPath:(NSIndexPath *)path {
+    return [self layoutAttributesForItemAtIndexPath:path];
+}
+@end
+
 static NSString *DPRow(NSString *tab) { return [NSString stringWithFormat:@"Item.tab(%@)", tab]; }
 
 // One sidebar page: a list holding its tabs, a front tab drawn selected, and a New Tab button.
@@ -186,6 +210,8 @@ int main(void) {
         objc_registerClassPair(listCls);
         Class tabCls = objc_allocateClassPair(DPFakeTabView.class, DPDiaTabView, 0);
         objc_registerClassPair(tabCls);
+        Class layoutCls = objc_allocateClassPair(DPFakeTabLayout.class, DPDiaTabListLayout, 0);
+        objc_registerClassPair(layoutCls);
 
         DPTestWindow *window = [[DPTestWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 100, 100)
                                                                styleMask:NSWindowStyleMaskBorderless
@@ -258,6 +284,7 @@ int main(void) {
         Class bgCls = objc_allocateClassPair(TabUI_TabBackgroundView.class, DPDiaTabBackground, 0);
         objc_registerClassPair(bgCls);
         DPInstallStandIn();
+        DPInstallFrozenLists();
         _TtC7TabList14NewTabCellView *newTabBtn = [[_TtC7TabList14NewTabCellView alloc] initWithFrame:NSMakeRect(0, 0, 100, 30)];
         NSView *bg = [[bgCls alloc] initWithFrame:newTabBtn.bounds];
         [newTabBtn addSubview:bg];
@@ -310,6 +337,52 @@ int main(void) {
         [pageA setTabs:@[ backA ]];
         DPStandInFor(pages, barB);
         CHECK(!pageA.buttonSelected && pageB.buttonSelected, "a hidden tab that leaves a page takes its stand-in with it");
+
+        DPTestWindow *lateWindow = [[DPTestWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 300, 300) styleMask:NSWindowStyleMaskBorderless
+                                                                      backing:NSBackingStoreBuffered defer:NO];
+        lateWindow.fakeVisible = YES;
+        NSArray<NSWindow *> *previousWindows = gWindows;
+        NSSet<NSString *> *previousHidden = [gHidden copy];
+        gWindows = [previousWindows arrayByAddingObject:lateWindow];
+        NSString *back = NSUUID.UUID.UUIDString, *late = NSUUID.UUID.UUIDString;
+        DPPage *latePage = [[DPPage alloc] initIn:lateWindow.contentView listClass:listCls backgroundClass:bgCls buttonClass:_TtC7TabList14NewTabCellView.class tabClass:tabCls];
+        NSCollectionViewLayout *layout = [[objc_getClass(DPDiaTabListLayout) alloc] init];
+        latePage.list.collectionViewLayout = layout;
+
+        [gHidden removeAllObjects];
+        [gHidden addObject:late];
+        [latePage setTabs:@[ back ]];
+        gHiding = YES;
+        DPDrainMainQueue(0);
+        DPStandInFor(lateWindow, late);
+        CHECK(latePage.frontSelected, "a hidden tab not listed yet leaves the front tab's selected look");
+
+        [latePage setTabs:@[ back, late ]];
+        [layout prepareLayout];
+        DPDrainMainQueue(0);
+        CHECK(!latePage.frontSelected, "a hidden tab listed late still takes the front tab's selected look");
+        CHECK(latePage.buttonSelected, "a hidden tab listed late still draws the New Tab button selected");
+        CHECK(DPVerifyStandIn(lateWindow, late) == nil, "verify accepts a hidden tab once it is listed late");
+
+        NSString *late2 = NSUUID.UUID.UUIDString, *extra = NSUUID.UUID.UUIDString;
+        [gHidden removeAllObjects];
+        [gHidden addObject:late2];
+        DPSelectionStyle(latePage.frontBackground)[0] = 0;
+        DPStandInFor(lateWindow, late2);
+        [latePage setTabs:@[ back, late2, extra ]];
+        [layout prepareLayout];
+        DPDrainMainQueue(0);
+        CHECK(!latePage.frontSelected, "a hidden tab listed late in place of another still takes the front tab's selected look");
+
+        DPSelectionStyle(latePage.frontBackground)[0] = 0;
+        [layout prepareLayout];
+        DPDrainMainQueue(0);
+        CHECK(DPSelectionStyle(latePage.frontBackground)[0] == 0, "an unchanged layout does not ask for another stand-in look");
+
+        DPStandInFor(lateWindow, nil);
+        gWindows = previousWindows;
+        [gHidden removeAllObjects];
+        [gHidden unionSet:previousHidden];
 
         NSView *stripButton = [[_TtC7TabList14NewTabCellView alloc] initWithFrame:NSMakeRect(0, 0, 100, 30)];
         TabUI_TabBackgroundView *stripBackground = [[bgCls alloc] initWithFrame:stripButton.bounds];

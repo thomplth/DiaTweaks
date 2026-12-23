@@ -7,24 +7,10 @@ extern DPPatch DPWindowControlsInSidebar, DPHideTrafficLights, DPHideSidebarButt
 static char DPNavFrameKey;
 static NSHashTable<NSView *> *DPShifted;
 
-BOOL DPIsCornerHeader(NSView *header) { return DPIsKind(header.superview, DPDiaSidebarCorner); }
-
 BOOL DPInFloatingSidebar(NSView *view) {
     for (NSView *v = view.superview; v; v = v.superview)
         if (DPIsKind(v, DPDiaFloatingSidebar)) return YES;
     return NO;
-}
-
-BOOL DPSidebarClosed(NSView *corner) {
-    if (!corner.window) return NO;
-    CGFloat edge = NSMaxX([corner convertRect:corner.bounds toView:nil]) - 0.5;
-    __block BOOL page = NO;
-    NSView *besideSidebar = DPFindView(corner.window.contentView, ^BOOL(NSView *view) {
-        if (!DPIsKind(view, DPDiaContentContainer) || view.hiddenOrHasHiddenAncestor) return NO;
-        page = YES;
-        return NSMinX([view convertRect:view.bounds toView:nil]) >= edge;
-    });
-    return page && !besideSidebar;
 }
 
 NSStackView *DPHeaderRow(NSView *header) {
@@ -38,7 +24,7 @@ static NSView *DPFindInWindow(NSWindow *window, BOOL (^match)(NSView *view)) {
 }
 
 static CGFloat DPGapFor(NSWindow *window) {
-    if (!window || (window.styleMask & NSWindowStyleMaskFullScreen) || DPTabsAtTop(window)) return 0;
+    if (!window || DPTabsAtTop(window)) return 0;
     if (!DPWindowControlsInSidebar.on && !DPHideTrafficLights.on && !DPHideSidebarButton.on && !DPEdgeToEdgeActive()) return 0;
     NSView *header = DPFindInWindow(window, ^BOOL(NSView *view) {
         return DPIsKind(view, DPDiaSidebarHeader) && DPIsCornerHeader(view) && !view.hiddenOrHasHiddenAncestor;

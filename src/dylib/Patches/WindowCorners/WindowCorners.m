@@ -2,9 +2,9 @@
 #import <objc/message.h>
 
 extern DPPatch DPWindowCorners;
-static const CGFloat DPCornerReach = 26, DPMaxRadius = 26;
+static const CGFloat DPCornerReach = 26, DPMaxRadius = 26, DPDefaultWindowRadius = 16;
 static NSString *const DPRadiusSetting = @"windowCornerRadius";
-static char DPRadiusKey, DPPathKey, DPMaskPathKey, DPShadowPathKey, DPBarTouchedKey;
+static char DPRadiusKey, DPAppliedTargetKey, DPPathKey, DPMaskPathKey, DPShadowPathKey, DPBarTouchedKey;
 static const char *const DPCornerBars[] = {DPDiaTabStrip, DPDiaSidebarHeader, DPDiaSidebarFooter};
 #define DPCornerBarCount (sizeof DPCornerBars / sizeof *DPCornerBars)
 
@@ -26,24 +26,44 @@ static BOOL DPInFullScreen(NSWindow *window) { return (window.styleMask & NSWind
 
 CGFloat DPWindowCornerGrowth(NSWindow *window) {
     if (!DPWindowCorners.on || !DPIsKind(window, DPDiaWindow) || DPInFullScreen(window) || !DPCanRound(window)) return 0;
-    return DPRadius() - DPDiaRadius(window, DPCornerRadius(window));
+    CGFloat dia = DPDiaRadius(window, DPCornerRadius(window));
+    return DPRadius() - (dia >= 1 ? dia : DPDefaultWindowRadius);
 }
 
 // AppKit takes a radius under 1 as its default.
 static CGFloat DPWindowTarget(NSWindow *window, CGFloat dia) { return DPWindowCorners.on && !DPInFullScreen(window) ? MAX(1, DPRadius()) : dia; }
 
-static void DPRoundWindow(NSWindow *window) {
-    if (!DPCanRound(window)) return;
+static BOOL DPRoundWindow(NSWindow *window) {
+    if (!DPCanRound(window)) return NO;
     CGFloat current = DPCornerRadius(window), dia = DPDiaRadius(window, current);
+    BOOL active = DPWindowCorners.on && !DPInFullScreen(window);
     CGFloat target = DPWindowTarget(window, dia);
-    if (DPWindowCorners.on && !DPInFullScreen(window)) DPOverride(window, &DPRadiusKey, @(dia), @(target));
-    else if (DPGet(window, &DPRadiusKey)) DPSet(window, &DPRadiusKey, nil);
-    if (current == target) return;
-    ((void (*)(id, SEL, CGFloat))objc_msgSend)(window, @selector(_setCornerRadius:), target);
-    // macOS 26.7 has no _updateWindowCornerMask, so its older _cornerMaskChanged redraws the mask there.
-    SEL update = [window respondsToSelector:@selector(_updateWindowCornerMask)] ? @selector(_updateWindowCornerMask) : @selector(_cornerMaskChanged);
-    if ([window respondsToSelector:update]) ((void (*)(id, SEL))objc_msgSend)(window, update);
-    [window invalidateShadow];
+    if (!active) {
+        BOOL had = DPGet(window, &DPRadiusKey) != nil || DPGet(window, &DPAppliedTargetKey) != nil;
+        if (had) {
+            DPSet(window, &DPRadiusKey, nil);
+            DPSet(window, &DPAppliedTargetKey, nil);
+        }
+        if (current == target) return had;
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(window, @selector(_setCornerRadius:), target);
+        SEL update = [window respondsToSelector:@selector(_updateWindowCornerMask)] ? @selector(_updateWindowCornerMask) : @selector(_cornerMaskChanged);
+        if ([window respondsToSelector:update]) ((void (*)(id, SEL))objc_msgSend)(window, update);
+        [window invalidateShadow];
+        return YES;
+    }
+    NSArray *saved = DPGet(window, &DPRadiusKey);
+    if (saved && [DPGet(window, &DPAppliedTargetKey) isEqual:@(target)] && [saved[1] doubleValue] == current) return NO;
+    if (current != target) {
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(window, @selector(_setCornerRadius:), target);
+        // macOS 26.7 has no _updateWindowCornerMask, so its older _cornerMaskChanged redraws the mask there.
+        SEL update = [window respondsToSelector:@selector(_updateWindowCornerMask)] ? @selector(_updateWindowCornerMask) : @selector(_cornerMaskChanged);
+        if ([window respondsToSelector:update]) ((void (*)(id, SEL))objc_msgSend)(window, update);
+        [window invalidateShadow];
+    }
+    // AppKit may store a sub-1 radius as 0, so record what it accepted.
+    DPOverride(window, &DPRadiusKey, @(dia), @(DPCornerRadius(window)));
+    DPSet(window, &DPAppliedTargetKey, @(target));
+    return YES;
 }
 
 static void DPRoundLayers(CALayer *layer, CGFloat growth) {
@@ -208,9 +228,24 @@ static void DPNavigationBar_layout(NSView *self, SEL _cmd) {
     if (container) DPRoundCornerControls(container);
 }
 
+static void DPRoundWindowViews(NSWindow *window);
+
+static void DPSyncWindowCorners(NSWindow *window) {
+    if (!DPIsKind(window, DPDiaWindow) || (!DPWindowCorners.on && !DPGet(window, &DPRadiusKey))) return;
+    if (!DPRoundWindow(window)) return;
+    DPRoundWindowViews(window);
+    DPEdgeToEdge.relayout();
+}
+
 static void DPWindow_becomeKey(NSWindow *self, SEL _cmd) {
     DPCallOriginal(DPWindow_becomeKey, self);
-    if (DPWindowCorners.on || DPGet(self, &DPRadiusKey)) DPRoundWindow(self);
+    DPSyncWindowCorners(self);
+}
+
+// Dia restores or opens background windows without making them key.
+static void DPWindow_orderWindow(NSWindow *self, SEL _cmd, NSWindowOrderingMode place, NSInteger other) {
+    DPCallOriginal(DPWindow_orderWindow, self, place, other);
+    if (place != NSWindowOut) DPSyncWindowCorners(self);
 }
 
 // Every layer in Dia pays for these hooks, so they wait until the tweak is first on.
@@ -223,24 +258,28 @@ static void DPHookLayers(void) {
     });
 }
 
+static void DPRoundWindowViews(NSWindow *window) {
+    Class floatingCls = objc_getClass(DPDiaFloatingSidebar), bgCls = objc_getClass(DPDiaWindowBackground);
+    DPFindView(window.contentView, ^BOOL(NSView *view) {
+        for (size_t i = 0; i < DPCornerBarCount; i++)
+            if (DPIsKind(view, DPCornerBars[i])) DPRoundCornerItems(view);
+        if (floatingCls && [view isKindOfClass:floatingCls]) {
+            if (DPWindowCorners.on || DPGet(view, &DPWatchedKey)) DPRoundFloatingSidebar(view);
+            view.needsLayout = YES;
+        }
+        if (bgCls && [view isKindOfClass:bgCls]) {
+            view.needsLayout = YES;
+            for (NSView *tile in view.subviews) tile.frame = tile.frame;
+        }
+        return NO;
+    });
+}
+
 static void DPApplyWindowCorners(DPPatch *patch) {
     if (patch->on) DPHookLayers();
-    Class floatingCls = objc_getClass(DPDiaFloatingSidebar), bgCls = objc_getClass(DPDiaWindowBackground);
     for (NSWindow *window in NSApp.windows) {
         if (DPIsKind(window, DPDiaWindow)) DPRoundWindow(window);
-        DPFindView(window.contentView, ^BOOL(NSView *view) {
-            for (size_t i = 0; i < DPCornerBarCount; i++)
-                if (DPIsKind(view, DPCornerBars[i])) DPRoundCornerItems(view);
-            if (floatingCls && [view isKindOfClass:floatingCls]) {
-                if (DPWindowCorners.on || DPGet(view, &DPWatchedKey)) DPRoundFloatingSidebar(view);
-                view.needsLayout = YES;
-            }
-            if (bgCls && [view isKindOfClass:bgCls]) {
-                view.needsLayout = YES;
-                for (NSView *tile in view.subviews) tile.frame = tile.frame;
-            }
-            return NO;
-        });
+        DPRoundWindowViews(window);
     }
     DPEdgeToEdge.relayout();
 }
@@ -248,9 +287,12 @@ static void DPApplyWindowCorners(DPPatch *patch) {
 static NSString *DPVerifyWindowCorners(DPPatch *patch) {
     for (NSWindow *window in NSApp.windows) {
         if (!DPIsKind(window, DPDiaWindow) || !window.isVisible || !DPCanRound(window)) continue;
-        CGFloat radius = DPCornerRadius(window);
-        if (radius != DPWindowTarget(window, DPDiaRadius(window, radius)))
-            return patch->on ? @"window corners aren't the chosen radius" : @"window corners keep the chosen radius";
+        CGFloat radius = DPCornerRadius(window), dia = DPDiaRadius(window, radius), target = DPWindowTarget(window, dia);
+        NSArray *saved = DPGet(window, &DPRadiusKey);
+        BOOL ok = patch->on && !DPInFullScreen(window)
+            ? (radius == target || (saved && [DPGet(window, &DPAppliedTargetKey) isEqual:@(target)] && [saved[1] doubleValue] == radius))
+            : (radius == target && !saved);
+        if (!ok) return patch->on ? @"window corners aren't the chosen radius" : @"window corners keep the chosen radius";
         NSString *pageProblem = DPVerifyWindowPageCorners(window);
         if (pageProblem) return pageProblem;
     }
@@ -314,6 +356,7 @@ static NSArray<NSView *> *DPWindowCornersRows(void) {
 
 static void DPInstallWindowCorners(void) {
     DPHook(DPDiaWindow, @selector(becomeKeyWindow), (IMP)DPWindow_becomeKey);
+    DPHook(DPDiaWindow, @selector(orderWindow:relativeTo:), (IMP)DPWindow_orderWindow);
     DPHook(DPDiaFloatingSidebar, @selector(layout), (IMP)DPFloatingSidebar_layout);
     DPHook(DPDiaWindowBackgroundTile, @selector(setFrame:), (IMP)DPBackgroundTile_setFrame);
     DPHook(DPDiaToolbar, @selector(layout), (IMP)DPNavigationBar_layout);

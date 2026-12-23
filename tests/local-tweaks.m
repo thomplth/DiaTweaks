@@ -120,6 +120,13 @@ static BOOL fileExistsUnder(NSString *folder, NSString *name) {
     return NO;
 }
 
+static NSString *extractedPath(NSString *identifier, NSString *name) {
+    NSString *folder = [DPLocalCacheFolder() stringByAppendingPathComponent:[@"extracted" stringByAppendingPathComponent:identifier]];
+    for (NSString *relative in [NSFileManager.defaultManager enumeratorAtPath:folder])
+        if ([relative.lastPathComponent isEqual:name]) return [folder stringByAppendingPathComponent:relative];
+    return nil;
+}
+
 static NSUInteger sectionIndex(DPPatch *patch) { return (NSUInteger)(patch->order >> 24); }
 
 static NSDictionary *stateItem(NSString *identifier) {
@@ -304,6 +311,224 @@ static NSString *const DPTraversalFixture =
     @"@@ -0,0 +1,2 @@\n"
     @"+#import \"StdPatch/StdPatch.h\"\n"
     @"+DP_PATCH(Evil) { .key = @\"evil\", .title = @\"Evil\", .detail = @\"\", .section = @\"Local\" };\n";
+
+static NSString *const DPDoublePatchFixture =
+    @"diff --git a/tweaks/DoubleSign/DoubleSign.m b/tweaks/DoubleSign/DoubleSign.m\n"
+    @"new file mode 100644\n"
+    @"index 0000000..4444444\n"
+    @"--- /dev/null\n"
+    @"+++ b/tweaks/DoubleSign/DoubleSign.m\n"
+    @"@@ -0,0 +1,15 @@\n"
+    @"+#import \"StdPatch/StdPatch.h\"\n"
+    @"+\n"
+    @"+static int counter;\n"
+    @"+static void DPTick(void) {\n"
+    @"+++counter;\n"
+    @"+--counter;\n"
+    @"+}\n"
+    @"+\n"
+    @"+DP_PATCH(DoubleSign) {\n"
+    @"+    .key = @\"doubleSign\",\n"
+    @"+    .title = @\"Double Sign\",\n"
+    @"+    .detail = @\"\",\n"
+    @"+    .section = @\"Local\",\n"
+    @"+    .install = DPTick,\n"
+    @"+};\n";
+
+static NSString *const DPTwoPatchFixture =
+    @"From bf5ebf4472bc71d8b79cb4b411f630f1bcf456e4 Mon Sep 17 00:00:00 2001\n"
+    @"From: x <x@x>\n"
+    @"Date: Tue, 22 Dec 2026 01:34:51 +0000\n"
+    @"Subject: [PATCH 1/2] Add the Two tweak\n"
+    @"\n"
+    @"New local tweak.\n"
+    @"---\n"
+    @" src/dylib/Patches/Two/Two.m | 8 ++++++++\n"
+    @" 1 file changed, 8 insertions(+)\n"
+    @" create mode 100644 src/dylib/Patches/Two/Two.m\n"
+    @"\n"
+    @"diff --git a/src/dylib/Patches/Two/Two.m b/src/dylib/Patches/Two/Two.m\n"
+    @"new file mode 100644\n"
+    @"index 0000000..647600a\n"
+    @"--- /dev/null\n"
+    @"+++ b/src/dylib/Patches/Two/Two.m\n"
+    @"@@ -0,0 +1,8 @@\n"
+    @"+#import \"StdPatch/StdPatch.h\"\n"
+    @"+\n"
+    @"+DP_PATCH(PatchTwo) {\n"
+    @"+    .key = @\"patchTwo\",\n"
+    @"+    .title = @\"Old title\",\n"
+    @"+    .detail = @\"\",\n"
+    @"+    .section = @\"Local\",\n"
+    @"+};\n"
+    @"-- \n"
+    @"2.43.0\n"
+    @"\n"
+    @"\n"
+    @"From e3aef19c2fd0196ca121237bcbd5a22204a6edb6 Mon Sep 17 00:00:00 2001\n"
+    @"From: x <x@x>\n"
+    @"Date: Tue, 22 Dec 2026 01:34:51 +0000\n"
+    @"Subject: [PATCH 2/2] Retitle the Two tweak\n"
+    @"\n"
+    @"+ keep this line out of the code\n"
+    @"Rename the title.\n"
+    @"---\n"
+    @" src/dylib/Patches/Two/Two.m | 2 +-\n"
+    @" 1 file changed, 1 insertion(+), 1 deletion(-)\n"
+    @"\n"
+    @"diff --git a/src/dylib/Patches/Two/Two.m b/src/dylib/Patches/Two/Two.m\n"
+    @"index 647600a..aee25e6 100644\n"
+    @"--- a/src/dylib/Patches/Two/Two.m\n"
+    @"+++ b/src/dylib/Patches/Two/Two.m\n"
+    @"@@ -2,7 +2,7 @@\n"
+    @" \n"
+    @" DP_PATCH(PatchTwo) {\n"
+    @"     .key = @\"patchTwo\",\n"
+    @"-    .title = @\"Old title\",\n"
+    @"+    .title = @\"New title\",\n"
+    @"     .detail = @\"\",\n"
+    @"     .section = @\"Local\",\n"
+    @" };\n"
+    @"-- \n"
+    @"2.43.0\n"
+    @"\n";
+
+static NSString *const DPBadTwoPatchFixture =
+    @"From bf5ebf4472bc71d8b79cb4b411f630f1bcf456e4 Mon Sep 17 00:00:00 2001\n"
+    @"From: x <x@x>\n"
+    @"Date: Tue, 22 Dec 2026 01:34:51 +0000\n"
+    @"Subject: [PATCH 1/2] Add the Two tweak\n"
+    @"\n"
+    @"New local tweak.\n"
+    @"---\n"
+    @" src/dylib/Patches/Two/Two.m | 8 ++++++++\n"
+    @" 1 file changed, 8 insertions(+)\n"
+    @" create mode 100644 src/dylib/Patches/Two/Two.m\n"
+    @"\n"
+    @"diff --git a/src/dylib/Patches/Two/Two.m b/src/dylib/Patches/Two/Two.m\n"
+    @"new file mode 100644\n"
+    @"index 0000000..647600a\n"
+    @"--- /dev/null\n"
+    @"+++ b/src/dylib/Patches/Two/Two.m\n"
+    @"@@ -0,0 +1,8 @@\n"
+    @"+#import \"StdPatch/StdPatch.h\"\n"
+    @"+\n"
+    @"+DP_PATCH(PatchTwo) {\n"
+    @"+    .key = @\"patchTwo\",\n"
+    @"+    .title = @\"Old title\",\n"
+    @"+    .detail = @\"\",\n"
+    @"+    .section = @\"Local\",\n"
+    @"+};\n"
+    @"-- \n"
+    @"2.43.0\n"
+    @"\n"
+    @"\n"
+    @"From e3aef19c2fd0196ca121237bcbd5a22204a6edb6 Mon Sep 17 00:00:00 2001\n"
+    @"From: x <x@x>\n"
+    @"Date: Tue, 22 Dec 2026 01:34:51 +0000\n"
+    @"Subject: [PATCH 2/2] Retitle the Two tweak\n"
+    @"\n"
+    @"+ keep this line out of the code\n"
+    @"Rename the title.\n"
+    @"---\n"
+    @" src/dylib/Patches/Two/Two.m | 2 +-\n"
+    @" 1 file changed, 1 insertion(+), 1 deletion(-)\n"
+    @"\n"
+    @"diff --git a/src/dylib/Patches/Two/Two.m b/src/dylib/Patches/Two/Two.m\n"
+    @"index 647600a..aee25e6 100644\n"
+    @"--- a/src/dylib/Patches/Two/Two.m\n"
+    @"+++ b/src/dylib/Patches/Two/Two.m\n"
+    @"@@ -2,7 +2,7 @@\n"
+    @" \n"
+    @" DP_PATCH(PatchTwo) {\n"
+    @"     .key = @\"patchTwo\",\n"
+    @"-    .title = @\"Old title\",\n"
+    @"+    .title = @\"New title\",\n"
+    @"     .detail = @\"edited\",\n"
+    @"     .section = @\"Local\",\n"
+    @" };\n"
+    @"-- \n"
+    @"2.43.0\n"
+    @"\n";
+
+static NSString *const DPTwoFilePatchFixture =
+    @"From c83c8212bfac59c5fe5eb0260b214c2723206517 Mon Sep 17 00:00:00 2001\n"
+    @"From: x <x@x>\n"
+    @"Date: Tue, 22 Dec 2026 01:34:54 +0000\n"
+    @"Subject: [PATCH 1/2] Add A and B\n"
+    @"\n"
+    @"---\n"
+    @" tweaks/A.m | 8 ++++++++\n"
+    @" tweaks/B.m | 8 ++++++++\n"
+    @" 2 files changed, 16 insertions(+)\n"
+    @" create mode 100644 tweaks/A.m\n"
+    @" create mode 100644 tweaks/B.m\n"
+    @"\n"
+    @"diff --git a/tweaks/A.m b/tweaks/A.m\n"
+    @"new file mode 100644\n"
+    @"index 0000000..1a7a4a1\n"
+    @"--- /dev/null\n"
+    @"+++ b/tweaks/A.m\n"
+    @"@@ -0,0 +1,8 @@\n"
+    @"+#import \"StdPatch/StdPatch.h\"\n"
+    @"+\n"
+    @"+DP_PATCH(RenamedC) {\n"
+    @"+    .key = @\"renamedC\",\n"
+    @"+    .title = @\"Renamed C\",\n"
+    @"+    .detail = @\"\",\n"
+    @"+    .section = @\"Local\",\n"
+    @"+};\n"
+    @"diff --git a/tweaks/B.m b/tweaks/B.m\n"
+    @"new file mode 100644\n"
+    @"index 0000000..df7fb0d\n"
+    @"--- /dev/null\n"
+    @"+++ b/tweaks/B.m\n"
+    @"@@ -0,0 +1,8 @@\n"
+    @"+#import \"StdPatch/StdPatch.h\"\n"
+    @"+\n"
+    @"+DP_PATCH(DeletedB) {\n"
+    @"+    .key = @\"deletedB\",\n"
+    @"+    .title = @\"Deleted B\",\n"
+    @"+    .detail = @\"\",\n"
+    @"+    .section = @\"Local\",\n"
+    @"+};\n"
+    @"-- \n"
+    @"2.43.0\n"
+    @"\n"
+    @"\n"
+    @"From fe153bdc5390956317584f601c8561d15d89c1dd Mon Sep 17 00:00:00 2001\n"
+    @"From: x <x@x>\n"
+    @"Date: Tue, 22 Dec 2026 01:34:54 +0000\n"
+    @"Subject: [PATCH 2/2] Delete B and rename A to C\n"
+    @"\n"
+    @"---\n"
+    @" tweaks/B.m          | 8 --------\n"
+    @" tweaks/{A.m => C.m} | 0\n"
+    @" 2 files changed, 8 deletions(-)\n"
+    @" delete mode 100644 tweaks/B.m\n"
+    @" rename tweaks/{A.m => C.m} (100%)\n"
+    @"\n"
+    @"diff --git a/tweaks/B.m b/tweaks/B.m\n"
+    @"deleted file mode 100644\n"
+    @"index df7fb0d..0000000\n"
+    @"--- a/tweaks/B.m\n"
+    @"+++ /dev/null\n"
+    @"@@ -1,8 +0,0 @@\n"
+    @"-#import \"StdPatch/StdPatch.h\"\n"
+    @"-\n"
+    @"-DP_PATCH(DeletedB) {\n"
+    @"-    .key = @\"deletedB\",\n"
+    @"-    .title = @\"Deleted B\",\n"
+    @"-    .detail = @\"\",\n"
+    @"-    .section = @\"Local\",\n"
+    @"-};\n"
+    @"diff --git a/tweaks/A.m b/tweaks/C.m\n"
+    @"similarity index 100%\n"
+    @"rename from tweaks/A.m\n"
+    @"rename to tweaks/C.m\n"
+    @"-- \n"
+    @"2.43.0\n"
+    @"\n";
 
 static NSString *const DPOldABISource =
     @"#import \"StdPatch/StdPatch.h\"\n"
@@ -509,6 +734,28 @@ int main(int argc, const char *argv[]) {
         expectEqual(stateItem(@"pr-354")[@"status"], @"failed", @"a patch to a built-in tweak fails");
         expect([stateItem(@"pr-354")[@"error"] containsString:@"Modifies built-in file EdgeToEdge.m"], @"it says which built-in file it changes");
 
+        writeFile([gLocal stringByAppendingPathComponent:@"pr-double.patch"], DPDoublePatchFixture);
+        writeFile([gLocal stringByAppendingPathComponent:@"pr-two.patch"], DPTwoPatchFixture);
+        writeFile([gLocal stringByAppendingPathComponent:@"pr-two-bad.patch"], DPBadTwoPatchFixture);
+        writeFile([gLocal stringByAppendingPathComponent:@"pr-four.patch"], DPTwoFilePatchFixture);
+        DPLocalReset();
+        DPLoadPatches();
+        NSString *doubleText = [NSString stringWithContentsOfFile:extractedPath(@"pr-double", @"DoubleSign.m")
+                                                        encoding:NSUTF8StringEncoding error:NULL];
+        expect([doubleText containsString:@"\n++counter;\n"] && [doubleText containsString:@"\n--counter;\n"],
+               @"a new file keeps lines starting with ++ and --");
+        expectEqual(stateItem(@"pr-double")[@"status"], @"loaded", @"a patch with ++ and -- code loads");
+        expect(![stateItem(@"pr-two")[@"status"] isEqual:@"failed"], @"a later commit in the same patch applies");
+        expectEqual([stateItem(@"pr-two")[@"patches"] firstObject][@"title"], @"New title", @"the later commit's title is recorded");
+        NSString *twoText = [NSString stringWithContentsOfFile:extractedPath(@"pr-two", @"Two.m")
+                                                      encoding:NSUTF8StringEncoding error:NULL];
+        expect(twoText.length && ![twoText containsString:@"keep this line"], @"the mail text between commits isn't taken for code");
+        expectEqual(stateItem(@"pr-two-bad")[@"status"], @"failed", @"a later commit that doesn't fit fails the patch");
+        expect([stateItem(@"pr-two-bad")[@"error"] containsString:@"is damaged"], @"it says the patch is damaged");
+        expect(extractedPath(@"pr-four", @"C.m") != nil, @"a rename leaves the renamed file");
+        expect(extractedPath(@"pr-four", @"A.m") == nil && extractedPath(@"pr-four", @"B.m") == nil, @"the old names aren't extracted");
+        expectEqual(stateItem(@"pr-four")[@"status"], @"loaded", @"the renamed tweak loads");
+
         writeFile([gLocal stringByAppendingPathComponent:@"Broken.m"], DPBrokenSource);
         writeFile([gLocal stringByAppendingPathComponent:@"Duplicate.m"], DPDuplicateSource);
         writeFile([gLocal stringByAppendingPathComponent:@"Cycle.m"], DPCycleSource);
@@ -522,6 +769,10 @@ int main(int argc, const char *argv[]) {
         writeFile([zipSource stringByAppendingPathComponent:@"Sneaky.m"], @"#import \"StdPatch/StdPatch.h\"\n");
         expect(symlink("/etc/passwd", [zipSource stringByAppendingPathComponent:@"link"].fileSystemRepresentation) == 0, @"the symlink fixture is made");
         expect(run(@[ @"/usr/bin/ditto", @"-c", @"-k", zipSource, [gLocal stringByAppendingPathComponent:@"Sneaky.zip"] ]) == 0, @"the symlink zip is made");
+        NSString *dotsZipSource = [gHome stringByAppendingPathComponent:@"dotszipsrc"];
+        writeFile([dotsZipSource stringByAppendingPathComponent:@"Dots/wait..what.m"], keyedSource(@"DotsTweak", @"dotsTweak"));
+        expect(run(@[ @"/usr/bin/ditto", @"-c", @"-k", dotsZipSource, [gLocal stringByAppendingPathComponent:@"Dots.zip"] ]) == 0,
+               @"the two-dot zip is made");
         DPLocalReset();
         DPLoadPatches();
         expectEqual(stateItem(@"Broken")[@"status"], @"failed", @"a syntax error fails the build");
@@ -536,6 +787,7 @@ int main(int argc, const char *argv[]) {
         expect(!fileExistsUnder(gHome, @"Evil.m"), @"nothing is written outside the build folder");
         expectEqual(stateItem(@"Sneaky")[@"status"], @"failed", @"a .zip with a symlink is refused");
         expect([stateItem(@"Sneaky")[@"error"] containsString:@"symbolic link"], @"it says the archive has a symlink");
+        expectEqual(stateItem(@"Dots")[@"status"], @"loaded", @"a .zip with two dots in a file name loads");
         expect(DPPatchNamed(@"hideToolbar") != NULL, @"the official tweak keeps its key");
         expectEqual(DPPatchNamed(@"hideToolbar")->title, @"Hide Toolbar", @"a duplicate key doesn't replace the official tweak");
         expect([stateItem(@"Duplicate")[@"error"] containsString:@"hideToolbar"], @"the duplicate key is reported");
@@ -955,6 +1207,10 @@ int main(int argc, const char *argv[]) {
         expectEqual(stateItem(@"QtnDylib")[@"status"], @"loaded", @"the healed prebuilt tweak loads");
         expect(DPPatchNamed(@"qtnSource") != NULL && DPPatchNamed(@"qtnZip") != NULL && DPPatchNamed(@"qtnDylib") != NULL,
                @"all three tweaks register in the patch table");
+        output = captured(^{ ok = DPLocalBuildMain(@[ @"diapatch", @"local", @"build", @"Nope" ]); });
+        expect(!ok && [output containsString:@"Nope"], @"building a local tweak that isn't there fails and names it");
+        output = captured(^{ ok = DPLocalBuildMain(@[ @"diapatch", @"local", @"build", @"QtnSource.m" ]); });
+        expect(ok && [output containsString:@"QtnSource"], @"building a local tweak by file name succeeds");
 
         NSString *otherDomain = [DPTestDomain() stringByAppendingString:@".other"];
         setenv("DIATWEAKS_DOMAIN", otherDomain.UTF8String, 1);

@@ -123,9 +123,11 @@ int DPLocalExec(NSArray<NSString *> *argv, NSString **output) {
     task.standardOutput = task.standardError = pipe;
     task.standardInput = NSFileHandle.fileHandleWithNullDevice;
     *output = nil;
+    dispatch_semaphore_t exited = dispatch_semaphore_create(0);
+    task.terminationHandler = ^(NSTask *_) { dispatch_semaphore_signal(exited); };
     if (![task launchAndReturnError:NULL]) return -1;
     NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
-    [task waitUntilExit];
+    dispatch_semaphore_wait(exited, DISPATCH_TIME_FOREVER);
     *output = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return task.terminationStatus;
 }
@@ -571,6 +573,10 @@ static void DPLocalPrune(NSArray<NSDictionary *> *items, NSArray<NSDictionary *>
     });
 }
 
+static BOOL DPLocalNamed(NSDictionary *item, NSArray<NSString *> *names) {
+    return !names.count || [names containsObject:item[@"id"]] || [names containsObject:[item[@"path"] lastPathComponent]];
+}
+
 BOOL DPLocalBuildAllForced(NSArray<NSString *> *names, BOOL force, NSString **report) {
     NSString *unreadable = DPLocalUnreadable();
     if (unreadable) {
@@ -583,7 +589,7 @@ BOOL DPLocalBuildAllForced(NSArray<NSString *> *names, BOOL force, NSString **re
     NSUInteger total = 0;
     NSMutableArray<NSDictionary *> *targets = [NSMutableArray new];
     for (NSDictionary *item in items) {
-        if (!names.count || [names containsObject:item[@"id"]]) {
+        if (DPLocalNamed(item, names)) {
             [targets addObject:item];
             continue;
         }
@@ -596,7 +602,7 @@ BOOL DPLocalBuildAllForced(NSArray<NSString *> *names, BOOL force, NSString **re
     NSMutableArray<NSString *> *lines = [NSMutableArray new];
     BOOL ok = YES;
     for (NSDictionary *item in items) {
-        if (names.count && ![names containsObject:item[@"id"]]) {
+        if (!DPLocalNamed(item, names)) {
             NSDictionary *saved = DPLocalSavedItem(item[@"id"]);
             if (saved) [state addObject:saved];
             continue;
@@ -605,6 +611,14 @@ BOOL DPLocalBuildAllForced(NSArray<NSString *> *names, BOOL force, NSString **re
         [state addObject:record];
         ok &= DPLocalStatusBuilt(DPLocalStatusOf(record));
         [lines addObject:DPLocalDescribe(record)];
+    }
+    for (NSString *name in names) {
+        BOOL found = NO;
+        for (NSDictionary *item in items)
+            if ([item[@"id"] isEqual:name] || [[item[@"path"] lastPathComponent] isEqual:name]) found = YES;
+        if (found) continue;
+        ok = NO;
+        [lines addObject:[NSString stringWithFormat:@"There’s no local tweak called “%@”. Run `diatweaks local` to see them.", name]];
     }
     if (!names.count) DPLocalPrune(items, state);
     DPLocalSaved = DPLocalUpdateState(state, DPLocalSaved);

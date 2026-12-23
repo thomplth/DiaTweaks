@@ -91,7 +91,7 @@ fn is_live_dia(env: &Env) -> bool {
     !dia::is_paused(&env.support) && dia::is_live(env)
 }
 
-fn needs_relaunch(
+pub fn needs_relaunch(
     manifest: &Manifest,
     index: usize,
     wanted_on: bool,

@@ -3,6 +3,7 @@
 #import "Patches/CommandBar/CommandBarOverlay.h"
 #import "StdPatch/Hook.m"
 #import "StdPatch/Views.m"
+#import "runloop.h"
 
 static int hookCalls;
 static void DPCountedHookClass(Class cls, SEL sel, IMP replacement) {
@@ -82,7 +83,7 @@ void DPOnLaunch(void (^block)(void)) { if (block) block(); }
 static void (^tidyReply)(NSArray *, NSString *);
 static NSUInteger tidyGroupsApplied;
 NSString *DPDomainKey(NSString *url) { return [NSURL URLWithString:url].host; }
-NSDictionary *DPTabPlaces(NSDictionary *urls) { return @{}; }
+NSDictionary *DPTabPlaces(id browser, NSDictionary *urls) { return @{}; }
 void DPOfferUndo(id delegate, id browser, NSArray *ids, NSDictionary *places) {}
 void DPRunOps(id delegate, id browser, NSArray *ops, BOOL (^willApply)(NSArray *), void (^done)(void)) { if (willApply(ops.firstObject[@"ids"])) tidyGroupsApplied++; done(); }
 void DPTidyAskModel(NSArray *tabs, void (^done)(NSArray *, NSString *)) { tidyReply = done; }
@@ -559,7 +560,7 @@ static NSString *worldOrder(void) {
 }
 
 static void drain(NSTimeInterval seconds) {
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+    DPDrainMainQueue(seconds);
 }
 
 static DPWorldTab *worldAdd(NSString *tabID, NSString *url) {

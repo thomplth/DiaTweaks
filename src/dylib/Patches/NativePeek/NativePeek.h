@@ -55,6 +55,7 @@ void DPPeekChatSyncAll(void);
 
 void DPPeekTrackPage(id page);
 NSArray *DPPeekKnownWebContents(void);
+id DPMakeTabPage(NSWindow *window, id source);
 id DPPeekWebContentsUnder(NSView *container);
 id DPPeekSourceWebContentsIn(NSWindow *window, NSView *excludingSubtree);
 void DPPeekRegisterNativePreload(BOOL (*isEnabled)(void), BOOL (*hasOpenNativePeek)(NSWindow *window));
