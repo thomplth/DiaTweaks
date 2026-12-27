@@ -431,6 +431,8 @@ static void TestDia162(NSWindow *window, _TtC6Window24PlatformWindowController *
 
     ((_TtC5TabUI29CoalescedTabContentController *)l->controller)->paneControllers = nil;
     CHECK([Verify(YES) isEqualToString:@"can't read a tab's panes"], "1.62 verify fails when a tab's panes can't be read");
+    ((_TtC5TabUI29CoalescedTabContentController *)l->controller)->paneControllers = @{};
+    CHECK(Verify(YES) == nil, "1.62 verifies with a blank tab that has no panes");
     ((_TtC5TabUI29CoalescedTabContentController *)l->controller)->paneControllers = @{ @0: [NSObject new] };
     CHECK([Verify(YES) isEqualToString:@"can't tell which tabs are pinned"], "1.62 verify fails when a pane's attributes are missing");
     ((_TtC5TabUI29CoalescedTabContentController *)l->controller)->paneControllers = @{ @0: NewPaneController162(NO) };

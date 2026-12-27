@@ -60,6 +60,12 @@ static NSArray *DPCombinedPanes(NSView *content) {
     return controllers;
 }
 
+static BOOL DPCanReadCombinedPanes(NSView *content) {
+    __attribute__((objc_precise_lifetime)) id controller = DPViewModelDelegate(content);
+    id panes = DPSwiftValue(controller, @"paneControllers");
+    return [panes isKindOfClass:NSDictionary.class] || [panes isKindOfClass:NSArray.class];
+}
+
 // Swift enum tags set top bits; only a web page's attributes pass.
 static id DPPaneAttributes(id controller) {
     void **slot = DPIvar(controller, "attributesController");
@@ -273,7 +279,7 @@ static NSString *DPVerifyPinnedSplitClose(DPPatch *patch) {
         __attribute__((objc_precise_lifetime)) id attributes = DPAttributes(content);
         if (attributes && !DPPinnedIvar(attributes)) return @"can't tell which tabs are pinned";
         NSArray *combined = DPCombinedPanes(content);
-        if (combined && !combined.count) return @"can't read a tab's panes";
+        if (combined && !DPCanReadCombinedPanes(content)) return @"can't read a tab's panes";
         for (id controller in combined) {
             if (!DPIvar(controller, "attributesController")) return @"can't tell which tabs are pinned";
             __attribute__((objc_precise_lifetime)) id paneAttributes = DPPaneAttributes(controller);
