@@ -7,6 +7,7 @@
 #import <sys/file.h>
 #import <sys/socket.h>
 #import <sys/stat.h>
+#import <sys/sysctl.h>
 #import <sys/un.h>
 #import <sys/wait.h>
 #import <unistd.h>
@@ -86,10 +87,6 @@ static NSString *persistSocketPath(NSString *home) {
     return strlen(fallback.fileSystemRepresentation) < sizeof((struct sockaddr_un *)NULL)->sun_path ? fallback : nil;
 }
 
-static NSString *persistPidPath(NSString *home) {
-    return [persistDir(home) stringByAppendingPathComponent:@"daemon.pid"];
-}
-
 static NSString *persistExtensionID(NSString *home) {
     NSString *path = [home stringByAppendingPathComponent:@"icloud-passwords-persist-extension.key"];
     NSString *saved = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
@@ -162,33 +159,43 @@ static int lockFile(NSString *path, BOOL nonBlocking) {
     return fd;
 }
 
-static BOOL daemonProcessAlive(pid_t pid) {
-    if (pid <= 1) return NO;
-    struct proc_bsdinfo info;
-    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info) return NO;
-    if (info.pbi_uid != getuid()) return NO;
-    char path[PROC_PIDPATHINFO_MAXSIZE];
-    if (proc_pidpath(pid, path, sizeof path) <= 0) return NO;
-    NSString *exe = @(path);
-#ifdef DP_PERSIST_TEST_HOOKS
-    if (gTestDaemonExecutable) return [exe isEqualToString:gTestDaemonExecutable] || [exe.lastPathComponent isEqualToString:gTestDaemonExecutable.lastPathComponent];
-#endif
-    return [exe.lastPathComponent isEqualToString:@"diapatch"];
+static NSArray<NSString *> *argumentsOf(pid_t pid) {
+    int query[] = { CTL_KERN, KERN_PROCARGS2, pid };
+    size_t size = 0;
+    if (sysctl(query, 3, NULL, &size, NULL, 0) != 0) return nil;
+    NSMutableData *data = [NSMutableData dataWithLength:size];
+    if (sysctl(query, 3, data.mutableBytes, &size, NULL, 0) != 0 || size <= sizeof(int)) return nil;
+    int count = *(const int *)data.bytes;
+    const char *at = (const char *)data.bytes + sizeof count, *end = (const char *)data.bytes + size;
+    at += strnlen(at, (size_t)(end - at));
+    while (at < end && !*at) at++;
+    NSMutableArray<NSString *> *arguments = [NSMutableArray new];
+    while (count-- > 0 && at < end) {
+        size_t length = strnlen(at, (size_t)(end - at));
+        [arguments addObject:[[NSString alloc] initWithBytes:at length:length encoding:NSUTF8StringEncoding] ?: @""];
+        at += length + 1;
+    }
+    return arguments;
+}
+
+// A daemon from an earlier install outlives its files and its executable, so only its arguments still tell whose it is.
+static NSArray<NSNumber *> *daemonsOf(NSString *home) {
+    NSString *executable = [home stringByAppendingPathComponent:@"bin/diapatch"];
+    int capacity = proc_listallpids(NULL, 0) + 64;
+    NSMutableData *pids = [NSMutableData dataWithLength:(NSUInteger)capacity * sizeof(pid_t)];
+    int count = proc_listallpids(pids.mutableBytes, (int)pids.length);
+    NSMutableArray<NSNumber *> *daemons = [NSMutableArray new];
+    for (int i = 0; i < count; i++) {
+        pid_t pid = ((const pid_t *)pids.bytes)[i];
+        if (pid > 1 && pid != getpid() && [argumentsOf(pid) isEqual:@[ executable, @"passwords-persist-daemon" ]]) [daemons addObject:@(pid)];
+    }
+    return daemons;
 }
 
 void DPStopPasswordsPersistDaemon(NSString *home) {
-    NSString *pidPath = persistPidPath(home);
-    NSString *raw = [NSString stringWithContentsOfFile:pidPath encoding:NSUTF8StringEncoding error:nil];
-    pid_t pid = raw ? (pid_t)raw.intValue : 0;
-    if (pid > 1 && daemonProcessAlive(pid)) {
-        kill(pid, SIGTERM);
-        for (int i = 0; i < 40; i++) {
-            if (kill(pid, 0) != 0 && errno == ESRCH) break;
-            usleep(50000);
-        }
-        if (kill(pid, 0) == 0) kill(pid, SIGKILL);
-    }
-    unlink(pidPath.fileSystemRepresentation);
+    for (NSNumber *daemon in daemonsOf(home)) kill(daemon.intValue, SIGTERM);
+    for (int i = 0; i < 40 && daemonsOf(home).count; i++) usleep(50000);
+    for (NSNumber *daemon in daemonsOf(home)) kill(daemon.intValue, SIGKILL);
     NSString *sock = persistSocketPath(home);
     if (sock) unlink(sock.fileSystemRepresentation);
 }
@@ -667,6 +674,11 @@ static int listenPersistSocket(NSString *path) {
     return fd;
 }
 
+static ino_t inodeAt(NSString *path) {
+    struct stat info;
+    return lstat(path.fileSystemRepresentation, &info) == 0 ? info.st_ino : 0;
+}
+
 int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
 #ifndef DP_PERSIST_TEST_HOOKS
     setsid();
@@ -692,9 +704,7 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
         return 1;
     }
 
-    NSString *pidPath = persistPidPath(home);
-    [[NSString stringWithFormat:@"%d\n", getpid()] writeToFile:pidPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    chmod(pidPath.fileSystemRepresentation, 0600);
+    ino_t boundSocket = inodeAt(sockPath);
 
     if (pipe(gSignalPipe) == 0) {
         setNonBlockingCloexec(gSignalPipe[0]);
@@ -744,6 +754,9 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
                 }
                 [clients removeObjectAtIndex:(NSUInteger)i];
             }
+
+            BOOL reachable = inodeAt(sockPath) == boundSocket;
+            if (!clients.count && !reachable) break;
 
             // Check idle exit condition: no clients and no paired helpers.
             BOOL anyActive = clients.count > 0;
@@ -897,8 +910,8 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
     for (DPPersistSlot *s in slots.allValues) [s stopHelper];
     [slots removeAllObjects];
     close(listener);
-    unlink(sockPath.fileSystemRepresentation);
-    unlink(pidPath.fileSystemRepresentation);
+    // An install starts the next daemon while this one waits out its idle time, and by then the path is that daemon's.
+    if (inodeAt(sockPath) == boundSocket) unlink(sockPath.fileSystemRepresentation);
     if (gSignalPipe[0] >= 0) {
         close(gSignalPipe[0]);
         gSignalPipe[0] = -1;

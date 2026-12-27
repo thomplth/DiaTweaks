@@ -109,11 +109,14 @@ static pid_t testStartFakeHelper(NSString *home, const int fds[3], const char *o
     return rc == 0 ? pid : 0;
 }
 
+static volatile BOOL gDaemonEnded;
+
 static void *daemonThreadMain(void *ctx) {
     NSDictionary *args = (__bridge_transfer NSDictionary *)ctx;
     @autoreleasepool {
         DPRunPasswordsPersistDaemon(args[@"home"], args[@"app"]);
     }
+    gDaemonEnded = YES;
     return NULL;
 }
 
@@ -127,8 +130,7 @@ static int connectWait(NSString *home) {
     return -1;
 }
 
-static void testDaemonSessionPersistence(void) {
-    NSString *home = makeTempDir();
+static void writeFakeHelper(NSString *home) {
     gFakeHelperScript = [home stringByAppendingPathComponent:@"fake_helper.py"];
     NSString *py =
         @"import os, sys, json, struct, select\n"
@@ -173,6 +175,11 @@ static void testDaemonSessionPersistence(void) {
         @"        pending_relogin = True\n"
         @"        send({'cmd': 99, 'armed': True})\n";
     NSCAssert([py writeToFile:gFakeHelperScript atomically:YES encoding:NSUTF8StringEncoding error:nil], @"write fake helper failed");
+}
+
+static void testDaemonSessionPersistence(void) {
+    NSString *home = makeTempDir();
+    writeFakeHelper(home);
 
     gTestStartHelper = testStartFakeHelper;
     gTestVerifyClient = testVerifyPeer;
@@ -280,6 +287,87 @@ static void testDaemonSessionPersistence(void) {
     [NSFileManager.defaultManager removeItemAtPath:home error:nil];
     gTestStartHelper = NULL;
     gTestVerifyClient = NULL;
+}
+
+static pthread_t startDaemon(NSString *home, int idleSeconds) {
+    gTestStartHelper = testStartFakeHelper;
+    gTestVerifyClient = testVerifyPeer;
+    gTestIdleShutdownSeconds = idleSeconds;
+    gAllowPeer = YES;
+    gDaemonEnded = NO;
+    pthread_t thread;
+    NSDictionary *args = @{ @"home" : home, @"app" : @"/Applications/Dia.app" };
+    NSCAssert(pthread_create(&thread, NULL, daemonThreadMain, (__bridge_retained void *)args) == 0, @"pthread_create failed");
+    return thread;
+}
+
+static BOOL daemonEndsWithin(double seconds) {
+    for (NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds]; !gDaemonEnded && deadline.timeIntervalSinceNow > 0;) usleep(20000);
+    return gDaemonEnded;
+}
+
+static void testRetiredDaemonLeavesItsSuccessorReachable(void) {
+    NSString *home = makeTempDir(), *sock = persistSocketPath(home);
+    pthread_t retired = startDaemon(home, 1);
+    int client = connectWait(home);
+    NSCAssert(client >= 0, @"the first daemon should answer");
+    int successor = listenPersistSocket(sock);
+    NSCAssert(successor >= 0, @"the successor should take the socket's place");
+    close(client);
+    NSCAssert(daemonEndsWithin(5), @"the retired daemon should end once nobody uses it");
+    pthread_join(retired, NULL);
+    int next = connectToDaemon(sock);
+    NSCAssert(next >= 0, @"Dia must still reach the new daemon after the old one has ended");
+    close(next);
+    close(successor);
+    [NSFileManager.defaultManager removeItemAtPath:home error:nil];
+}
+
+static void testUnreachableDaemonForgetsItsSession(void) {
+    NSString *home = makeTempDir();
+    writeFakeHelper(home);
+    pthread_t thread = startDaemon(home, 30);
+    int client = connectWait(home);
+    NSCAssert(writeFrame(client, @{ @"cmd" : @14, @"diaTweaksProfileId" : @"prof-a" }), @"hello");
+    pid_t helper = [readFrameWithTimeout(client, 2000)[@"capabilities"][@"helperPid"] intValue];
+    NSCAssert(helper > 0, @"expected a helper");
+    NSCAssert(writeFrame(client, @{ @"cmd" : @9001, @"diaTweaksSave" : @{ @"tid" : @"0x1234", @"encKey" : @[ @1, @2, @3, @4 ] } }), @"save");
+    NSCAssert(writeFrame(client, @{ @"cmd" : @4 }) && readFrameWithTimeout(client, 2000), @"the session should be saved");
+    unlink(persistSocketPath(home).fileSystemRepresentation);
+    usleep(1500000);
+    NSCAssert(!gDaemonEnded, @"a daemon Dia is still connected to must keep running");
+    close(client);
+    NSCAssert(daemonEndsWithin(5), @"a daemon nobody can reach again must not keep a session key");
+    pthread_join(thread, NULL);
+    NSCAssert(kill(helper, 0) != 0, @"its helper should end with it");
+    [NSFileManager.defaultManager removeItemAtPath:home error:nil];
+}
+
+static pid_t spawnNamed(NSString *executable, NSString *folder) {
+    [@"while :; do sleep 0.1; done" writeToFile:[folder stringByAppendingPathComponent:@"passwords-persist-daemon"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addchdir_np(&actions, folder.fileSystemRepresentation);
+    const char *argv[] = { executable.fileSystemRepresentation, "passwords-persist-daemon", NULL };
+    pid_t pid = 0;
+    NSCAssert(posix_spawn(&pid, "/bin/bash", &actions, NULL, (char *const *)argv, environ) == 0, @"couldn't start the stand-in");
+    posix_spawn_file_actions_destroy(&actions);
+    return pid;
+}
+
+static void testStoppingFindsEveryDaemonOfThisHome(void) {
+    NSString *home = makeTempDir(), *other = makeTempDir();
+    pid_t first = spawnNamed([home stringByAppendingPathComponent:@"bin/diapatch"], home);
+    pid_t second = spawnNamed([home stringByAppendingPathComponent:@"bin/diapatch"], home);
+    pid_t foreign = spawnNamed([other stringByAppendingPathComponent:@"bin/diapatch"], other);
+    usleep(300000);
+    DPStopPasswordsPersistDaemon(home);
+    BOOL stopped = waitpid(first, NULL, WNOHANG) == first && waitpid(second, NULL, WNOHANG) == second;
+    BOOL foreignRuns = waitpid(foreign, NULL, WNOHANG) == 0;
+    for (NSNumber *left in @[ @(first), @(second), @(foreign) ]) kill(left.intValue, SIGKILL);
+    NSCAssert(stopped, @"daemons whose files are gone must stop too");
+    NSCAssert(foreignRuns, @"a daemon of another DiaTweaks folder must keep running");
+    for (NSString *folder in @[ home, other ]) [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
 }
 
 static void testExtensionStagingAndOrigin(void) {
@@ -419,6 +507,9 @@ int main(void) {
         testPreludeJS();
         testExtensionStagingAndOrigin();
         testDaemonSessionPersistence();
+        testRetiredDaemonLeavesItsSuccessorReachable();
+        testUnreachableDaemonForgetsItsSession();
+        testStoppingFindsEveryDaemonOfThisHome();
         puts("passwords-persist: all tests passed");
     }
     return 0;
