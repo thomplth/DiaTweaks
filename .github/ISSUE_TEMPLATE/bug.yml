@@ -138,6 +138,7 @@ body:
         - Discard Inactive Tabs
         - Don’t open a new tab at launch
         - Don’t split tabs by dragging
+        - Search Sites with Tab
         - Hide Sidebar Footer
         - Decline App Connect Prompts
         - Reopen windows on their Spaces

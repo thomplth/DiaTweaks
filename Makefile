@@ -489,6 +489,15 @@ check-no-drag-to-split: build/no-drag-to-split
 check: check-no-drag-to-split
 .PHONY: check-no-drag-to-split
 
+build/site-search: tests/site-search.m $(wildcard src/dylib/Patches/SiteSearch/*.m src/dylib/Patches/SiteSearch/*.h src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
+
+check-site-search: build/site-search
+	$(call CLEAN_PLIST,com.diapatches.site-search.%s,build/site-search)
+
+check: check-site-search
+.PHONY: check-site-search
+
 build/pinned-tab-close-button: tests/pinned-tab-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabCloseButton.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
 

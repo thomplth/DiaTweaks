@@ -783,7 +783,8 @@ id DPWatchKeys(DPCommandBarOverlay *overlay) {
         }
         if (!escape && !close) return event;
         if (escape) {
-            if (DPBarText(overlay).hasMarkedText) return event;
+            NSResponder *typing = overlay.host.firstResponder;
+            if ([typing isKindOfClass:NSTextView.class] && ((NSTextView *)typing).hasMarkedText) return event;
             NSRect bar = [overlay.host convertRectToScreen:[overlay.panel convertRect:overlay.panel.bounds toView:nil]];
             for (NSWindow *child in overlay.host.childWindows)
                 if (child.visible && NSIntersectsRect(child.frame, bar)) return event;

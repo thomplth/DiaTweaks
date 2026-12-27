@@ -44,7 +44,7 @@ static BOOL DPCompacts(NSView *toolbar) {
     return DPHideCommandBarChat.on || DPCompactWithChat.on || DPChatLocked(toolbar);
 }
 
-static BOOL DPOnCommandBarSurface(NSView *view) {
+BOOL DPOnCommandBarSurface(NSView *view) {
     for (; view; view = view.superview)
         if ((DPIsKind(view, DPDiaPopover) && !DPIsFloatingChat(view)) || DPIsKind(view, DPDiaNewTabPage) || DPIsKind(view, "DPCommandBarOverlay")) return YES;
     return NO;
