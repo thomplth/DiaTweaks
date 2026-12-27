@@ -1,3 +1,4 @@
+#import "Patches/CommandBar/BarMotion.m"
 #import "Patches/SiteSearch/Bar.m"
 #import "Patches/SiteSearch/Catalog.m"
 #import "Patches/SiteSearch/Color.m"
@@ -85,6 +86,12 @@ static void checkSeveralShortcuts(void) {
     checkText("the first of several shortcuts works", DPSiteMatching(@"g").name, @"GitHub");
     checkText("the second of several shortcuts works", DPSiteMatching(@"gh").name, @"GitHub");
     check("several shortcuts are allowed", !DPSiteProblem(github));
+    github.shortcut = @"ｇ，ｇｈ、hub";
+    DPSaveSite(github);
+    checkText("a full-width comma separates shortcuts", DPSiteMatching(@"g").name, @"GitHub");
+    checkText("a Japanese comma separates shortcuts", DPSiteMatching(@"hub").name, @"GitHub");
+    github.shortcut = @"g, gh";
+    DPSaveSite(github);
     check("one shared shortcut out of several is a clash", DPSiteProblem(DPNewSite(@"Other", @"o,GH", @"https://other.com/?q=%s")) != nil);
     DPStartOver();
 }
@@ -176,17 +183,85 @@ static void checkColors(void) {
     checkText("YouTube keeps white on a slightly deeper red", DPHexOfColor(DPInkOn(DPFillOf(DPSiteMatching(@"yt").color))), @"#FFFFFF");
 }
 
-static DPSiteBar *DPBarSized(CGFloat height) {
-    DPSiteBar *bar = [[DPSiteBar alloc] initWithSite:DPSiteMatching(@"yt")];
+static void checkMonochrome(void) {
+    for (NSAppearanceName name in @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ])
+        [[NSAppearance appearanceNamed:name] performAsCurrentDrawingAppearance:^{
+            DPSiteBar *bar = [[DPSiteBar alloc] initWithSite:DPSiteMatching(@"gh")];
+            [bar updateLayer];
+            NSColor *fill = DPFillOf(bar.site.color);
+            check("Dia's bar can't show through a black or white brand", CGColorGetAlpha(bar.layer.backgroundColor) == 1);
+            check("a black or white brand's fill is solid", fill.alphaComponent == 1);
+            check("a black or white brand's label is readable", DPContrast(fill, DPInkOn(fill)) >= 4.5);
+        }];
+}
+
+static DPSiteBar *DPBarOfSite(DPSite *site, NSSize size) {
+    DPSiteBar *bar = [[DPSiteBar alloc] initWithSite:site];
     bar.rowMiddle = 30.5;
-    bar.frame = NSMakeRect(0, 0, 652, height);
+    bar.frame = (NSRect){NSZeroPoint, size};
     [bar layoutSubtreeIfNeeded];
     return bar;
 }
 
+static DPSiteBar *DPBarSized(CGFloat height) { return DPBarOfSite(DPSiteMatching(@"yt"), NSMakeSize(652, height)); }
+
 static NSRect DPSearchButtonFrame(DPSiteBar *bar) {
     for (NSView *view in bar.subviews) if ([view isKindOfClass:DPSitePill.class] && ((DPSitePill *)view).action) return view.frame;
     return NSZeroRect;
+}
+
+static DPSiteBar *DPEnteredBar(NSString *shortcut, NSAppearanceName appearance) {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(-3000, -3000, 700, 200) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    window.appearance = [NSAppearance appearanceNamed:appearance];
+    NSView *panel = [[NSView alloc] initWithFrame:NSMakeRect(20, 60, 652, 61)], *card = [[NSView alloc] initWithFrame:panel.bounds];
+    window.contentView.wantsLayer = panel.wantsLayer = card.wantsLayer = YES;
+    [window.contentView addSubview:panel];
+    [panel addSubview:card];
+    [window orderBack:nil];
+    [window displayIfNeeded];
+    DPSiteBar *bar = [[DPSiteBar alloc] initWithSite:DPSiteMatching(shortcut)];
+    bar.rowMiddle = 30.5;
+    bar.frame = card.bounds;
+    [card addSubview:bar];
+    [bar enter];
+    return bar;
+}
+
+static CALayer *DPGlowIn(NSWindow *window) {
+    for (CALayer *layer in window.contentView.layer.sublayers) if (layer.shadowOpacity == 1 && !layer.delegate) return layer;
+    return nil;
+}
+
+static CGFloat DPBrightness(CGColorRef color) { return [[NSColor colorWithCGColor:color] colorUsingColorSpace:NSColorSpace.genericGrayColorSpace].whiteComponent; }
+
+static void checkEntering(void) {
+    DPSiteBar *dark = DPEnteredBar(@"gh", NSAppearanceNameDarkAqua);
+    CABasicAnimation *flash = (CABasicAnimation *)[dark.layer animationForKey:@"dp.flash.backgroundColor"];
+    check("a dark bar doesn't flash white", flash && DPBrightness((__bridge CGColorRef)flash.fromValue) < 0.5);
+    check("a white brand glows white on a dark bar", DPBrightness(DPGlowIn(dark.window).shadowColor) > 0.5);
+    DPSiteBar *light = DPEnteredBar(@"yt", NSAppearanceNameAqua);
+    NSWindow *window = light.window;
+    check("a site glows as its bar opens", DPGlowIn(window) != nil);
+    [light removeFromSuperview];
+    check("the glow goes with the bar", !DPGlowIn(window));
+    DPSiteBar *left = DPEnteredBar(@"yt", NSAppearanceNameAqua);
+    window = left.window;
+    [left leaveBehind];
+    check("a bar that was left can't be used while it fades", !left.superview && !DPGlowIn(window));
+}
+
+static BOOL DPHasNegativeWidth(NSView *view) {
+    if (view.frame.size.width < 0) return YES;
+    for (NSView *sub in view.subviews) if (DPHasNegativeWidth(sub)) return YES;
+    return NO;
+}
+
+static void checkNarrowLayout(void) {
+    DPSite *wordy = DPNewSite(@"A Site With Quite a Long Name", @"long", @"https://example.com/?q=%s");
+    check("a long name leaves the field room to type", NSWidth(DPBarOfSite(wordy, NSMakeSize(420, 61)).field.frame) >= 120);
+    for (CGFloat width = 120; width <= 480; width += 10)
+        if (DPHasNegativeWidth(DPBarOfSite(wordy, NSMakeSize(width, 61)))) printf("FAIL: something is narrower than nothing in a %.0f pt bar\n", width), failures++;
 }
 
 static void checkLayout(void) {
@@ -219,7 +294,11 @@ int main(void) {
         checkCatalog();
         checkSuggestions();
         checkColors();
+        checkMonochrome();
+        [NSApplication sharedApplication];
+        checkEntering();
         checkLayout();
+        checkNarrowLayout();
         checkMatching();
         checkOwnSites();
         checkCatalogEdits();

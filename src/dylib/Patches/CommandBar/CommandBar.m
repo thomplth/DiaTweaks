@@ -5,7 +5,7 @@
 #import "Patches/CommandBar/Tabs.h"
 #import "Patches/CommandBar/AutoPip.h"
 #import "Patches/CommandBar/HideTab.h"
-#import "Patches/CommandBar/CommandBarOverlay.h"
+#import "Patches/CommandBar/BarMotion.h"
 #import "Patches/CompactCommandBar/CompactCommandBar.h"
 
 extern DPPatch DPCommandBar, DPCommandBarBlur, DPCommandBarDarken, DPCommandBarShadow, DPCommandBarInteractive, DPCommandBarKeepText;
@@ -528,6 +528,7 @@ id DPDismiss(DPCommandBarOverlay *overlay, BOOL closing) {
     if (openedID) DPNoteSpare(openedID, NO);
     DPStopWatching(overlay);
     if (openedID) DPShowTabRow(openedID, closing);
+    DPBarLeave(overlay);
     DPRemoveShade(overlay);
     if (openedID) DPStandInForTab(window, openedID);
     if (DPGet(window, &DPOverlayKey) == overlay) DPSet(window, &DPOverlayKey, nil);
@@ -968,6 +969,7 @@ static void DPPresentCommandBar(NSView *page, BOOL overBlank) {
         DPStopExpecting();
         return DPPresentWhenBuilt(page, overBlank, 8);
     }
+    DPBarAppear(overlay);
     if (overBlank) {
         [DPBlanks(window) removeObject:openedID];
         DPSet(page, &DPBlankKey, nil);
@@ -1241,9 +1243,9 @@ static BOOL DPToolbarShowing(NSWindow *window) {
     }) != nil;
 }
 
-static void DPRemoveAnimations(CALayer *layer) {
-    [layer removeAllAnimations];
-    for (CALayer *sublayer in layer.sublayers) DPRemoveAnimations(sublayer);
+static void DPRemoveDiaAnimations(CALayer *layer) {
+    for (NSString *key in layer.animationKeys) if (![key hasPrefix:@"dp."]) [layer removeAnimationForKey:key];
+    for (CALayer *sublayer in layer.sublayers) DPRemoveDiaAnimations(sublayer);
 }
 
 static void DPShowWhenBuilt(DPCommandBarOverlay *overlay) {
@@ -1257,7 +1259,8 @@ static void DPShowWhenBuilt(DPCommandBarOverlay *overlay) {
         CFTimeInterval now = CACurrentMediaTime();
         if (!(toolbar.alphaValue == 1 && now - overlay.sizedAt > 0.02) && now - opened < 0.5) return;
         [timer invalidate];
-        DPRemoveAnimations(overlay.panel.layer);
+        DPRemoveDiaAnimations(overlay.panel.layer);
+        DPBarAppear(overlay);
         overlay.alphaValue = overlay.shade.alphaValue = 1;
         DPFinishHandOver(overlay.host);
         DPDiaCaughtUp(overlay.host);
@@ -1285,7 +1288,8 @@ static void DPPopover_viewDidMoveToWindow(NSView *self, SEL _cmd) {
     BOOL inPlace = window && window == DPOpeningInPlace;
     if (!DPCommandBar.on || !window || (!inPlace && DPToolbarShowing(window)) || DPIsFloatingChat(self)) return;
     overlay = DPLiftBar(self, inPlace ? nil : DPValueForKey(DPScriptWindow(window), @"activeTab"), inPlace);
-    if (overlay && !inPlace) DPShowWhenBuilt(overlay);
+    if (inPlace) DPBarAppear(overlay);
+    else if (overlay) DPShowWhenBuilt(overlay);
 }
 
 static void DPPopover_layoutSubtreeIfNeeded(NSView *self, SEL _cmd) {
@@ -1296,7 +1300,7 @@ static void DPPopover_layoutSubtreeIfNeeded(NSView *self, SEL _cmd) {
     overlay.openingLayout = NO;
     DPLayoutWithoutAnimation(^{
         DPCallOriginal(DPPopover_layoutSubtreeIfNeeded, self);
-        DPRemoveAnimations(overlay.panel.layer);
+        DPRemoveDiaAnimations(overlay.panel.layer);
     });
 }
 

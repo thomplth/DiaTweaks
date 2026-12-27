@@ -1,4 +1,4 @@
-#import "Patches/CommandBar/CommandBarOverlay.h"
+#import "Patches/CommandBar/BarMotion.h"
 #import "Patches/CommandBar/Tabs.h"
 #import "Patches/CommandBar/HideTab.h"
 #import <objc/message.h>
@@ -138,6 +138,7 @@ BOOL DPParkSpare(DPCommandBarOverlay *overlay) {
     id scriptWindow = DPScriptWindow(window);
     if (!DPScriptTabIn(scriptWindow, tabID) || !DPScriptTabIn(scriptWindow, DPTabID(overlay.returnTab))) return NO;
     DPStopWatching(overlay);
+    DPBarLeave(overlay);
     DPRemoveShade(overlay);
     overlay.phase = DPOverlayParked;
     overlay.hidden = YES;
@@ -197,6 +198,7 @@ BOOL DPShowSpare(NSWindow *window) {
     overlay.hidden = NO;
     DPShowShade(overlay);
     overlay.needsLayout = YES;
+    DPBarAppear(overlay);
     DPFocusBar(overlay);
     overlay.keyMonitor = DPWatchKeys(overlay);
     DPStandInFor(window, tabID);

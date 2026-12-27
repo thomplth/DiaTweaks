@@ -28,12 +28,14 @@ static void DPReplaceText(NSTextView *text, NSString *string) {
 
 #pragma mark Searching a site
 
-static void DPRemoveSiteBar(NSTextView *text) {
+static DPSiteBar *DPLetGoOfSiteBar(NSTextView *text) {
     DPSiteBar *bar = DPSiteBarOver(text);
     DPSet(text, &DPSiteBarKey, nil);
     DPSet(text, &DPSubmittingKey, nil);
-    [bar removeFromSuperview];
+    return bar;
 }
+
+static void DPRemoveSiteBar(NSTextView *text) { [DPLetGoOfSiteBar(text) removeFromSuperview]; }
 
 static NSArray<NSString *> *DPSelectedSuggestion(NSTextView *text) {
     NSView *suggestions = DPCommandBarPart(DPAncestor(text, DPDiaCommandBar), DPDiaCommandBarSuggestions);
@@ -63,15 +65,18 @@ static void DPAfter(NSTimeInterval seconds, void (^work)(void)) {
 }
 
 static void DPAskAgain(NSTextView *text, DPSiteBar *bar) {
+    if (!bar || DPSiteBarOver(text) != bar) return;
+    if (!bar.window || bar.hiddenOrHasHiddenAncestor) return DPRemoveSiteBar(text);
+    BOOL typing = bar.window.firstResponder == text;
     DPReplaceText(text, @"");
-    [bar.window makeFirstResponder:bar.field];
+    if (typing) [bar.window makeFirstResponder:bar.field];
     DPSet(text, &DPSubmittingKey, nil);
 }
 
 // Return opens the suggestion Dia has selected, which trails what's in its field: pressed too early it opens an older
 // one, and pressed after the bar has closed it reaches the page.
 static void DPReturnOnceSuggested(NSTextView *text, DPSiteBar *bar, NSURL *url, NSTimeInterval left) {
-    if (!DPStillSubmitting(text, bar, url)) return;
+    if (!DPStillSubmitting(text, bar, url)) return DPAskAgain(text, bar);
     __weak NSTextView *weakText = text;
     __weak DPSiteBar *weakBar = bar;
     if (DPSuggestionOpens(DPSelectedSuggestion(text), url)) {
@@ -83,8 +88,8 @@ static void DPReturnOnceSuggested(NSTextView *text, DPSiteBar *bar, NSURL *url, 
 }
 
 static void DPSubmit(NSTextView *text, NSString *query) {
-    if (!text || DPGet(text, &DPSubmittingKey)) return;
     DPSiteBar *bar = DPSiteBarOver(text);
+    if (!bar || DPGet(text, &DPSubmittingKey)) return;
     NSURL *url = DPSiteSearchURL(bar.site, query);
     DPSet(text, &DPSubmittingKey, @YES);
     [text.window makeFirstResponder:text];
@@ -93,10 +98,10 @@ static void DPSubmit(NSTextView *text, NSString *query) {
 }
 
 static void DPGoBackToDia(NSTextView *text, NSString *typed) {
-    NSWindow *window = text.window;
-    DPRemoveSiteBar(text);
-    [window makeFirstResponder:text];
+    DPSiteBar *bar = DPLetGoOfSiteBar(text);
+    [text.window makeFirstResponder:text];
     DPReplaceText(text, typed);
+    [bar leaveBehind];
 }
 
 // Dia keeps a closed bar for the next time it opens, so a search left in it has to go when it's hidden or Dia takes its
@@ -125,7 +130,8 @@ static void DPSearchSite(NSTextView *text, DPSite *site) {
     bar.submit = ^(NSString *query) { DPSubmit(weakText, query); };
     bar.leave = ^{ DPGoBackToDia(weakText, typed); };
     bar.cancel = ^{
-        DPGoBackToDia(weakText, @"");
+        DPRemoveSiteBar(weakText);
+        [weakText.window makeFirstResponder:weakText];
         [weakText doCommandBySelector:@selector(cancelOperation:)];
     };
     DPSet(text, &DPSiteBarKey, bar);
@@ -133,6 +139,7 @@ static void DPSearchSite(NSTextView *text, DPSite *site) {
     DPReplaceText(text, @"");
     [text.window makeFirstResponder:bar.field];
     bar.windowUpdated = ^{ DPEndLeftSearch(weakText, weakBar); };
+    [bar enter];
 }
 
 #pragma mark The hint

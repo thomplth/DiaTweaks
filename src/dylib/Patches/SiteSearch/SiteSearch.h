@@ -14,6 +14,7 @@ extern DPPatch DPSiteSearch;
 
 NSString *DPHexOfColor(NSColor *color);
 CGFloat DPContrast(NSColor *a, NSColor *b);
+NSColor *DPSolid(NSColor *color);
 NSColor *DPFillOf(NSColor *color);  // The color as the background of a label.
 NSColor *DPInkOn(NSColor *color);
 
@@ -61,6 +62,8 @@ static const CGFloat DPBarIconMiddle = 30, DPBarTextLeft = 48, DPBarRightInset =
 @property (nonatomic, copy) void (^leave)(void);
 @property (nonatomic, copy) void (^cancel)(void);
 @property (nonatomic, copy) void (^windowUpdated)(void);
+- (void)enter;
+- (void)leaveBehind;  // Fades out over Dia's own bar, which already has the keyboard again.
 @end
 
 void DPInstallSiteField(void);

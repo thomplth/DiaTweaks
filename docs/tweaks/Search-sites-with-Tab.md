@@ -8,6 +8,8 @@ Searches a site straight from the command bar, like Arc. Type part of the site's
 
 Tab does what it always did when there's no hint.
 
+Pressing Tab dips the bar and sends a glow of the site's color outward, as in Arc. **Reduce Motion** in macOS's Accessibility settings turns that off, along with the fade when the bar opens and closes.
+
 ## Sites
 
 About 80 sites are built in. **Settings → Patches → Search Sites with Tab** lists them, and you can turn each one off or change its name, shortcut, search address and color there. **Reset** puts a changed one back.

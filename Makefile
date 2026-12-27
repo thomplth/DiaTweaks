@@ -69,6 +69,7 @@ S_VIEWS := $(call OBJSAN,src/dylib/StdPatch/Views.m)
 S_APP := $(call OBJSAN,src/dylib/StdPatch/App.m)
 S_MESSAGES := $(call OBJSAN,src/dylib/Commands/GroupTabs/Messages.m)
 S_BARTABS := $(call OBJSAN,src/dylib/Patches/CommandBar/Tabs.m)
+S_BARMOTION := $(call OBJSAN,src/dylib/Patches/CommandBar/BarMotion.m)
 CLEAN_PLIST = $(2) & pid=$$!; trap 's=$$?; for d in $(1); do case "$$d" in *%s*) d=$$(printf "$$d" "$$pid");; esac; defaults delete "$$d" 2>/dev/null; rm -f "$$HOME/Library/Preferences/$$d.plist"; done; exit $$s' EXIT; wait $$pid
 
 # The dylib only runs the diapatch it was built with.
@@ -325,12 +326,21 @@ build/launch-flags: tests/launch-flags.m src/dylib/StdPatch/Extensions.m $(LAUNC
 build/command-bar-swap: tests/command-bar-swap.m tests/runloop.h src/dylib/Patches/CommandBar/CommandBarSwap.m src/dylib/Patches/CommandBar/HideTabButton.m src/dylib/Patches/CommandBar/HideTabRows.m src/dylib/Patches/CommandBar/HideTabLayout.m src/dylib/Patches/CommandBar/HideTabParked.m src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ tests/command-bar-swap.m $(S_HOOK) $(S_VIEWS)
 
-build/command-bar-spare: tests/command-bar-spare.m tests/runloop.h src/dylib/Patches/CommandBar/CommandBarSpare.m src/dylib/Patches/CommandBar/CommandBarSpareMaker.m src/dylib/Patches/CommandBar/HideTab.m src/dylib/Patches/CommandBar/HideTabButton.m $(S_BARTABS) src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h src/dylib/Patches/CommandBar/Tabs.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/command-bar-spare.m $(S_BARTABS) $(S_HOOK) $(S_VIEWS)
+build/command-bar-spare: tests/command-bar-spare.m tests/runloop.h src/dylib/Patches/CommandBar/CommandBarSpare.m src/dylib/Patches/CommandBar/CommandBarSpareMaker.m src/dylib/Patches/CommandBar/HideTab.m src/dylib/Patches/CommandBar/HideTabButton.m $(S_BARTABS) src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h src/dylib/Patches/CommandBar/Tabs.h $(S_BARMOTION) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/command-bar-spare.m $(S_BARTABS) $(S_BARMOTION) $(S_HOOK) $(S_VIEWS)
+
+build/command-bar-motion: tests/command-bar-motion.m tests/runloop.h src/dylib/Patches/CommandBar/BarMotion.m src/dylib/Patches/CommandBar/BarMotion.h src/dylib/Patches/CommandBar/CommandBarOverlay.h $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) $(SANITIZE) -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/command-bar-motion.m $(S_VIEWS)
+
+check-command-bar-motion: build/command-bar-motion
+	build/command-bar-motion
+
+check: check-command-bar-motion
+.PHONY: check-command-bar-motion
 
 S_BARNAV := $(call OBJSAN,src/dylib/Patches/CommandBar/Navigation.m)
-build/command-bar-lifecycle: tests/command-bar-lifecycle.m src/dylib/StdPatch/Shortcut.m tests/runloop.h src/dylib/Patches/CommandBar/CommandBar.m $(S_BARTABS) $(S_BARNAV) src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h src/dylib/Patches/CommandBar/Tabs.h src/dylib/Patches/CommandBar/AutoPip.h src/dylib/Patches/CompactCommandBar/CompactCommandBar.h $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/command-bar-lifecycle.m src/dylib/StdPatch/Shortcut.m $(S_BARTABS) $(S_BARNAV) $(S_HOOK) $(S_VIEWS)
+build/command-bar-lifecycle: tests/command-bar-lifecycle.m src/dylib/StdPatch/Shortcut.m tests/runloop.h src/dylib/Patches/CommandBar/CommandBar.m $(S_BARTABS) $(S_BARNAV) src/dylib/Patches/CommandBar/CommandBarOverlay.h src/dylib/Patches/CommandBar/HideTab.h src/dylib/Patches/CommandBar/Tabs.h src/dylib/Patches/CommandBar/AutoPip.h src/dylib/Patches/CompactCommandBar/CompactCommandBar.h $(S_BARMOTION) $(S_HOOK) $(S_VIEWS) $(wildcard src/dylib/StdPatch/*.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ tests/command-bar-lifecycle.m src/dylib/StdPatch/Shortcut.m $(S_BARTABS) $(S_BARNAV) $(S_BARMOTION) $(S_HOOK) $(S_VIEWS)
 
 SIDEBAR_GRAIN_DIR := src/dylib/Patches/SidebarGrain
 SIDEBAR_GRAIN := $(call OBJ,$(addprefix $(SIDEBAR_GRAIN_DIR)/,GrainView.m GrainAppearance.m GrainMaterial.m TextureMaterial.m TexturePatterns.m GrainSettings.m GrainControls.m GrainHosts.m GrainMenu.m) \
@@ -489,8 +499,8 @@ check-no-drag-to-split: build/no-drag-to-split
 check: check-no-drag-to-split
 .PHONY: check-no-drag-to-split
 
-build/site-search: tests/site-search.m $(wildcard src/dylib/Patches/SiteSearch/*.m src/dylib/Patches/SiteSearch/*.h src/dylib/StdPatch/*.h) | build
-	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
+build/site-search: tests/site-search.m src/dylib/Patches/CommandBar/BarMotion.m src/dylib/Patches/CommandBar/BarMotion.h $(wildcard src/dylib/Patches/SiteSearch/*.m src/dylib/Patches/SiteSearch/*.h src/dylib/StdPatch/*.h) $(S_HOOK) $(S_VIEWS) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -framework QuartzCore -o $@ $< $(S_HOOK) $(S_VIEWS)
 
 check-site-search: build/site-search
 	$(call CLEAN_PLIST,com.diapatches.site-search.%s,build/site-search)
@@ -674,7 +684,7 @@ COMBINATORIAL := $(S_HOOK) $(S_VIEWS) $(S_APP) $(S_MESSAGES) $(S_BARTABS) $(S_BA
 	src/dylib/Patches/UnloadTab/UnloadTab.m src/dylib/Patches/UnloadTab/Pages.m src/dylib/Patches/UnloadTab/Recent.m \
 	src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m \
 	src/dylib/Patches/CollapsePinned/CollapsePinned.m src/dylib/Patches/CompactTabRows/CompactTabRows.m \
-	src/dylib/Patches/CommandBar/CommandBar.m src/dylib/Patches/CommandBar/AutoPip.m \
+	src/dylib/Patches/CommandBar/CommandBar.m src/dylib/Patches/CommandBar/BarMotion.m src/dylib/Patches/CommandBar/AutoPip.m \
 	src/dylib/Patches/CommandBar/HideTabLayout.m \
 	src/dylib/Patches/LittleDia/LinkMenu.m src/dylib/Patches/LittleDia/Options.m src/dylib/Patches/LittleDia/Launcher.m \
 	src/dylib/Patches/PinnedCmdClick/PinnedCmdClick.m \

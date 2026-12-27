@@ -58,7 +58,7 @@ static const CGFloat DPPillPadding = 8, DPButtonWidth = 100;
 - (void)layout {
     [super layout];
     NSSize label = _label.cell.cellSize, glyph = _glyph ? _glyph.fittingSize : NSZeroSize;
-    CGFloat gap = _glyph ? 4 : 0, width = MIN(ceil(label.width), NSWidth(self.bounds) - 2 * DPPillPadding - glyph.width - gap);
+    CGFloat gap = _glyph ? 4 : 0, width = MAX(0, MIN(ceil(label.width), NSWidth(self.bounds) - 2 * DPPillPadding - glyph.width - gap));
     CGFloat left = (NSWidth(self.bounds) - width - gap - glyph.width) / 2, middle = NSMidY(self.bounds);
     _label.frame = NSMakeRect(left, middle - label.height / 2, width, label.height);
     _glyph.frame = NSMakeRect(left + width + gap, middle - glyph.height / 2, glyph.width, glyph.height);

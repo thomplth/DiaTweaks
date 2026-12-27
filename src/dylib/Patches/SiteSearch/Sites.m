@@ -22,7 +22,7 @@ static NSString *const DPSitesKey = @"siteSearchSites";
 
 - (NSArray<NSString *> *)shortcuts {
     NSMutableArray<NSString *> *shortcuts = [NSMutableArray new];
-    for (NSString *part in [self.shortcut componentsSeparatedByString:@","]) {
+    for (NSString *part in [self.shortcut componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",，、"]]) {
         NSString *shortcut = [DPFolded(part) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (shortcut.length) [shortcuts addObject:shortcut];
     }

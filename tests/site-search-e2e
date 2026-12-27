@@ -90,10 +90,12 @@ start_dia() {
 drive() { "$dir/drive" "$(pgrep -f "$dia" | head -1)" "$@"; }
 failed=0
 expect() {
-    local got
-    got="$(cat "$dir/asked.log")"
+    local got tries
+    # A search takes longer than the driver's pauses when other jobs load this Mac, and one that must not happen needs time to.
+    if [[ -n "$2" ]]; then tries=30; else tries=4; fi
+    for ((; tries; tries--)); do got="$(cat "$dir/asked.log")"; [[ -z "$got" ]] || break; sleep 0.5; done
     : > "$dir/asked.log"
-    if [[ "$got" == "$2" ]]; then echo "ok: $1"; else echo "FAIL: $1: the site was asked for “$got”, not “$2”"; failed=1; fi
+    if [[ "$got" == "$2" ]]; then echo "ok: $1"; else echo "FAIL: $1: the site was asked for “${got}”, not “${2}”"; failed=1; fi
 }
 
 start_dia NO
@@ -108,6 +110,10 @@ drive "menu:New Tab" zqa tab delete tab "again" return
 expect "Delete brings back what was typed, ready for Tab again" "again"
 drive "menu:New Tab" zqa tab "again and more" return
 expect "a search that starts like an earlier one isn't taken for it" "again and more"
+drive "menu:New Tab" zqa tab "interrupted" return+delete
+expect "a key pressed right after Return stops the search" ""
+drive return
+expect "the search can be sent again after it was stopped" "interrupted"
 drive "menu:Open Command Bar" zqa tab "from the address" return
 expect "the bar over the current tab searches the site too" "from the address"
 exit "$failed"
