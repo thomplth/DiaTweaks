@@ -137,6 +137,7 @@ body:
         - Color New Tab Groups
         - Discard Inactive Tabs
         - Don’t open a new tab at launch
+        - Don’t split tabs by dragging
         - Hide Sidebar Footer
         - Decline App Connect Prompts
         - Reopen windows on their Spaces

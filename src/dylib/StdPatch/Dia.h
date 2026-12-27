@@ -44,6 +44,7 @@
 #define DPDiaPeekHostView160       "_TtC15TabPresentation12PeekHostView"
 #define DPDiaPeekViewController160 "_TtC15TabPresentation18PeekViewController"
 #define DPDiaSplitPane          "_TtC5ARCUI24SplitViewContentPaneView"
+#define DPDiaSplitDropHint      "_TtC7TabList20TabSplitDropHintView"
 #define DPDiaFloatingSidebar    "_TtC6Window28FloatingSidebarContainerView"
 #define DPDiaWindowBackgroundTile "_TtC15WindowTreatment24WindowBackgroundBaseView"
 #define DPDiaNewTabPage         "NewTabPage.NewTabPageContentView"

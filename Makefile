@@ -480,6 +480,15 @@ check-full-screen-in-place: build/full-screen-in-place
 check: check-full-screen-in-place
 .PHONY: check-full-screen-in-place
 
+build/no-drag-to-split: tests/no-drag-to-split.m src/dylib/Patches/NoDragToSplit/NoDragToSplit.m $(wildcard src/dylib/StdPatch/*.h src/dylib/Patches/Common/*.h) | build
+	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
+
+check-no-drag-to-split: build/no-drag-to-split
+	build/no-drag-to-split
+
+check: check-no-drag-to-split
+.PHONY: check-no-drag-to-split
+
 build/pinned-tab-close-button: tests/pinned-tab-close-button.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabCloseButton.m src/dylib/Patches/PinnedTabCloseButton/CloseStyle.m src/dylib/Patches/PinnedTabCloseButton/PinnedTabs.h src/dylib/StdPatch/Hook.m src/dylib/StdPatch/Views.m $(wildcard src/dylib/StdPatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/dylib -framework AppKit -o $@ $<
 

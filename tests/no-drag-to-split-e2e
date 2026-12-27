@@ -1,0 +1,123 @@
+#!/bin/bash
+# End-to-end test that holding a dragged sidebar tab over another tab reorders it instead of merging both into a split.
+#
+# Usage: tests/no-drag-to-split-e2e
+#
+# Runs only on the isolated Dia copy on the CI Mac, never on this Mac's Dia. It drags real tabs with the pointer, with the
+# tweak off (Dia merges them) and on (Dia must not), in three tabs it opens itself and closes again.
+#
+# Environment:
+#   DIATWEAKS_CI_HOST  host with the Dia copy set up by scripts/remote-test.sh (default: mbp-ci)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+host="${DIATWEAKS_CI_HOST:-mbp-ci}"
+remote="ci-work/diatweaks/no-drag-to-split"
+ssh -o BatchMode=yes "$host" "mkdir -p ~/$remote/src"
+git ls-files -z --cached --others --exclude-standard | rsync -az --from0 --files-from=- ./ "$host:~/$remote/src/"
+ssh -o BatchMode=yes "$host" "ci-lock run build --label 'diatweaks no drag to split build' -- bash -lc 'cd ~/$remote/src && make -j\$(sysctl -n hw.ncpu) build/diapatch build/DiaPatches.dylib >/dev/null && swiftc -O tests/no-drag-to-split-e2e.swift -o ../drag'"
+ssh -o BatchMode=yes "$host" "ci-lock run desktop --label 'diatweaks no drag to split e2e' -- bash -s" <<'REMOTE'
+set -euo pipefail
+dir="$HOME/ci-work/diatweaks/no-drag-to-split"
+support="$HOME/ci-work/diatweaks/support"
+app="$HOME/Applications/Dia.app"
+dia="$app/Contents/MacOS/Dia"
+[[ -x "$dia" ]] || { echo "FAIL: run scripts/remote-test.sh once to set up $app" >&2; exit 1; }
+nonce="s$(date +%s)"
+before="$(defaults read com.diapatches noDragToSplit 2>/dev/null || true)"
+devtools="$(defaults read com.diapatches devTools 2>/dev/null || true)"
+port=48123
+server=
+
+post() { osascript -l JavaScript -e "ObjC.import('Foundation'); \$.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately('$1', \$('$2'), \$(), true)" >/dev/null; }
+restore() {
+    case "$2" in
+        1) defaults write com.diapatches "$1" -bool YES ;;
+        0) defaults write com.diapatches "$1" -bool NO ;;
+        *) defaults delete com.diapatches "$1" 2>/dev/null || true ;;
+    esac
+}
+count_tabs() { osascript -e "tell application \"$app\" to count (tabs of window 1 whose URL contains \"$nonce\")" 2>/dev/null || echo 0; }
+close_tabs() {
+    pgrep -u "$(id -u)" -f "$dia" >/dev/null || return 0
+    for _ in $(seq 10); do
+        [[ "$(count_tabs)" != 0 ]] || break
+        osascript -e "tell application \"$app\" to close (first tab of window 1 whose URL contains \"$nonce\")" >/dev/null 2>&1 || true
+        sleep 0.5
+    done
+    # quit_dia kills Dia, which would reopen these tabs next time if it hadn't saved the window without them yet.
+    sleep 5
+}
+quit_dia() {
+    pkill -u "$(id -u)" -f "$dia" || return 0
+    for _ in $(seq 20); do pgrep -u "$(id -u)" -f "$dia" >/dev/null || return 0; sleep 0.5; done
+    pkill -9 -u "$(id -u)" -f "$dia" || true
+    sleep 1
+}
+cleanup() {
+    close_tabs
+    quit_dia
+    restore noDragToSplit "$before"
+    restore devTools "$devtools"
+    [[ -z "$server" ]] || kill "$server" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+python3 -I - "$port" >/dev/null 2>&1 <<'PY' &
+import http.server, sys
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = f"<title>{self.path.strip('/')}</title>".encode()
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *args): pass
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Page).serve_forever()
+PY
+server=$!
+
+quit_dia
+security unlock-keychain -p "$(cat "$support/keychain-password")" login.keychain-db
+export DIAPATCH_APP="$app" DIAPATCH_HOME="$support" DIAPATCH_CACHE="$HOME/ci-work/diatweaks/cache"
+export DIAPATCH_NO_AGENT=1 DIAPATCH_NO_RELAUNCH=1 DIAPATCH_KEYCHAIN_PASSWORD_FILE="$support/keychain-password"
+cp "$dir/src/build/diapatch" "$support/bin/.diapatch.$$"
+mv -f "$support/bin/.diapatch.$$" "$support/bin/diapatch"
+cp "$dir/src/build/DiaPatches.dylib" "$support/.DiaPatches.dylib.$$"
+mv -f "$support/.DiaPatches.dylib.$$" "$support/DiaPatches.dylib"
+"$support/bin/diapatch" build >/dev/null
+"$support/bin/diapatch" apply >/dev/null
+defaults write com.diapatches devTools -bool YES
+
+tabs_in_order() { osascript -e "tell application \"$app\" to get URL of tabs of window 1" | tr ',' '\n' | sed -n "s/.*$nonce-$1-//p" | tr -d '\n'; }
+
+# Prints the test's tabs in sidebar order before and after holding tab c over tab a and letting go.
+drag_with_tweak() {
+    defaults write com.diapatches noDragToSplit -bool "$1"
+    plutil -replace launching -bool NO "$support/safe-mode.plist" 2>/dev/null || true
+    open -a "$app"
+    for _ in $(seq 60); do osascript -e "tell application \"$app\" to count tabs of window 1" >/dev/null 2>&1 && break; sleep 0.5; done
+    sleep 3
+    for name in a b c; do
+        osascript -e "tell application \"$app\" to make new tab at end of tabs of window 1 with properties {URL:\"http://127.0.0.1:$port/$nonce-$1-$name\"}" >/dev/null
+        sleep 1
+    done
+    sleep 1
+    osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $(pgrep -f "$dia" | head -1)) to true"
+    sleep 1
+    post com.diapatches.dev.dump ""
+    sleep 1
+    order="$(tabs_in_order "$1")"
+    "$dir/drag" "$support/views.txt" "$nonce-$1-c" "$nonce-$1-a" "$dir/$1.png"
+    echo "$order $(tabs_in_order "$1")"
+    close_tabs
+    quit_dia
+}
+
+read -r stock_before stock_after <<< "$(drag_with_tweak NO)"
+read -r fixed_before fixed_after <<< "$(drag_with_tweak YES)"
+echo "tweak off: $stock_before -> $stock_after"
+echo "tweak on:  $fixed_before -> $fixed_after"
+[[ ${#stock_before} -eq 3 && ${#fixed_before} -eq 3 ]] || { echo "FAIL: the test's three tabs didn't open"; exit 1; }
+[[ ${#stock_after} -eq 2 ]] || { echo "FAIL: with the tweak off Dia didn't merge the tabs, so this test proves nothing"; exit 1; }
+[[ ${#fixed_after} -eq 3 ]] || { echo "FAIL: with the tweak on the drop still merged two tabs into a split"; exit 1; }
+[[ "$fixed_after" != "$fixed_before" ]] || { echo "FAIL: with the tweak on the drop didn't move the tab"; exit 1; }
+echo "ok: a tab held over another is moved, not merged"
+REMOTE
