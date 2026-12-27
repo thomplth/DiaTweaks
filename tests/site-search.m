@@ -168,6 +168,15 @@ static void checkSuggestions(void) {
     check("no suggestion is no match", !DPSuggestionOpens(@[], url));
     check("Japanese may show decoded", DPSuggestionOpens(@[ @"example.com/?q=猫" ], [NSURL URLWithString:@"https://example.com/?q=%E7%8C%AB"]));
     check("a percent sign in the search may show encoded", DPSuggestionOpens(@[ @"example.com/?q=50%25" ], [NSURL URLWithString:@"https://example.com/?q=50%25"]));
+    NSURL *question = [NSURL URLWithString:@"https://chatgpt.com/?q=please%20compare%20these%20two%20plans%20%26%20say%20which%20is%20cheaper%2C%20please%20compare%20them%20again"];
+    check("a long address matches the part Dia shows", DPSuggestionOpens(@[ @"https://chatgpt.com/?q=please compare these two plans %26 say which is cheaper%2C please compare the" ], question));
+    check("a long address matches when Dia cuts through an escaped character",
+          DPSuggestionOpens(@[ @"https://chatgpt.com/?q=please%20compare%20these%20two%20plans%20%26%20say%20which%20is%20cheaper%2C%" ], question));
+    NSString *cats = [@"" stringByPaddingToLength:300 withString:@"cat 🐈 " startingAtIndex:0], *shown = [@"https://chatgpt.com/?q=" stringByAppendingString:cats];
+    shown = [shown substringToIndex:[shown rangeOfComposedCharacterSequenceAtIndex:114].location];
+    check("emoji don't hide that an address was cut", DPSuggestionOpens(@[ shown ], DPSiteSearchURL(DPSiteMatching(@"gpt"), cats)));
+    check("an earlier chat that starts the same isn't this question", !DPSuggestionOpens(@[ @"ChatGPT", @"— chatgpt.com/?q=please%20compare%20these%20two%20plans%20&%20say%20which%20is%20cheaper,%20please%20" ], question));
+    check("a short address that starts the same isn't a cut one", !DPSuggestionOpens(@[ @"https://chatgpt.com/?q=please compare these" ], question));
     check("the front page matches with or without a slash", DPSuggestionOpens(@[ @"YouTube", @"— youtube.com/" ], [NSURL URLWithString:@"https://www.youtube.com"]));
 }
 
@@ -272,14 +281,39 @@ static void checkLayout(void) {
     check("the field reaches the edge of the regular bar", NSMaxX(regular.field.frame) == 638);
 }
 
+static NSArray<NSString *> *DPNamesInGroup(NSString *group) {
+    NSMutableArray<NSString *> *names = [NSMutableArray new];
+    for (DPSite *site in DPCatalogSites()) if ([site.group isEqual:group]) [names addObject:site.name];
+    return names;
+}
+
+static void checkAssistants(void) {
+    NSArray<NSString *> *assistants = DPNamesInGroup(@"AI");
+    for (NSString *name in @[ @"ChatGPT", @"Claude", @"Perplexity", @"Google AI Mode", @"Grok", @"Mistral", @"T3 Chat", @"Duck.ai" ])
+        if (![assistants containsObject:name]) printf("FAIL: %s isn't listed under AI\n", name.UTF8String), failures++;
+    checkText("typing duck still finds DuckDuckGo", DPSiteMatching(@"duck").name, @"DuckDuckGo");
+    checkText("an assistant is asked", DPSiteMatching(@"gpt").verb, @"Ask");
+    checkText("a site is searched", DPSiteMatching(@"yt").verb, @"Search");
+    DPSite *claude = DPSiteMatching(@"claude");
+    claude.shortcut = @"c";
+    DPSaveSite(claude);
+    checkText("an assistant with a changed shortcut is still asked", DPSiteMatching(@"c").verb, @"Ask");
+    DPStartOver();
+    DPSiteBar *bar = DPBarOfSite(DPSiteMatching(@"gpt"), NSMakeSize(652, 61));
+    checkText("an assistant's field asks for a question", bar.field.placeholderString, @"Ask…");
+    checkText("VoiceOver says who is asked", bar.field.accessibilityLabel, @"Ask ChatGPT");
+}
+
 static void checkCatalog(void) {
     NSCountedSet<NSString *> *identifiers = [NSCountedSet new], *shortcuts = [NSCountedSet new];
     for (DPSite *site in DPCatalogSites()) {
         [identifiers addObject:site.identifier];
-        [shortcuts addObject:site.shortcut];
         NSString *problem = DPSiteProblem(site);
         if (problem) printf("FAIL: %s: %s\n", site.name.UTF8String, problem.UTF8String), failures++;
-        if (![DPSiteMatching(site.shortcut).identifier isEqual:site.identifier]) printf("FAIL: “%s” doesn't find %s\n", site.shortcut.UTF8String, site.name.UTF8String), failures++;
+        for (NSString *shortcut in site.shortcuts) {
+            [shortcuts addObject:shortcut];
+            if (![DPSiteMatching(shortcut).identifier isEqual:site.identifier]) printf("FAIL: “%s” doesn't find %s\n", shortcut.UTF8String, site.name.UTF8String), failures++;
+        }
         if (![DPSiteMatching(site.name.lowercaseString).name isEqual:site.name] && ![site.name containsString:@" "])
             printf("FAIL: %s's name doesn't find it\n", site.name.UTF8String), failures++;
     }
@@ -300,6 +334,7 @@ int main(void) {
         checkLayout();
         checkNarrowLayout();
         checkMatching();
+        checkAssistants();
         checkOwnSites();
         checkCatalogEdits();
         checkSeveralShortcuts();

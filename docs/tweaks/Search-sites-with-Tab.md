@@ -10,6 +10,16 @@ Tab does what it always did when there's no hint.
 
 Pressing Tab dips the bar and sends a glow of the site's color outward, as in Arc. **Reduce Motion** in macOS's Accessibility settings turns that off, along with the fade when the bar opens and closes.
 
+## AI
+
+ChatGPT, Claude, Perplexity, Google AI Mode, Grok, Mistral, T3 Chat and Duck.ai are listed under **AI**. For these the bar says **Ask**, and Return opens a new chat with your prompt. What happens then is up to the service:
+
+- ChatGPT, Perplexity, Google AI Mode, Mistral and T3 Chat normally answer right away. ChatGPT may only fill in the prompt when you're signed in.
+- Claude and Duck.ai fill in the prompt, and you press Return once more.
+- Grok asks before it sends the prompt.
+
+Gemini, Copilot, DeepSeek, Kimi and Qwen aren't included, because they ignore a prompt in the address.
+
 ## Sites
 
 About 80 sites are built in. **Settings → Patches → Search Sites with Tab** lists them, and you can turn each one off or change its name, shortcut, search address and color there. **Reset** puts a changed one back.

@@ -110,6 +110,13 @@ drive "menu:New Tab" zqa tab delete tab "again" return
 expect "Delete brings back what was typed, ready for Tab again" "again"
 drive "menu:New Tab" zqa tab "again and more" return
 expect "a search that starts like an earlier one isn't taken for it" "again and more"
+question="猫🐈 $(printf 'please compare these two plans & say which is cheaper, %.0s' $(seq 4))"; question="${question%, }?"
+drive "menu:New Tab" zqa tab "$question" return
+expect "a prompt longer than Dia shows arrives whole" "$question"
+drive "menu:New Tab" zqa tab "$question" return
+expect "the same long prompt can be sent again" "$question"
+drive "menu:New Tab" zqa tab "$question Why" return
+expect "a long prompt that starts like an earlier one isn't taken for it" "$question Why"
 drive "menu:New Tab" zqa tab "interrupted" return+delete
 expect "a key pressed right after Return stops the search" ""
 drive return

@@ -20,6 +20,8 @@ static NSString *const DPSitesKey = @"siteSearchSites";
     return [host hasPrefix:@"www."] ? [host substringFromIndex:4] : host;
 }
 
+- (NSString *)verb { return [self.group isEqual:@"AI"] ? @"Ask" : @"Search"; }
+
 - (NSArray<NSString *> *)shortcuts {
     NSMutableArray<NSString *> *shortcuts = [NSMutableArray new];
     for (NSString *part in [self.shortcut componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",，、"]]) {

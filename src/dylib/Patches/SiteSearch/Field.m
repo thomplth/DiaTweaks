@@ -159,7 +159,7 @@ static void DPUpdateHint(NSTextView *text) {
         };
         DPSet(text, &DPHintKey, hint);
     }
-    hint.title = [@"Search " stringByAppendingString:site.name];
+    hint.title = [NSString stringWithFormat:@"%@ %@", site.verb, site.name];
     CGFloat typed = [text.string sizeWithAttributes:@{NSFontAttributeName: text.font ?: [NSFont systemFontOfSize:16]}].width;
     NSSize size = hint.fittedSize;
     size.width = MIN(size.width, NSWidth(container.frame) - typed - 24);

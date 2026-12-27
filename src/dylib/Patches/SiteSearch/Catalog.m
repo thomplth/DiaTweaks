@@ -2,7 +2,7 @@
 
 // Within a rank DPSiteMatching takes the first site, so each group runs from most to least used.
 static NSDictionary<NSString *, NSArray *> *DPCatalogGroups(NSArray<NSString *> **order) {
-    *order = @[ @"Popular", @"Search & AI", @"Video & Music", @"Social", @"Shopping", @"Developer", @"Work & Design", @"Reference & Travel" ];
+    *order = @[ @"Popular", @"AI", @"Search", @"Video & Music", @"Social", @"Shopping", @"Developer", @"Work & Design", @"Reference & Travel" ];
     return @{
         @"Popular" : @[
             @[ @"youtube", @"YouTube", @"yt", @"https://www.youtube.com/results?search_query=%s", @"#FF0000" ],
@@ -13,15 +13,23 @@ static NSDictionary<NSString *, NSArray *> *DPCatalogGroups(NSArray<NSString *> 
             @[ @"x", @"X", @"x", @"https://x.com/search?q=%s" ],
             @[ @"wikipedia", @"Wikipedia", @"w", @"https://en.wikipedia.org/w/index.php?search=%s" ],
             @[ @"amazon", @"Amazon", @"a", @"https://www.amazon.com/s?k=%s", @"#FF9900" ],
+        ],
+        // Gemini, Copilot, DeepSeek, Kimi and Qwen aren't here because they open an empty chat, whatever the address asks.
+        @"AI" : @[
             @[ @"chatgpt", @"ChatGPT", @"gpt", @"https://chatgpt.com/?q=%s", @"#10A37F" ],
             @[ @"claude", @"Claude", @"cl", @"https://claude.ai/new?q=%s", @"#D97757" ],
-        ],
-        @"Search & AI" : @[
             @[ @"perplexity", @"Perplexity", @"pp", @"https://www.perplexity.ai/search?q=%s", @"#20808D" ],
+            @[ @"google-ai-mode", @"Google AI Mode", @"ai", @"https://www.google.com/search?udm=50&q=%s", @"#4285F4" ],
+            @[ @"grok", @"Grok", @"grok", @"https://grok.com/?q=%s" ],
+            @[ @"mistral", @"Mistral", @"mis", @"https://chat.mistral.ai/chat?q=%s", @"#FA500F" ],
+            @[ @"t3-chat", @"T3 Chat", @"t3", @"https://t3.chat/new?q=%s", @"#A23B67" ],
+            @[ @"duck-ai", @"Duck.ai", @"dai", @"https://duck.ai/?ia=chat&q=%s", @"#DE5833" ],
+        ],
+        @"Search" : @[
             @[ @"google-images", @"Google Images", @"img", @"https://www.google.com/search?udm=2&q=%s", @"#4285F4" ],
             @[ @"google-news", @"Google News", @"news", @"https://news.google.com/search?q=%s", @"#4285F4" ],
             @[ @"google-scholar", @"Google Scholar", @"scholar", @"https://scholar.google.com/scholar?q=%s", @"#4285F4" ],
-            @[ @"duckduckgo", @"DuckDuckGo", @"ddg", @"https://duckduckgo.com/?q=%s", @"#DE5833" ],
+            @[ @"duckduckgo", @"DuckDuckGo", @"ddg, duck", @"https://duckduckgo.com/?q=%s", @"#DE5833" ],
             @[ @"kagi", @"Kagi", @"k", @"https://kagi.com/search?q=%s", @"#FFB319" ],
             @[ @"brave", @"Brave Search", @"brave", @"https://search.brave.com/search?q=%s", @"#FB542B" ],
             @[ @"bing", @"Bing", @"b", @"https://www.bing.com/search?q=%s", @"#008373" ],

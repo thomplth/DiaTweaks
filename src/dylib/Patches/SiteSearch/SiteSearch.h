@@ -9,6 +9,7 @@ extern DPPatch DPSiteSearch;
 @property (copy) NSString *hex;    // "#FF0000"; nil for a black and white brand, which follows light and dark mode.
 @property (copy) NSString *group;  // The heading of a catalog site in Settings; nil for one the user added.
 @property (readonly) NSString *host;
+@property (readonly) NSString *verb;  // "Ask" for an AI assistant, "Search" for the rest.
 @property (readonly) NSColor *color;
 @end
 

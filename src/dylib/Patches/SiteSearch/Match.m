@@ -69,8 +69,22 @@ static NSString *DPPlainAddress(NSString *text) {
     return DPBareAddress(text.stringByRemovingPercentEncoding ?: text);
 }
 
+static NSString *DPWithoutBrokenEscape(NSString *text) {
+    NSString *whole = text;
+    while (whole.length && !whole.stringByRemovingPercentEncoding) whole = [whole substringToIndex:whole.length - 1];
+    return whole;
+}
+
+// Dia shows only the first 100 characters of a suggestion. A page from the history can share those with this address, so
+// only the suggestion for the address as typed counts, which unlike the history's keeps its https://.
+static BOOL DPStartsAddress(NSString *text, NSURL *url) {
+    static const NSUInteger DPShownLength = 100;
+    if (text.length < DPShownLength || ![text hasPrefix:[url.scheme stringByAppendingString:@"://"]]) return NO;
+    return [DPPlainAddress(url.absoluteString) hasPrefix:DPPlainAddress(DPWithoutBrokenEscape(text))];
+}
+
 BOOL DPSuggestionOpens(NSArray<NSString *> *texts, NSURL *url) {
     NSString *wanted = DPPlainAddress(url.absoluteString);
-    for (NSString *text in texts) if ([DPPlainAddress(text) isEqual:wanted]) return YES;
+    for (NSString *text in texts) if ([DPPlainAddress(text) isEqual:wanted] || DPStartsAddress(text, url)) return YES;
     return NO;
 }

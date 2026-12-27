@@ -26,14 +26,14 @@ static const CGFloat DPChipHeight = 24, DPChipMaxWidth = 180, DPChipGap = 8, DPB
     _field.bordered = _field.drawsBackground = NO;
     _field.focusRingType = NSFocusRingTypeNone;
     _field.font = [NSFont systemFontOfSize:16];
-    _field.placeholderString = @"Search…";
-    _field.accessibilityLabel = [@"Search " stringByAppendingString:site.name];
+    _field.placeholderString = [site.verb stringByAppendingString:@"…"];
+    _field.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", site.verb, site.name];
     _field.cell.scrollable = YES;
     _field.delegate = self;
 
     _button = [DPSitePill new];
     _button.color = site.color;
-    _button.title = @"Search";
+    _button.title = site.verb;
     __weak DPSiteBar *weakSelf = self;
     _button.action = ^{ [weakSelf submitQuery]; };
 
