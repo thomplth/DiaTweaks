@@ -17,7 +17,7 @@
 
 static const uint32_t kMaxFrameBytes = 16 * 1024 * 1024;
 static const NSUInteger kMaxBufferBytes = 32 * 1024 * 1024;
-static const NSUInteger kMaxSlots = 16;
+enum { kMaxSlots = 16, kHandoverFiles = 3 + 2 * kMaxSlots };
 static const int kIdleShutdownSeconds = 30;
 static const int kCmdHello = 14;
 static const int kCmdPasswordsDisabled = 9;
@@ -26,9 +26,20 @@ static const int kCmdDiaTweaksSave = 9001;
 static const int kCmdDiaTweaksClear = 9002;
 static const char *const kApplePrimaryOrigin = "chrome-extension://pejdijmoenmkgeppbflobdenhhabjlaj/";
 
+static const int kHandoverSeconds = 5;
+static const char *const kHandsOver = "--hands-over";
+static const char *const kHandoverVariable = "DIAPATCH_RELAY_HANDOVER";
+
+typedef NS_ENUM(NSInteger, DPPeer) {
+    DPPeerStranger,
+    DPPeerOurs,
+    DPPeerSuccessor,  // The diapatch named by a newly installed Dia that the same identity signed.
+    DPPeerUnnamed,    // Started by the installed Dia, which doesn't vouch for it.
+};
+
 #ifdef DP_PERSIST_TEST_HOOKS
 typedef pid_t (*DPPersistStartHelperFn)(NSString *home, const int fds[3], const char *origin);
-typedef BOOL (*DPPersistVerifyClientFn)(pid_t peerPid, audit_token_t token, NSString *app);
+typedef DPPeer (*DPPersistVerifyClientFn)(pid_t peerPid, audit_token_t token, NSString *app);
 typedef BOOL (*DPPersistVerifyParentFn)(pid_t parentPid, NSString *app);
 static DPPersistStartHelperFn gTestStartHelper;
 static DPPersistVerifyClientFn gTestVerifyClient;
@@ -114,18 +125,20 @@ static void setNonBlockingCloexec(int fd) {
     fcntl(fd, F_SETFD, FD_CLOEXEC);
 }
 
-static BOOL verifyClientPeer(int clientFd, NSString *app) {
+static DPPeer peerOf(int clientFd, NSString *app, NSString *requirement) {
     audit_token_t token;
     pid_t peerPid = 0;
     socklen_t tokenLen = sizeof token, pidLen = sizeof peerPid;
     if (getsockopt(clientFd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &tokenLen) != 0
         || getsockopt(clientFd, SOL_LOCAL, LOCAL_PEERPID, &peerPid, &pidLen) != 0
         || peerPid <= 0)
-        return NO;
+        return DPPeerStranger;
 #ifdef DP_PERSIST_TEST_HOOKS
     if (gTestVerifyClient) return gTestVerifyClient(peerPid, token, app);
 #endif
-    return DPRunsThisDiapatch(token) && DPRunsPatchedDia(DPParentOf(peerPid), app);
+    if (!DPRunsPatchedDia(DPParentOf(peerPid), app)) return DPPeerStranger;
+    if (DPRunsThisDiapatch(token)) return DPPeerOurs;
+    return DPTokenRuns(token, DPDiapatchNamedBy(app, requirement)) ? DPPeerSuccessor : DPPeerUnnamed;
 }
 
 static BOOL verifyCallerIsPatchedDia(NSString *app) {
@@ -179,7 +192,7 @@ static NSArray<NSString *> *argumentsOf(pid_t pid) {
 }
 
 // A daemon from an earlier install outlives its files and its executable, so only its arguments still tell whose it is.
-static NSArray<NSNumber *> *daemonsOf(NSString *home) {
+static NSArray<NSNumber *> *daemonsOf(NSString *home, BOOL onlyOutdated) {
     NSString *executable = [home stringByAppendingPathComponent:@"bin/diapatch"];
     int capacity = proc_listallpids(NULL, 0) + 64;
     NSMutableData *pids = [NSMutableData dataWithLength:(NSUInteger)capacity * sizeof(pid_t)];
@@ -187,17 +200,50 @@ static NSArray<NSNumber *> *daemonsOf(NSString *home) {
     NSMutableArray<NSNumber *> *daemons = [NSMutableArray new];
     for (int i = 0; i < count; i++) {
         pid_t pid = ((const pid_t *)pids.bytes)[i];
-        if (pid > 1 && pid != getpid() && [argumentsOf(pid) isEqual:@[ executable, @"passwords-persist-daemon" ]]) [daemons addObject:@(pid)];
+        if (pid <= 1 || pid == getpid()) continue;
+        NSArray<NSString *> *arguments = argumentsOf(pid);
+        BOOL daemon = arguments.count >= 2 && [arguments[0] isEqual:executable] && [arguments[1] isEqual:@"passwords-persist-daemon"];
+        if (daemon && !(onlyOutdated && [arguments containsObject:@(kHandsOver)])) [daemons addObject:@(pid)];
     }
     return daemons;
 }
 
+static void stopDaemons(NSString *home, BOOL onlyOutdated) {
+    for (NSNumber *daemon in daemonsOf(home, onlyOutdated)) kill(daemon.intValue, SIGTERM);
+    for (int i = 0; i < 40 && daemonsOf(home, onlyOutdated).count; i++) usleep(50000);
+    for (NSNumber *daemon in daemonsOf(home, onlyOutdated)) kill(daemon.intValue, SIGKILL);
+}
+
+void DPStopOutdatedPasswordsPersistDaemon(NSString *home) { stopDaemons(home, YES); }
+
 void DPStopPasswordsPersistDaemon(NSString *home) {
-    for (NSNumber *daemon in daemonsOf(home)) kill(daemon.intValue, SIGTERM);
-    for (int i = 0; i < 40 && daemonsOf(home).count; i++) usleep(50000);
-    for (NSNumber *daemon in daemonsOf(home)) kill(daemon.intValue, SIGKILL);
+    stopDaemons(home, NO);
     NSString *sock = persistSocketPath(home);
     if (sock) unlink(sock.fileSystemRepresentation);
+}
+
+static pid_t spawnDaemon(NSString *home, NSString *app, int handover) {
+    NSString *exe = nil;
+#ifdef DP_PERSIST_TEST_HOOKS
+    exe = gTestDaemonExecutable;
+#endif
+    if (!exe) exe = NSBundle.mainBundle.executablePath;
+    if (!exe.length) return 0;
+    const char *argv[] = { exe.fileSystemRepresentation, "passwords-persist-daemon", kHandsOver, NULL };
+    NSMutableArray<NSString *> *overrides = [@[
+        [@"DIAPATCH_HOME=" stringByAppendingString:home],
+        [@"DIAPATCH_APP=" stringByAppendingString:app ?: @""],
+    ] mutableCopy];
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    for (int i = 0; i < 3; i++) posix_spawn_file_actions_addopen(&files, i, "/dev/null", i ? O_WRONLY : O_RDONLY, 0);
+    if (handover >= 0) {
+        posix_spawn_file_actions_addinherit_np(&files, handover);
+        [overrides addObject:[NSString stringWithFormat:@"%s=%d", kHandoverVariable, handover]];
+    }
+    pid_t pid = handover >= 0 ? DPSpawnDisclaimedPaused(argv, overrides, &files) : DPSpawnDisclaimed(argv, overrides, &files);
+    posix_spawn_file_actions_destroy(&files);
+    return pid;
 }
 
 static int ensureDaemonAndConnect(NSString *home, NSString *app) {
@@ -215,26 +261,7 @@ static int ensureDaemonAndConnect(NSString *home, NSString *app) {
         return fd;
     }
 
-    NSString *exe = nil;
-#ifdef DP_PERSIST_TEST_HOOKS
-    exe = gTestDaemonExecutable;
-#endif
-    if (!exe) exe = NSBundle.mainBundle.executablePath;
-    if (!exe.length) {
-        close(spawnLock);
-        return -1;
-    }
-
-    const char *argv[] = { exe.fileSystemRepresentation, "passwords-persist-daemon", NULL };
-    NSArray<NSString *> *overrides = @[
-        [@"DIAPATCH_HOME=" stringByAppendingString:home],
-        [@"DIAPATCH_APP=" stringByAppendingString:app ?: @""],
-    ];
-    posix_spawn_file_actions_t files;
-    posix_spawn_file_actions_init(&files);
-    for (int i = 0; i < 3; i++) posix_spawn_file_actions_addopen(&files, i, "/dev/null", i ? O_WRONLY : O_RDONLY, 0);
-    pid_t daemonPid = DPSpawnDisclaimed(argv, overrides, &files);
-    posix_spawn_file_actions_destroy(&files);
+    pid_t daemonPid = spawnDaemon(home, app, -1);
     if (daemonPid <= 0) {
         logPersist(home, @"couldn't spawn persistent relay daemon");
         close(spawnLock);
@@ -407,6 +434,11 @@ int DPRunPasswordsPersistClient(NSString *home, NSString *app, const char *origi
     }
     _capabilities = nil;
     [self wipeSession];
+}
+
+- (void)letGoOfHelper {
+    _helperPid = 0;
+    [self stopHelper];
 }
 
 - (void)dealloc {
@@ -674,6 +706,120 @@ static int listenPersistSocket(NSString *path) {
     return fd;
 }
 
+#pragma mark - Handing over to the next install
+
+static BOOL sendAll(int channel, NSData *payload, const int *fds, size_t count) {
+    uint32_t length = (uint32_t)payload.length;
+    char control[CMSG_SPACE(sizeof(int) * kHandoverFiles)] = { 0 };
+    struct iovec part = { &length, sizeof length };
+    struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = (socklen_t)CMSG_SPACE(sizeof(int) * count) };
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = (socklen_t)CMSG_LEN(sizeof(int) * count);
+    memcpy(CMSG_DATA(header), fds, sizeof(int) * count);
+    return sendmsg(channel, &message, 0) == sizeof length && writeAllBlocking(channel, payload.bytes, payload.length);
+}
+
+static NSMutableData *receiveAll(int channel, NSMutableArray<NSNumber *> *fds) {
+    uint32_t length = 0;
+    char control[CMSG_SPACE(sizeof(int) * kHandoverFiles)] = { 0 };
+    struct iovec part = { &length, sizeof length };
+    struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control };
+    if (recvmsg(channel, &message, MSG_WAITALL) != sizeof length) return nil;
+    for (struct cmsghdr *header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header)) {
+        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) continue;
+        size_t count = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (size_t i = 0; i < count; i++) {
+            int fd = -1;
+            memcpy(&fd, CMSG_DATA(header) + i * sizeof fd, sizeof fd);
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+            [fds addObject:@(fd)];
+        }
+    }
+    if (!length || length > kMaxBufferBytes) return nil;
+    NSMutableData *payload = [NSMutableData dataWithLength:length];
+    for (size_t got = 0; got < length;) {
+        ssize_t n = read(channel, (uint8_t *)payload.mutableBytes + got, length - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return nil;
+        got += (size_t)n;
+    }
+    return payload;
+}
+
+static void wipe(NSMutableData *data) { if (data.length) memset_s(data.mutableBytes, data.length, 0, data.length); }
+
+// Another program put at diapatch's path could keep the channel, start the real diapatch in its own place and pass a
+// check made while it runs. So the successor stays paused until the kernel confirms that it is the diapatch the newly
+// signed Dia names.
+static BOOL handOver(NSString *home, NSString *app, NSString *requirement, int listener, int lock, int client,
+                     NSDictionary<NSString *, DPPersistSlot *> *slots) {
+    int channel[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, channel) != 0) return NO;
+    for (int i = 0; i < 2; i++) {
+        fcntl(channel[i], F_SETFD, FD_CLOEXEC);
+        setsockopt(channel[i], SOL_SOCKET, SO_NOSIGPIPE, &(int){ 1 }, sizeof(int));
+        setsockopt(channel[i], SOL_SOCKET, SO_SNDTIMEO, &(struct timeval){ .tv_sec = kHandoverSeconds }, sizeof(struct timeval));
+        setsockopt(channel[i], SOL_SOCKET, SO_RCVTIMEO, &(struct timeval){ .tv_sec = kHandoverSeconds }, sizeof(struct timeval));
+    }
+    int fds[kHandoverFiles] = { listener, lock, client };
+    size_t count = 3;
+    NSMutableArray<NSDictionary *> *sessions = [NSMutableArray new];
+    NSMutableArray<DPPersistSlot *> *sent = [NSMutableArray new];
+    for (DPPersistSlot *slot in slots.allValues) {
+        if (!slot.hasSession || !slot.helperAlive || !slot.capabilities) continue;
+        [sent addObject:slot];
+        fds[count++] = slot.helperInFd;
+        fds[count++] = slot.helperOutFd;
+        [sessions addObject:@{
+            @"profile" : slot.profileId, @"helper" : @(slot.helperPid), @"capabilities" : slot.capabilities, @"resume" : slot.resumeDictionary,
+            @"toHelper" : [slot.helperOutBuf base64EncodedStringWithOptions:0], @"fromHelper" : [slot.helperInBuf base64EncodedStringWithOptions:0],
+        }];
+    }
+    NSMutableData *payload = [[NSJSONSerialization dataWithJSONObject:@{ @"requirement" : requirement, @"sessions" : sessions } options:0 error:nil] mutableCopy];
+    pid_t successor = payload ? spawnDaemon(home, app, channel[1]) : 0;
+    close(channel[1]);
+    char taken = 0;
+    BOOL done = successor > 0 && DPProcessRuns(successor, DPDiapatchNamedBy(app, requirement)) && kill(successor, SIGCONT) == 0
+        && sendAll(channel[0], payload, fds, count)
+        && read(channel[0], &taken, 1) == 1;
+    wipe(payload);
+    close(channel[0]);
+    if (done) for (DPPersistSlot *slot in sent) [slot letGoOfHelper];
+    if (!done && successor > 0) {
+        kill(successor, SIGKILL);
+        waitpid(successor, NULL, 0);
+    }
+    logPersist(home, done ? [NSString stringWithFormat:@"handed %lu sessions over to %d", sessions.count, successor] : @"couldn't hand over to the installed diapatch");
+    return done;
+}
+
+static BOOL takeOver(int channel, NSString **requirement, int *listener, int *lock, int *client, NSMutableDictionary<NSString *, DPPersistSlot *> *slots) {
+    NSMutableArray<NSNumber *> *fds = [NSMutableArray new];
+    NSMutableData *payload = receiveAll(channel, fds);
+    NSDictionary *state = payload ? [NSJSONSerialization JSONObjectWithData:payload options:0 error:nil] : nil;
+    if (payload) wipe(payload);
+    NSArray<NSDictionary *> *sessions = [state isKindOfClass:NSDictionary.class] ? state[@"sessions"] : nil;
+    if (![sessions isKindOfClass:NSArray.class] || fds.count != 3 + 2 * sessions.count) return NO;
+    *requirement = state[@"requirement"];
+    *listener = fds[0].intValue;
+    *lock = fds[1].intValue;
+    *client = fds[2].intValue;
+    [sessions enumerateObjectsUsingBlock:^(NSDictionary *session, NSUInteger i, BOOL *stop) {
+        DPPersistSlot *slot = [[DPPersistSlot alloc] initWithProfileId:session[@"profile"]];
+        slot.helperPid = [session[@"helper"] intValue];
+        slot.helperInFd = fds[3 + 2 * i].intValue;
+        slot.helperOutFd = fds[4 + 2 * i].intValue;
+        slot.capabilities = session[@"capabilities"];
+        slot.helperOutBuf = [[NSMutableData alloc] initWithBase64EncodedString:session[@"toHelper"] options:0];
+        slot.helperInBuf = [[NSMutableData alloc] initWithBase64EncodedString:session[@"fromHelper"] options:0];
+        [slot saveTid:session[@"resume"][@"tid"] encKey:session[@"resume"][@"encKey"]];
+        slots[slot.profileId] = slot;
+    }];
+    return write(channel, "", 1) == 1;
+}
+
 static ino_t inodeAt(NSString *path) {
     struct stat info;
     return lstat(path.fileSystemRepresentation, &info) == 0 ? info.st_ino : 0;
@@ -690,18 +836,32 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
     unsetenv("MACH_PORT_RENDEZVOUS_PEER_VALDATION");
 #endif
     if (!ensurePersistDir(home)) return 1;
-    int daemonLock = lockFile([persistDir(home) stringByAppendingPathComponent:@"daemon.lock"], YES);
-    if (daemonLock < 0) return 0; // Another daemon already holds the lock.
-
     NSString *sockPath = persistSocketPath(home);
-    if (!sockPath) {
-        close(daemonLock);
-        return 1;
-    }
-    int listener = listenPersistSocket(sockPath);
-    if (listener < 0) {
-        close(daemonLock);
-        return 1;
+    if (!sockPath) return 1;
+    int daemonLock = -1, listener = -1, successor = -1, refused = -1;
+    NSMutableArray<DPPersistClient *> *clients = [NSMutableArray array];
+    NSMutableDictionary<NSString *, DPPersistSlot *> *slots = [NSMutableDictionary dictionary];
+
+    NSString *requirement = nil;
+    const char *handover = getenv(kHandoverVariable);
+    if (handover) {
+        int channel = atoi(handover), first = -1;
+        unsetenv(kHandoverVariable);
+        fcntl(channel, F_SETFD, FD_CLOEXEC);
+        BOOL taken = takeOver(channel, &requirement, &listener, &daemonLock, &first, slots);
+        close(channel);
+        if (!taken) return 1;
+        setNonBlockingCloexec(first);
+        [clients addObject:[[DPPersistClient alloc] initWithFD:first]];
+    } else {
+        daemonLock = lockFile([persistDir(home) stringByAppendingPathComponent:@"daemon.lock"], YES);
+        if (daemonLock < 0) return 0; // Another daemon already holds the lock.
+        requirement = DPRequirementOf(app);
+        listener = listenPersistSocket(sockPath);
+        if (listener < 0) {
+            close(daemonLock);
+            return 1;
+        }
     }
 
     ino_t boundSocket = inodeAt(sockPath);
@@ -714,10 +874,8 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
         signal(SIGHUP, handleStopSignal);
     }
 
-    NSMutableArray<DPPersistClient *> *clients = [NSMutableArray array];
-    NSMutableDictionary<NSString *, DPPersistSlot *> *slots = [NSMutableDictionary dictionary];
     NSTimeInterval idleSince = 0;
-    BOOL stopping = NO;
+    BOOL stopping = NO, handedOver = NO;
 
     int idleLimit = kIdleShutdownSeconds;
 #ifdef DP_PERSIST_TEST_HOOKS
@@ -755,7 +913,7 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
                 [clients removeObjectAtIndex:(NSUInteger)i];
             }
 
-            BOOL reachable = inodeAt(sockPath) == boundSocket;
+            BOOL reachable = boundSocket && inodeAt(sockPath) == boundSocket;
             if (!clients.count && !reachable) break;
 
             // Check idle exit condition: no clients and no paired helpers.
@@ -820,7 +978,17 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
                 for (;;) {
                     int clientFd = accept(listener, NULL, NULL);
                     if (clientFd < 0) break;
-                    if (!verifyClientPeer(clientFd, app)) {
+                    DPPeer peer = peerOf(clientFd, app, requirement);
+                    if (peer == DPPeerSuccessor) {
+                        successor = clientFd;
+                        break;
+                    }
+                    if (peer == DPPeerUnnamed) {
+                        refused = clientFd;
+                        stopping = YES;
+                        break;
+                    }
+                    if (peer != DPPeerOurs) {
                         close(clientFd);
                         continue;
                     }
@@ -903,15 +1071,19 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
             }
 
             free(pfds);
+
+            if (successor >= 0) {
+                handedOver = handOver(home, app, requirement, listener, daemonLock, successor, slots);
+                stopping = YES;
+            }
         }
     }
 
-    for (DPPersistClient *c in clients) [c closeFD];
     for (DPPersistSlot *s in slots.allValues) [s stopHelper];
     [slots removeAllObjects];
     close(listener);
     // An install starts the next daemon while this one waits out its idle time, and by then the path is that daemon's.
-    if (inodeAt(sockPath) == boundSocket) unlink(sockPath.fileSystemRepresentation);
+    if (!handedOver && inodeAt(sockPath) == boundSocket) unlink(sockPath.fileSystemRepresentation);
     if (gSignalPipe[0] >= 0) {
         close(gSignalPipe[0]);
         gSignalPipe[0] = -1;
@@ -921,5 +1093,9 @@ int DPRunPasswordsPersistDaemon(NSString *home, NSString *app) {
         gSignalPipe[1] = -1;
     }
     close(daemonLock);
+    // Last, because a client that is turned away makes the extension connect once more, and only a new daemon can serve it.
+    if (refused >= 0) close(refused);
+    if (successor >= 0) close(successor);
+    for (DPPersistClient *c in clients) [c closeFD];
     return 0;
 }

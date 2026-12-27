@@ -129,6 +129,23 @@ else
   "$support/bin/diapatch" apply | grep -E "Dia Safe Storage" || true
 fi
 
+# Keep iCloud Passwords Signed In copies Apple's extension from a Dia profile, and the test Dia looks for one in $support.
+apple=pejdijmoenmkgeppbflobdenhhabjlaj
+extension="$support/Dia/User Data/Default/Extensions/$apple"
+if ! ls "$extension"/*/manifest.json >/dev/null 2>&1; then
+  crx="$(mktemp -d)"
+  curl -fsSL -m 60 -o "$crx/apple.crx" "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=143.0.0.0&acceptformat=crx3&x=id%3D$apple%26uc" || true
+  # unzip warns about the signature in front of a .crx's archive and exits with 1.
+  unzip -qo "$crx/apple.crx" -d "$crx/unpacked" 2>/dev/null || true
+  if version="$(plutil -extract version raw "$crx/unpacked/manifest.json" 2>/dev/null)"; then
+    mkdir -p "$extension"
+    mv "$crx/unpacked" "$extension/${version}_0"
+  else
+    echo "Couldn't download Apple's iCloud Passwords extension, so its tweak will report it missing." >&2
+  fi
+  rm -rf "$crx"
+fi
+
 rm -f "$report"
 DIAPATCH_TEST="$report" nohup "$dia" >/dev/null 2>&1 &
 test_pid=$!

@@ -384,6 +384,15 @@ check-passwords-persist: build/passwords-persist
 check: check-passwords-persist
 .PHONY: check-passwords-persist
 
+build/passwords-identity: tests/passwords-identity.m src/diapatch/PasswordsIdentity.m src/diapatch/PasswordsParts.h | build
+	clang $(CFLAGS) -Isrc/diapatch -framework Security -framework Foundation -o $@ $<
+
+check-passwords-identity: build/passwords-identity
+	build/passwords-identity
+
+check: check-passwords-identity
+.PHONY: check-passwords-identity
+
 build/diapatch-passkeys: tests/diapatch-passkeys.m src/diapatch/Disclaim.m src/diapatch/PasswordsLaunch.m src/diapatch/PasswordsHandoff.m src/diapatch/Passkeys.m $(wildcard src/diapatch/*.h) | build
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/diapatch -framework Foundation -framework CoreGraphics -framework Security -o $@ tests/diapatch-passkeys.m
 

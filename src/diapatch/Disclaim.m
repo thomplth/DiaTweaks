@@ -9,7 +9,7 @@ static BOOL overridden(const char *entry, const char *const *overrides, NSUInteg
     return NO;
 }
 
-pid_t DPSpawnDisclaimed(const char *const argv[], NSArray<NSString *> *overrides, const posix_spawn_file_actions_t *files) {
+static pid_t spawnDisclaimed(const char *const argv[], NSArray<NSString *> *overrides, const posix_spawn_file_actions_t *files, short flags) {
     size_t count = 0;
     while (environ[count]) count++;
     const char **envp = calloc(overrides.count + count + 1, sizeof *envp);
@@ -21,11 +21,19 @@ pid_t DPSpawnDisclaimed(const char *const argv[], NSArray<NSString *> *overrides
 
     posix_spawnattr_t attrs;
     posix_spawnattr_init(&attrs);
-    posix_spawnattr_setflags(&attrs, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    posix_spawnattr_setflags(&attrs, POSIX_SPAWN_CLOEXEC_DEFAULT | flags);
     responsibility_spawnattrs_setdisclaim(&attrs, 1);
     pid_t pid = 0;
     int status = posix_spawn(&pid, argv[0], files, &attrs, (char *const *)argv, (char *const *)envp);
     posix_spawnattr_destroy(&attrs);
     free(envp);
     return status == 0 ? pid : 0;
+}
+
+pid_t DPSpawnDisclaimed(const char *const argv[], NSArray<NSString *> *overrides, const posix_spawn_file_actions_t *files) {
+    return spawnDisclaimed(argv, overrides, files, 0);
+}
+
+pid_t DPSpawnDisclaimedPaused(const char *const argv[], NSArray<NSString *> *overrides, const posix_spawn_file_actions_t *files) {
+    return spawnDisclaimed(argv, overrides, files, POSIX_SPAWN_START_SUSPENDED);
 }

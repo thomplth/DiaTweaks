@@ -8,6 +8,7 @@
 #import "Quarantine.h"
 #import "Passkeys.h"
 #import "Passwords.h"
+#import "PasswordsParts.h"
 #import "PasswordsPersist.h"
 #import "TweakPrefs.h"
 #include <dlfcn.h>
@@ -436,6 +437,8 @@ static DPDiaBuildResult addLoadCommand(NSString *path, NSString *dylib) {
     return fail(@"cannot write %@: %s", path, strerror(error)), DiaBuildRetryable;
 }
 
+static NSData *cdhashOf(NSString *path);
+
 static BOOL configureInfo(NSString *app) {
     NSURL *url = [NSURL fileURLWithPath:[app stringByAppendingPathComponent:@"Contents/Info.plist"]];
     NSError *error;
@@ -443,6 +446,7 @@ static BOOL configureInfo(NSString *app) {
     if (!info) return fail(@"cannot read %@: %@", url.path, error.localizedDescription);
     info[@"SUEnableAutomaticChecks"] = info[@"SUAutomaticallyUpdate"] = @NO;
     info[@"DiaPatches"] = @YES;
+    info[DPDiapatchKey] = cdhashOf(inHome(@"bin/diapatch"));
     [info removeObjectForKey:@"SUFeedURL"];
     return [info writeToURL:url error:&error] || fail(@"cannot update %@: %@", url.path, error.localizedDescription);
 }
@@ -1001,9 +1005,9 @@ static void removeAgent(NSString *label) {
     removeTree(agentPlist(label));
 }
 
-static void removeRelay(void) {
-    DPStopPasswordsPersistDaemon(gHome);
-    for (NSString *name in @[ @"passwords-helper", @"passwords.sock", @"onepassword.sock", @"passwords-persist" ]) removeTree(inHome(name));
+static void removeOldRelay(void) {
+    DPStopOutdatedPasswordsPersistDaemon(gHome);
+    for (NSString *name in @[ @"passwords-helper", @"passwords.sock", @"onepassword.sock" ]) removeTree(inHome(name));
     if (env("DIAPATCH_HOME")) return;
     removeAgent(@"com.diapatches.passwords");
     removeTree(DPCopyFolder);
@@ -1053,7 +1057,7 @@ static BOOL applyTweaks(void) {
     if (!tag) return removeTree(gStagedTweaks);
     if (!repairQuarantine()) return NO;
     NSDictionary<NSString *, NSString *> *targets = tweaksTargets();
-    removeRelay();
+    removeOldRelay();
     BOOL ok = makeDir(inHome(@"bin")) && unquarantine(gStagedTweaks);
     NSString *started = [gStagedTweaks stringByAppendingPathComponent:@".applying"];
     NSMutableDictionary<NSString *, NSNumber *> *inodes = [NSMutableDictionary dictionary];
@@ -1293,7 +1297,7 @@ static BOOL install(BOOL relaunch) {
             return NO;
         }
     }
-    removeRelay();
+    removeOldRelay();
     DPForgetApp(gPristine);
     if (!build(gPristine)) return NO;
     adoptOptionalTweaks();
@@ -1528,7 +1532,9 @@ static BOOL uninstall(BOOL purgeFiles) {
     BOOL needRestore = !claimsOfficial(gApp);
     if (needRestore && !exists(gPristine)) return fail(@"no official Dia at %@; reinstall Dia from https://www.diabrowser.com", gPristine);
     removeAgent(kAgent);
-    removeRelay();
+    DPStopPasswordsPersistDaemon(gHome);
+    removeTree(inHome(@"passwords-persist"));
+    removeOldRelay();
     removePasswordsHost();
     if (!env("DIAPATCH_HOME") && !removeTree(DPCopyFolder)) return NO;
     NSString *signature = signatureOf(gApp);

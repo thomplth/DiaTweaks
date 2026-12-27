@@ -21,15 +21,13 @@ static NSData *cdhashOnDisk(NSString *path) {
     return cdhash;
 }
 
+int csops(pid_t pid, unsigned int operation, void *bytes, size_t size);
+
+// Asks the kernel, because Security reads the file at this process's path, which an install may have replaced.
 static NSData *cdhashOfSelf(void) {
-    SecCodeRef code = NULL;
-    SecStaticCodeRef staticCode = NULL;
-    NSData *cdhash = nil;
-    if (SecCodeCopySelf(kSecCSDefaultFlags, &code) == errSecSuccess && SecCodeCopyStaticCode(code, kSecCSDefaultFlags, &staticCode) == errSecSuccess)
-        cdhash = cdhashOf(staticCode);
-    if (staticCode) CFRelease(staticCode);
-    if (code) CFRelease(code);
-    return cdhash;
+    static const unsigned int kCopyCDHash = 5;
+    NSMutableData *cdhash = [NSMutableData dataWithLength:20];
+    return csops(getpid(), kCopyCDHash, cdhash.mutableBytes, cdhash.length) == 0 ? cdhash : nil;
 }
 
 static BOOL runs(NSDictionary *guest, NSData *cdhash) {
@@ -52,8 +50,45 @@ BOOL DPRunsPatchedDia(pid_t pid, NSString *app) {
     return runs(@{ (__bridge NSString *)kSecGuestAttributePid : @(pid) }, cdhashOnDisk(executableOf(app)));
 }
 
-BOOL DPRunsThisDiapatch(audit_token_t token) {
-    return runs(@{ (__bridge NSString *)kSecGuestAttributeAudit : [NSData dataWithBytes:&token length:sizeof token] }, cdhashOfSelf());
+BOOL DPTokenRuns(audit_token_t token, NSData *cdhash) {
+    return runs(@{ (__bridge NSString *)kSecGuestAttributeAudit : [NSData dataWithBytes:&token length:sizeof token] }, cdhash);
+}
+
+BOOL DPRunsThisDiapatch(audit_token_t token) { return DPTokenRuns(token, cdhashOfSelf()); }
+
+BOOL DPProcessRuns(pid_t pid, NSData *cdhash) {
+    return pid > 0 && runs(@{ (__bridge NSString *)kSecGuestAttributePid : @(pid) }, cdhash);
+}
+
+NSString *const DPDiapatchKey = @"DiaPatchesDiapatch";
+
+NSString *DPRequirementOf(NSString *app) {
+    SecStaticCodeRef code = NULL;
+    SecRequirementRef requirement = NULL;
+    CFStringRef text = NULL;
+    if (SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:executableOf(app)], kSecCSDefaultFlags, &code) == errSecSuccess
+        && SecStaticCodeCheckValidity(code, kSecCSDoNotValidateResources, NULL) == errSecSuccess
+        && SecCodeCopyDesignatedRequirement(code, kSecCSDefaultFlags, &requirement) == errSecSuccess)
+        SecRequirementCopyString(requirement, kSecCSDefaultFlags, &text);
+    if (requirement) CFRelease(requirement);
+    if (code) CFRelease(code);
+    return CFBridgingRelease(text);
+}
+
+NSData *DPDiapatchNamedBy(NSString *app, NSString *requirement) {
+    SecStaticCodeRef code = NULL;
+    SecRequirementRef required = NULL;
+    CFDictionaryRef info = NULL;
+    id named = nil;
+    if (requirement && SecRequirementCreateWithString((__bridge CFStringRef)requirement, kSecCSDefaultFlags, &required) == errSecSuccess
+        && SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:executableOf(app)], kSecCSDefaultFlags, &code) == errSecSuccess
+        && SecStaticCodeCheckValidity(code, kSecCSDoNotValidateResources, required) == errSecSuccess
+        && SecCodeCopySigningInformation(code, kSecCSDefaultFlags, &info) == errSecSuccess)
+        named = ((__bridge NSDictionary *)info)[(__bridge NSString *)kSecCodeInfoPList][DPDiapatchKey];
+    if (info) CFRelease(info);
+    if (required) CFRelease(required);
+    if (code) CFRelease(code);
+    return [named isKindOfClass:NSData.class] && [named length] == 20 ? named : nil;
 }
 
 pid_t DPParentOf(pid_t pid) {

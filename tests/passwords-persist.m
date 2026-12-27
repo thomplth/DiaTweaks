@@ -38,6 +38,17 @@ pid_t DPStartHelperThroughOriginal(NSString *home, NSString *helper, BOOL checks
 pid_t DPStartHelperThroughOriginalWithFDs(NSString *home, NSString *helper, BOOL checksBrowser, const int fds[3], int argc, const char *argv[]) { return 0; }
 BOOL DPRunsPatchedDia(pid_t pid, NSString *app) { return NO; }
 BOOL DPRunsThisDiapatch(audit_token_t token) { return NO; }
+static BOOL gSuccessorIsGenuine = YES;
+NSString *DPRequirementOf(NSString *app) { return @"requirement"; }
+NSData *DPDiapatchNamedBy(NSString *app, NSString *requirement) { return [NSData dataWithBytes:"named" length:5]; }
+BOOL DPTokenRuns(audit_token_t token, NSData *cdhash) { return NO; }
+static NSString *gStartedMarker;
+static BOOL gRanBeforeCheck;
+BOOL DPProcessRuns(pid_t pid, NSData *cdhash) {
+    usleep(300000);
+    gRanBeforeCheck = [NSFileManager.defaultManager fileExistsAtPath:gStartedMarker];
+    return gSuccessorIsGenuine;
+}
 pid_t DPParentOf(pid_t pid) { return getppid(); }
 
 #define DP_PERSIST_TEST_HOOKS
@@ -86,13 +97,13 @@ static NSDictionary *readFrameWithTimeout(int fd, int timeoutMs) {
 
 // Fake Apple helper script written to a temp path, communicates using 4-byte-LE native messaging frames.
 static NSString *gFakeHelperScript;
-static BOOL gAllowPeer = YES;
+static DPPeer gPeer = DPPeerOurs;
 
-static BOOL testVerifyPeer(pid_t peerPid, audit_token_t token, NSString *app) {
+static DPPeer testVerifyPeer(pid_t peerPid, audit_token_t token, NSString *app) {
     (void)peerPid;
     (void)token;
     (void)app;
-    return gAllowPeer;
+    return gPeer;
 }
 
 static pid_t testStartFakeHelper(NSString *home, const int fds[3], const char *origin) {
@@ -184,19 +195,19 @@ static void testDaemonSessionPersistence(void) {
     gTestStartHelper = testStartFakeHelper;
     gTestVerifyClient = testVerifyPeer;
     gTestIdleShutdownSeconds = 30;
-    gAllowPeer = YES;
+    gPeer = DPPeerOurs;
 
     pthread_t thread;
     NSDictionary *args = @{ @"home" : home, @"app" : @"/Applications/Dia.app" };
     NSCAssert(pthread_create(&thread, NULL, daemonThreadMain, (__bridge_retained void *)args) == 0, @"pthread_create failed");
 
     // 1. Peer verification rejection closes connection immediately
-    gAllowPeer = NO;
+    gPeer = DPPeerStranger;
     int rejected = connectWait(home);
     NSCAssert(rejected >= 0, @"should connect to socket before rejection");
     NSCAssert(readFrameWithTimeout(rejected, 1000) == nil, @"rejected peer should see EOF");
     close(rejected);
-    gAllowPeer = YES;
+    gPeer = DPPeerOurs;
 
     // 2. First connection for profile A pairs and saves session key in RAM
     int c1 = connectWait(home);
@@ -293,7 +304,7 @@ static pthread_t startDaemon(NSString *home, int idleSeconds) {
     gTestStartHelper = testStartFakeHelper;
     gTestVerifyClient = testVerifyPeer;
     gTestIdleShutdownSeconds = idleSeconds;
-    gAllowPeer = YES;
+    gPeer = DPPeerOurs;
     gDaemonEnded = NO;
     pthread_t thread;
     NSDictionary *args = @{ @"home" : home, @"app" : @"/Applications/Dia.app" };
@@ -343,12 +354,95 @@ static void testUnreachableDaemonForgetsItsSession(void) {
     [NSFileManager.defaultManager removeItemAtPath:home error:nil];
 }
 
-static pid_t spawnNamed(NSString *executable, NSString *folder) {
+static int pairedClient(NSString *home, NSString *profile, pid_t *helper) {
+    int client = connectWait(home);
+    NSCAssert(writeFrame(client, @{ @"cmd" : @14, @"diaTweaksProfileId" : profile }), @"hello");
+    *helper = [readFrameWithTimeout(client, 2000)[@"capabilities"][@"helperPid"] intValue];
+    NSCAssert(*helper > 0, @"expected a helper");
+    NSCAssert(writeFrame(client, @{ @"cmd" : @9001, @"diaTweaksSave" : @{ @"tid" : @"0x1234", @"encKey" : @[ @1, @-2, @3, @4 ] } }), @"save");
+    NSCAssert(writeFrame(client, @{ @"cmd" : @4 }) && readFrameWithTimeout(client, 2000), @"the session should be saved");
+    return client;
+}
+
+static void testInstalledSuccessorTakesOverThePairing(void) {
+    NSString *home = makeTempDir();
+    writeFakeHelper(home);
+    pthread_t outgoing = startDaemon(home, 30);
+    pid_t helper = 0, otherHelper = 0;
+    close(pairedClient(home, @"prof-a", &helper));
+    close(pairedClient(home, @"prof-c", &otherHelper));
+    usleep(100000);
+    gStartedMarker = [home stringByAppendingPathComponent:@"started"];
+    gPeer = DPPeerSuccessor;
+    gTestDaemonExecutable = NSBundle.mainBundle.executablePath;
+    int client = connectWait(home), together = connectWait(home);
+    NSCAssert(writeFrame(client, @{ @"cmd" : @14, @"diaTweaksProfileId" : @"prof-a" }) && writeFrame(together, @{ @"cmd" : @14, @"diaTweaksProfileId" : @"prof-c" }), @"hello after the install");
+    NSDictionary *hello = readFrameWithTimeout(client, 10000);
+    NSCAssert([hello[@"diaTweaksResume"] isEqual:(@{ @"tid" : @"0x1234", @"encKey" : @[ @1, @-2, @3, @4 ] })], @"the pairing must survive the install, got %@", hello);
+    NSCAssert([hello[@"capabilities"][@"helperPid"] intValue] == helper, @"Apple's helper must stay the same");
+    NSDictionary *otherHello = readFrameWithTimeout(together, 10000);
+    NSCAssert(otherHello[@"diaTweaksResume"] && [otherHello[@"capabilities"][@"helperPid"] intValue] == otherHelper, @"every profile must keep its own pairing, got %@", otherHello);
+    NSCAssert(writeFrame(together, @{ @"cmd" : @4 }) && [readFrameWithTimeout(together, 2000)[@"helperPid"] intValue] == otherHelper, @"every profile must reach its own helper");
+    NSCAssert(writeFrame(together, @{ @"cmd" : @9002, @"diaTweaksClear" : @YES }), @"clear the other profile");
+    close(together);
+    NSCAssert(daemonEndsWithin(5), @"the old daemon should end once it has handed over");
+    pthread_join(outgoing, NULL);
+    NSCAssert(writeFrame(client, @{ @"cmd" : @4 }), @"ask the helper");
+    NSDictionary *reply = readFrameWithTimeout(client, 2000);
+    NSCAssert([reply[@"helperPid"] intValue] == helper && [reply[@"helloCount"] intValue] == 1, @"the helper must answer through the new daemon, got %@", reply);
+    int another = connectToDaemon(persistSocketPath(home));
+    NSCAssert(another >= 0 && writeFrame(another, @{ @"cmd" : @14, @"diaTweaksProfileId" : @"prof-b" }) && readFrameWithTimeout(another, 2000), @"other profiles must reach the new daemon");
+    close(another);
+    NSCAssert(writeFrame(client, @{ @"cmd" : @9002, @"diaTweaksClear" : @YES }), @"clear");
+    close(client);
+    for (int i = 0; i < 300 && inodeAt(persistSocketPath(home)); i++) usleep(20000);
+    NSCAssert(!inodeAt(persistSocketPath(home)), @"the new daemon should own the socket and remove it when it ends");
+    NSCAssert(kill(helper, 0) != 0 || waitpid(helper, NULL, WNOHANG) == helper, @"the helper should end with the new daemon");
+    gTestDaemonExecutable = nil;
+    [NSFileManager.defaultManager removeItemAtPath:home error:nil];
+}
+
+static void checkPairingIsWipedFor(DPPeer peer, BOOL genuine, NSString *message) {
+    NSString *home = makeTempDir();
+    writeFakeHelper(home);
+    pthread_t thread = startDaemon(home, 30);
+    pid_t helper = 0;
+    close(pairedClient(home, @"prof-a", &helper));
+    usleep(100000);
+    gStartedMarker = [home stringByAppendingPathComponent:@"started"];
+    gRanBeforeCheck = NO;
+    gPeer = peer;
+    gSuccessorIsGenuine = genuine;
+    gTestDaemonExecutable = NSBundle.mainBundle.executablePath;
+    int client = connectWait(home);
+    writeFrame(client, @{ @"cmd" : @14, @"diaTweaksProfileId" : @"prof-a" });
+    NSDictionary *hello = readFrameWithTimeout(client, 6000);
+    int lock = lockFile([persistDir(home) stringByAppendingPathComponent:@"daemon.lock"], YES);
+    NSCAssert(!hello, @"%@: got %@", message, hello);
+    NSCAssert(lock >= 0 && !inodeAt(persistSocketPath(home)), @"%@: a new daemon must be able to start as soon as Dia is turned away", message);
+    close(lock);
+    NSCAssert(!gRanBeforeCheck, @"%@: it must not run before it is checked", message);
+    NSCAssert(daemonEndsWithin(5), @"%@: the old daemon should make room", message);
+    pthread_join(thread, NULL);
+    NSCAssert(kill(helper, 0) != 0, @"%@: the helper should end", message);
+    NSCAssert(!inodeAt(persistSocketPath(home)), @"%@: the socket should be gone", message);
+    close(client);
+    gSuccessorIsGenuine = YES;
+    gTestDaemonExecutable = nil;
+    [NSFileManager.defaultManager removeItemAtPath:home error:nil];
+}
+
+static void testUnverifiedSuccessorsGetNothing(void) {
+    checkPairingIsWipedFor(DPPeerUnnamed, YES, @"a diapatch the new Dia doesn't name");
+    checkPairingIsWipedFor(DPPeerSuccessor, NO, @"a diapatch swapped in before it started");
+}
+
+static pid_t spawnStandIn(NSString *executable, NSString *folder, BOOL handsOver) {
     [@"while :; do sleep 0.1; done" writeToFile:[folder stringByAppendingPathComponent:@"passwords-persist-daemon"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addchdir_np(&actions, folder.fileSystemRepresentation);
-    const char *argv[] = { executable.fileSystemRepresentation, "passwords-persist-daemon", NULL };
+    const char *argv[] = { executable.fileSystemRepresentation, "passwords-persist-daemon", handsOver ? "--hands-over" : NULL, NULL };
     pid_t pid = 0;
     NSCAssert(posix_spawn(&pid, "/bin/bash", &actions, NULL, (char *const *)argv, environ) == 0, @"couldn't start the stand-in");
     posix_spawn_file_actions_destroy(&actions);
@@ -357,9 +451,9 @@ static pid_t spawnNamed(NSString *executable, NSString *folder) {
 
 static void testStoppingFindsEveryDaemonOfThisHome(void) {
     NSString *home = makeTempDir(), *other = makeTempDir();
-    pid_t first = spawnNamed([home stringByAppendingPathComponent:@"bin/diapatch"], home);
-    pid_t second = spawnNamed([home stringByAppendingPathComponent:@"bin/diapatch"], home);
-    pid_t foreign = spawnNamed([other stringByAppendingPathComponent:@"bin/diapatch"], other);
+    pid_t first = spawnStandIn([home stringByAppendingPathComponent:@"bin/diapatch"], home, NO);
+    pid_t second = spawnStandIn([home stringByAppendingPathComponent:@"bin/diapatch"], home, YES);
+    pid_t foreign = spawnStandIn([other stringByAppendingPathComponent:@"bin/diapatch"], other, NO);
     usleep(300000);
     DPStopPasswordsPersistDaemon(home);
     BOOL stopped = waitpid(first, NULL, WNOHANG) == first && waitpid(second, NULL, WNOHANG) == second;
@@ -368,6 +462,18 @@ static void testStoppingFindsEveryDaemonOfThisHome(void) {
     NSCAssert(stopped, @"daemons whose files are gone must stop too");
     NSCAssert(foreignRuns, @"a daemon of another DiaTweaks folder must keep running");
     for (NSString *folder in @[ home, other ]) [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
+}
+
+static void testInstallingStopsOnlyDaemonsThatCantHandOver(void) {
+    NSString *home = makeTempDir(), *diapatch = [home stringByAppendingPathComponent:@"bin/diapatch"];
+    pid_t outdated = spawnStandIn(diapatch, home, NO), current = spawnStandIn(diapatch, home, YES);
+    usleep(300000);
+    DPStopOutdatedPasswordsPersistDaemon(home);
+    BOOL stopped = waitpid(outdated, NULL, WNOHANG) == outdated, runs = waitpid(current, NULL, WNOHANG) == 0;
+    for (NSNumber *left in @[ @(outdated), @(current) ]) kill(left.intValue, SIGKILL);
+    NSCAssert(stopped, @"a daemon that can't hand over must stop, or nothing could replace it");
+    NSCAssert(runs, @"a daemon that can hand over must keep the pairing until Dia is back");
+    [NSFileManager.defaultManager removeItemAtPath:home error:nil];
 }
 
 static void testExtensionStagingAndOrigin(void) {
@@ -501,15 +607,30 @@ static void testPreludeJS(void) {
     NSCAssert([result isEqualToString:@"OK"], @"unexpected prelude test result: %@", result);
 }
 
-int main(void) {
+static int runAsSuccessor(void) {
+    NSString *home = @(getenv("DIAPATCH_HOME"));
+    [NSData.data writeToFile:[home stringByAppendingPathComponent:@"started"] atomically:NO];
+    gFakeHelperScript = [home stringByAppendingPathComponent:@"fake_helper.py"];
+    gTestStartHelper = testStartFakeHelper;
+    gTestVerifyClient = testVerifyPeer;
+    gTestIdleShutdownSeconds = 1;
+    alarm(30);
+    return DPRunPasswordsPersistDaemon(home, @"/Applications/Dia.app");
+}
+
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
+        if (argc > 1 && !strcmp(argv[1], "passwords-persist-daemon")) return runAsSuccessor();
         testPreludeJS();
         testExtensionStagingAndOrigin();
         testDaemonSessionPersistence();
         testRetiredDaemonLeavesItsSuccessorReachable();
         testUnreachableDaemonForgetsItsSession();
         testStoppingFindsEveryDaemonOfThisHome();
+        testInstallingStopsOnlyDaemonsThatCantHandOver();
+        testInstalledSuccessorTakesOverThePairing();
+        testUnverifiedSuccessorsGetNothing();
         puts("passwords-persist: all tests passed");
     }
     return 0;

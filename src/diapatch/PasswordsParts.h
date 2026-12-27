@@ -10,3 +10,9 @@ pid_t DPStartHelperThroughOriginalWithFDs(NSString *home, NSString *helper, BOOL
 BOOL DPRunsPatchedDia(pid_t pid, NSString *app);
 BOOL DPRunsThisDiapatch(audit_token_t token);
 pid_t DPParentOf(pid_t pid);
+
+extern NSString *const DPDiapatchKey;  // In the patched Dia's Info.plist: the cdhash of the diapatch it was built with.
+NSString *DPRequirementOf(NSString *app);
+NSData *DPDiapatchNamedBy(NSString *app, NSString *requirement);  // nil unless the app on disk meets the requirement.
+BOOL DPProcessRuns(pid_t pid, NSData *cdhash);
+BOOL DPTokenRuns(audit_token_t token, NSData *cdhash);
