@@ -23,7 +23,7 @@ static NSString *const DPSitesKey = @"siteSearchSites";
 - (NSArray<NSString *> *)shortcuts {
     NSMutableArray<NSString *> *shortcuts = [NSMutableArray new];
     for (NSString *part in [self.shortcut componentsSeparatedByString:@","]) {
-        NSString *shortcut = [part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+        NSString *shortcut = [DPFolded(part) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (shortcut.length) [shortcuts addObject:shortcut];
     }
     return shortcuts;
@@ -37,17 +37,6 @@ static NSString *const DPSitesKey = @"siteSearchSites";
 }
 
 @end
-
-NSString *DPHexOfColor(NSColor *color) {
-    NSColor *rgb = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-    return [NSString stringWithFormat:@"#%02lX%02lX%02lX", lround(rgb.redComponent * 255), lround(rgb.greenComponent * 255), lround(rgb.blueComponent * 255)];
-}
-
-NSColor *DPInkOn(NSColor *color) {
-    NSColor *rgb = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-    CGFloat light = 0.299 * rgb.redComponent + 0.587 * rgb.greenComponent + 0.114 * rgb.blueComponent;
-    return light > 0.65 ? [NSColor colorWithWhite:0.1 alpha:1] : NSColor.whiteColor;
-}
 
 #pragma mark Saved
 
@@ -110,8 +99,6 @@ static void DPWriteSites(NSArray *sites, NSArray *off) {
 static NSUInteger DPIndexOfSaved(NSArray<NSDictionary *> *sites, NSString *identifier) {
     return [sites indexOfObjectPassingTest:^BOOL(NSDictionary *entry, NSUInteger i, BOOL *stop) { return [entry[@"id"] isEqual:identifier]; }];
 }
-
-NSString *DPSavedSitesProblem(NSString *json) { return DPParseSites(json) ? nil : @"isn’t a list of sites"; }
 
 #pragma mark Sites
 
@@ -193,4 +180,12 @@ NSString *DPSiteProblem(DPSite *site) {
                 return [NSString stringWithFormat:@"%@ already uses the shortcut “%@”.", entry[@"name"], shortcut];
     }
     return DPAddressProblem(site);
+}
+
+NSString *DPSavedSitesProblem(NSString *json) {
+    NSDictionary *saved = DPParseSites(json);
+    if (!saved) return @"isn’t a list of sites";
+    for (NSDictionary *entry in saved[@"sites"])
+        if (DPAddressProblem(DPSiteFromSaved(entry))) return [NSString stringWithFormat:@"has no usable search address for “%@”", entry[@"name"]];
+    return nil;
 }

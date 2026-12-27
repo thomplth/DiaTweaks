@@ -1,5 +1,8 @@
+#import "Patches/SiteSearch/Bar.m"
 #import "Patches/SiteSearch/Catalog.m"
+#import "Patches/SiteSearch/Color.m"
 #import "Patches/SiteSearch/Match.m"
+#import "Patches/SiteSearch/Pill.m"
 #import "Patches/SiteSearch/Sites.m"
 
 static int failures;
@@ -122,11 +125,16 @@ static void checkProblems(void) {
     check("two of your own sites can't share a shortcut", DPSiteProblem(DPNewSite(@"Other", @"EX", @"https://other.com/?q=%s")) != nil);
     DPSaveSite(DPNewSite(@"Bare", nil, @"https://bare.com/?q=%s"));
     check("a site without a shortcut clashes with nothing", !DPSiteProblem(DPNewSite(@"Other", @"ot", @"https://other.com/?q=%s")));
+    check("a shortcut saved in full-width letters is the same shortcut", DPSiteProblem(DPNewSite(@"Other", @"ＥＸ", @"https://other.com/?q=%s")) != nil);
     check("your own site may take a catalog shortcut", !DPSiteProblem(DPNewSite(@"Other", @"yt", @"https://other.com/?q=%s")));
     DPStartOver();
 }
 
 static void checkSaved(void) {
+    DPSaveSite(DPNewSite(@"Wide", @"ｚｑ", @"https://wide.com/?q=%s"));
+    checkText("a shortcut saved in full-width letters works", DPSiteMatching(@"zq").name, @"Wide");
+    DPStartOver();
+    check("a settings file with an address that drops the search is refused", DPSavedSitesProblem(@"{\"sites\":[{\"id\":\"a\",\"name\":\"A\",\"url\":\"https://a.com/\"}]}") != nil);
     for (NSString *broken in @[ @"nonsense", @"[]", @"{\"sites\":3}", @"{\"sites\":[4]}", @"{\"sites\":[{\"id\":\"a\"}]}", @"{\"off\":[1]}" ]) {
         check("a settings file with broken sites is refused", DPSavedSitesProblem(broken) != nil);
         [DPSettingsDefaults() setObject:broken forKey:DPSitesKey];
@@ -141,6 +149,52 @@ static void checkSaved(void) {
     check("what's saved can be imported again", !DPSavedSitesProblem([DPSettingsDefaults() stringForKey:DPSitesKey]));
     checkText("a color survives saving", DPHexOfColor(DPSiteMatching(@"ex").color), @"#12AB9F");
     DPStartOver();
+}
+
+static void checkSuggestions(void) {
+    NSURL *url = [NSURL URLWithString:@"https://www.youtube.com/results?search_query=lofi%20beats"];
+    check("the address itself is what Return opens", DPSuggestionOpens(@[ @"youtube.com/results?search_query=lofi beats" ], url));
+    check("a visited page shows its address after its title", DPSuggestionOpens(@[ @"lofi beats - YouTube", @"— youtube.com/results?search_query=lofi%20beats" ], url));
+    check("the site's front page isn't the search", !DPSuggestionOpens(@[ @"YouTube", @"— youtube.com" ], url));
+    check("an earlier search on the site isn't this one", !DPSuggestionOpens(@[ @"youtube.com/results?search_query=lofi" ], url));
+    check("a longer search on the site isn't this one", !DPSuggestionOpens(@[ @"youtube.com/results?search_query=lofi beats live" ], url));
+    check("no suggestion is no match", !DPSuggestionOpens(@[], url));
+    check("Japanese may show decoded", DPSuggestionOpens(@[ @"example.com/?q=猫" ], [NSURL URLWithString:@"https://example.com/?q=%E7%8C%AB"]));
+    check("a percent sign in the search may show encoded", DPSuggestionOpens(@[ @"example.com/?q=50%25" ], [NSURL URLWithString:@"https://example.com/?q=50%25"]));
+    check("the front page matches with or without a slash", DPSuggestionOpens(@[ @"YouTube", @"— youtube.com/" ], [NSURL URLWithString:@"https://www.youtube.com"]));
+}
+
+static void checkColors(void) {
+    for (DPSite *site in DPCatalogSites()) {
+        if (!site.hex) continue;
+        NSColor *fill = DPFillOf(site.color);
+        if (DPContrast(fill, DPInkOn(fill)) < 4.5) printf("FAIL: %s's label is hard to read on its color\n", site.name.UTF8String), failures++;
+    }
+    checkText("a dark enough color is left alone", DPHexOfColor(DPFillOf(DPSiteMatching(@"li").color)), @"#0A66C2");
+    NSColor *red = [DPFillOf(DPSiteMatching(@"yt").color) colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    check("a deepened color keeps its hue", red.greenComponent == 0 && red.blueComponent == 0);
+    checkText("YouTube keeps white on a slightly deeper red", DPHexOfColor(DPInkOn(DPFillOf(DPSiteMatching(@"yt").color))), @"#FFFFFF");
+}
+
+static DPSiteBar *DPBarSized(CGFloat height) {
+    DPSiteBar *bar = [[DPSiteBar alloc] initWithSite:DPSiteMatching(@"yt")];
+    bar.rowMiddle = 30.5;
+    bar.frame = NSMakeRect(0, 0, 652, height);
+    [bar layoutSubtreeIfNeeded];
+    return bar;
+}
+
+static NSRect DPSearchButtonFrame(DPSiteBar *bar) {
+    for (NSView *view in bar.subviews) if ([view isKindOfClass:DPSitePill.class] && ((DPSitePill *)view).action) return view.frame;
+    return NSZeroRect;
+}
+
+static void checkLayout(void) {
+    DPSiteBar *compact = DPBarSized(61), *regular = DPBarSized(112);
+    check("Search takes Go's place in the compact bar", NSEqualRects(DPSearchButtonFrame(compact), NSMakeRect(538, 14.5, 100, 32)));
+    check("Search takes Go's place at the bottom of the regular bar", NSEqualRects(DPSearchButtonFrame(regular), NSMakeRect(538, 66, 100, 32)));
+    check("the field stays on the top row of the regular bar", NSMidY(regular.field.frame) == NSMidY(compact.field.frame));
+    check("the field reaches the edge of the regular bar", NSMaxX(regular.field.frame) == 638);
 }
 
 static void checkCatalog(void) {
@@ -163,6 +217,9 @@ int main(void) {
     @autoreleasepool {
         setenv("DIATWEAKS_DOMAIN", [NSString stringWithFormat:@"com.diapatches.site-search.%d", getpid()].UTF8String, 1);
         checkCatalog();
+        checkSuggestions();
+        checkColors();
+        checkLayout();
         checkMatching();
         checkOwnSites();
         checkCatalogEdits();

@@ -106,6 +106,8 @@ drive "menu:New Tab" zq tab "猫 & dogs+50%" return
 expect "part of a shortcut and Tab search the site for exactly what was typed" "猫 & dogs+50%"
 drive "menu:New Tab" zqa tab delete tab "again" return
 expect "Delete brings back what was typed, ready for Tab again" "again"
+drive "menu:New Tab" zqa tab "again and more" return
+expect "a search that starts like an earlier one isn't taken for it" "again and more"
 drive "menu:Open Command Bar" zqa tab "from the address" return
 expect "the bar over the current tab searches the site too" "from the address"
 exit "$failed"

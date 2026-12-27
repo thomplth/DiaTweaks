@@ -1,7 +1,7 @@
 #import "SiteSearch.h"
 #import "Patches/CompactCommandBar/CompactCommandBar.h"
 
-static char DPHintPillKey, DPSiteBarKey, DPSubmittingKey, DPFocusWatchKey;
+static char DPHintKey, DPSiteBarKey, DPSubmittingKey;
 
 static NSView *DPAncestor(NSView *view, const char *className) {
     while (view && !DPIsKind(view, className)) view = view.superview;
@@ -32,51 +32,64 @@ static void DPRemoveSiteBar(NSTextView *text) {
     DPSiteBar *bar = DPSiteBarOver(text);
     DPSet(text, &DPSiteBarKey, nil);
     DPSet(text, &DPSubmittingKey, nil);
-    DPSet(text, &DPFocusWatchKey, nil);
     [bar removeFromSuperview];
 }
 
-static NSString *DPSelectedSuggestion(NSTextView *text) {
+static NSArray<NSString *> *DPSelectedSuggestion(NSTextView *text) {
     NSView *suggestions = DPCommandBarPart(DPAncestor(text, DPDiaCommandBar), DPDiaCommandBarSuggestions);
     NSTableView *table = (NSTableView *)DPFindView(suggestions, ^BOOL(NSView *view) { return [view isKindOfClass:NSTableView.class]; });
-    if (table.selectedRow < 0) return @"";
-    NSMutableString *shown = [NSMutableString new];
+    NSMutableArray<NSString *> *shown = [NSMutableArray new];
+    if (table.selectedRow < 0) return shown;
     DPFindView([table rowViewAtRow:table.selectedRow makeIfNecessary:NO], ^BOOL(NSView *view) {
-        if ([view isKindOfClass:NSTextField.class]) [shown appendString:((NSTextField *)view).stringValue];
+        if ([view isKindOfClass:NSTextField.class]) [shown addObject:((NSTextField *)view).stringValue];
         return NO;
     });
     return shown;
 }
 
-static BOOL DPSuggestsHost(NSTextView *text, NSURL *url) {
-    NSString *host = [url.host hasPrefix:@"www."] ? [url.host substringFromIndex:4] : url.host;
-    return [DPSelectedSuggestion(text) containsString:host];
-}
-
 static void DPPressReturn(NSWindow *window) {
-    for (NSNumber *type in @[ @(NSEventTypeKeyDown), @(NSEventTypeKeyUp) ])
+    for (NSNumber *type in @[ @(NSEventTypeKeyUp), @(NSEventTypeKeyDown) ])
         [NSApp postEvent:[NSEvent keyEventWithType:type.unsignedIntegerValue location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
                                       windowNumber:window.windowNumber context:nil characters:@"\r" charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36]
-                 atStart:NO];
+                 atStart:YES];
 }
 
-// Return opens the suggestion Dia has selected, which trails what's in its field by a few frames.
-static void DPReturnOnceSuggested(NSTextView *text, NSURL *url, int tries) {
-    if (!text.window || !DPSiteBarOver(text)) return;
+static BOOL DPStillSubmitting(NSTextView *text, DPSiteBar *bar, NSURL *url) {
+    return bar && DPSiteBarOver(text) == bar && bar.window.firstResponder == text && !bar.hiddenOrHasHiddenAncestor && [DPTypedText(text) isEqual:url.absoluteString];
+}
+
+static void DPAfter(NSTimeInterval seconds, void (^work)(void)) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), work);
+}
+
+static void DPAskAgain(NSTextView *text, DPSiteBar *bar) {
+    DPReplaceText(text, @"");
+    [bar.window makeFirstResponder:bar.field];
+    DPSet(text, &DPSubmittingKey, nil);
+}
+
+// Return opens the suggestion Dia has selected, which trails what's in its field: pressed too early it opens an older
+// one, and pressed after the bar has closed it reaches the page.
+static void DPReturnOnceSuggested(NSTextView *text, DPSiteBar *bar, NSURL *url, NSTimeInterval left) {
+    if (!DPStillSubmitting(text, bar, url)) return;
     __weak NSTextView *weakText = text;
-    if (tries && !DPSuggestsHost(text, url))
-        return dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ DPReturnOnceSuggested(weakText, url, tries - 1); });
-    DPPressReturn(text.window);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ DPRemoveSiteBar(weakText); });
+    __weak DPSiteBar *weakBar = bar;
+    if (DPSuggestionOpens(DPSelectedSuggestion(text), url)) {
+        DPPressReturn(text.window);
+        return DPAfter(1, ^{ if (weakBar && DPSiteBarOver(weakText) == weakBar) DPRemoveSiteBar(weakText); });
+    }
+    if (left <= 0) return DPAskAgain(text, bar);
+    DPAfter(0.016, ^{ DPReturnOnceSuggested(weakText, weakBar, url, left - 0.016); });
 }
 
 static void DPSubmit(NSTextView *text, NSString *query) {
-    if (DPGet(text, &DPSubmittingKey)) return;
-    NSURL *url = DPSiteSearchURL(DPSiteBarOver(text).site, query);
+    if (!text || DPGet(text, &DPSubmittingKey)) return;
+    DPSiteBar *bar = DPSiteBarOver(text);
+    NSURL *url = DPSiteSearchURL(bar.site, query);
     DPSet(text, &DPSubmittingKey, @YES);
     [text.window makeFirstResponder:text];
     DPReplaceText(text, url.absoluteString);
-    DPReturnOnceSuggested(text, url, 60);
+    DPReturnOnceSuggested(text, bar, url, 3);
 }
 
 static void DPGoBackToDia(NSTextView *text, NSString *typed) {
@@ -86,32 +99,13 @@ static void DPGoBackToDia(NSTextView *text, NSString *typed) {
     DPReplaceText(text, typed);
 }
 
-// Dia keeps the bar for the next time it opens and then focuses its own field, so that's when a search left behind ends.
-@interface DPFocusWatch : NSObject
-@end
-
-@implementation DPFocusWatch {
-    NSWindow *_window;
-    __weak NSTextView *_text;
+// Dia keeps a closed bar for the next time it opens, so a search left in it has to go when it's hidden or Dia takes its
+// field back.
+static void DPEndLeftSearch(NSTextView *text, DPSiteBar *bar) {
+    if (!text || DPSiteBarOver(text) != bar) return;
+    BOOL gone = !bar.window || bar.hiddenOrHasHiddenAncestor, taken = bar.window.firstResponder == text && !DPGet(text, &DPSubmittingKey);
+    if (gone || taken) DPRemoveSiteBar(text);
 }
-
-- (instancetype)initWithText:(NSTextView *)text {
-    if (!(self = [super init])) return nil;
-    _text = text;
-    _window = text.window;
-    [_window addObserver:self forKeyPath:@"firstResponder" options:0 context:nil];
-    return self;
-}
-
-- (void)dealloc { [_window removeObserver:self forKeyPath:@"firstResponder"]; }
-
-- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
-    NSTextView *text = _text;
-    if (_window.firstResponder != text || DPGet(text, &DPSubmittingKey)) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ DPRemoveSiteBar(text); });
-}
-
-@end
 
 static NSView *DPCardAround(NSView *view) {
     NSView *commandBar = DPAncestor(view, DPDiaCommandBar);
@@ -138,8 +132,7 @@ static void DPSearchSite(NSTextView *text, DPSite *site) {
     [card addSubview:bar positioned:NSWindowAbove relativeTo:nil];
     DPReplaceText(text, @"");
     [text.window makeFirstResponder:bar.field];
-    DPSet(text, &DPFocusWatchKey, [[DPFocusWatch alloc] initWithText:text]);
-    DPLoadSiteIcon(site, text.window, ^(NSImage *icon) { weakBar.icon = icon; });
+    bar.windowUpdated = ^{ DPEndLeftSearch(weakText, weakBar); };
 }
 
 #pragma mark The hint
@@ -147,26 +140,25 @@ static void DPSearchSite(NSTextView *text, DPSite *site) {
 static void DPUpdateHint(NSTextView *text) {
     NSView *input = DPAncestor(text, DPDiaCommandBarInput), *container = DPAncestor(text, DPDiaCommandBarText);
     DPSite *site = input ? DPOfferedSite(text) : nil;
-    DPSitePill *pill = DPGet(text, &DPHintPillKey);
-    if (!site) return (void)(pill.hidden = YES);
-    if (!pill) {
-        pill = [DPSitePill new];
-        pill.soft = YES;
-        pill.glyph = [NSImage imageWithSystemSymbolName:@"arrow.right.to.line" accessibilityDescription:@"Tab"];
+    DPSiteHint *hint = DPGet(text, &DPHintKey);
+    if (!site) return (void)(hint.hidden = YES);
+    if (!hint) {
+        hint = [DPSiteHint new];
         __weak NSTextView *weakText = text;
-        pill.action = ^{
+        hint.action = ^{
             DPSite *offered = DPOfferedSite(weakText);
             if (offered) DPSearchSite(weakText, offered);
             DPUpdateHint(weakText);
         };
-        DPSet(text, &DPHintPillKey, pill);
+        DPSet(text, &DPHintKey, hint);
     }
-    if (pill.superview != input) [input addSubview:pill positioned:NSWindowAbove relativeTo:nil];
-    pill.hidden = NO;
-    pill.color = site.color;
-    pill.title = [@"Search " stringByAppendingString:site.name];
-    NSSize size = pill.fittedSize;
-    pill.frame = NSMakeRect(NSMaxX(container.frame) - size.width - 4, round(NSMidY(input.bounds) - size.height / 2), size.width, size.height);
+    hint.title = [@"Search " stringByAppendingString:site.name];
+    CGFloat typed = [text.string sizeWithAttributes:@{NSFontAttributeName: text.font ?: [NSFont systemFontOfSize:16]}].width;
+    NSSize size = hint.fittedSize;
+    size.width = MIN(size.width, NSWidth(container.frame) - typed - 24);
+    hint.hidden = size.width < 60;
+    if (hint.superview != input) [input addSubview:hint positioned:NSWindowAbove relativeTo:nil];
+    hint.frame = NSMakeRect(NSMaxX(container.frame) - size.width - 4, NSMidY(container.frame) - size.height / 2, size.width, size.height);
 }
 
 static NSTextView *DPTextIn(NSView *container) {

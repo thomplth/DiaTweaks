@@ -1,6 +1,6 @@
 #import "SiteSearch.h"
 
-static NSString *DPFolded(NSString *text) {
+NSString *DPFolded(NSString *text) {
     return [text ?: @"" stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSWidthInsensitiveSearch | NSDiacriticInsensitiveSearch locale:nil];
 }
 
@@ -62,4 +62,15 @@ NSURL *DPSiteSearchURL(DPSite *site, NSString *query) {
     if (query.length) return url;
     NSString *port = url.port ? [NSString stringWithFormat:@":%@", url.port] : @"";
     return [NSURL URLWithString:[NSString stringWithFormat:@"%@://%@%@", url.scheme, url.host, port]];
+}
+
+static NSString *DPPlainAddress(NSString *text) {
+    if ([text hasPrefix:@"— "]) text = [text substringFromIndex:2];
+    return DPBareAddress(text.stringByRemovingPercentEncoding ?: text);
+}
+
+BOOL DPSuggestionOpens(NSArray<NSString *> *texts, NSURL *url) {
+    NSString *wanted = DPPlainAddress(url.absoluteString);
+    for (NSString *text in texts) if ([DPPlainAddress(text) isEqual:wanted]) return YES;
+    return NO;
 }

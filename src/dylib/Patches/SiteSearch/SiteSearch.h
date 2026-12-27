@@ -13,6 +13,8 @@ extern DPPatch DPSiteSearch;
 @end
 
 NSString *DPHexOfColor(NSColor *color);
+CGFloat DPContrast(NSColor *a, NSColor *b);
+NSColor *DPFillOf(NSColor *color);  // The color as the background of a label.
 NSColor *DPInkOn(NSColor *color);
 
 NSArray<DPSite *> *DPCatalogSites(void);
@@ -26,14 +28,24 @@ void DPForgetSite(DPSite *site);  // Deletes the user's own site, or puts a cata
 NSString *DPSiteProblem(DPSite *site);
 NSString *DPSavedSitesProblem(NSString *json);
 
+NSString *DPFolded(NSString *text);  // Without case, accents or full-width letters.
 DPSite *DPSiteMatching(NSString *typed);
 NSURL *DPSiteSearchURL(DPSite *site, NSString *query);  // The site's front page for an empty query.
+BOOL DPSuggestionOpens(NSArray<NSString *> *texts, NSURL *url);  // Whether a suggestion showing these texts is the address.
+
+// Dia's own bar: its field's icon is centered 30 pt in, its text starts at 48 and its Go button is 100 by 32, 14 from the
+// edge: on the field's row in the compact bar, on a row of its own 14 from the bottom in the regular one.
+static const CGFloat DPBarIconMiddle = 30, DPBarTextLeft = 48, DPBarRightInset = 14, DPBarGoBottomInset = 14;
 
 @interface DPSitePill : NSView
 @property (nonatomic, strong) NSColor *color;
-@property (nonatomic) BOOL soft;  // A pale wash of the color instead of the color itself.
 @property (nonatomic, copy) NSString *title;
-@property (nonatomic, strong) NSImage *icon, *glyph;
+@property (nonatomic, copy) void (^action)(void);  // Makes it a button, with Return's symbol.
+@property (nonatomic, readonly) CGFloat fittedWidth;
+@end
+
+@interface DPSiteHint : NSView
+@property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) void (^action)(void);
 @property (nonatomic, readonly) NSSize fittedSize;
 @end
@@ -45,14 +57,13 @@ NSURL *DPSiteSearchURL(DPSite *site, NSString *query);  // The site's front page
 @property (nonatomic, readonly) DPSite *site;
 @property (nonatomic, readonly) NSTextField *field;
 @property (nonatomic) CGFloat rowMiddle;
-@property (nonatomic, strong) NSImage *icon;
 @property (nonatomic, copy) void (^submit)(NSString *query);
 @property (nonatomic, copy) void (^leave)(void);
 @property (nonatomic, copy) void (^cancel)(void);
+@property (nonatomic, copy) void (^windowUpdated)(void);
 @end
 
 void DPInstallSiteField(void);
 void DPApplySiteField(void);
-void DPLoadSiteIcon(DPSite *site, NSWindow *window, void (^use)(NSImage *icon));
 
 NSArray<NSView *> *DPSiteSearchRows(void);
