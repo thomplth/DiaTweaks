@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 host="${DIATWEAKS_CI_HOST:-mbp-ci}"
 remote="ci-work/diatweaks/no-drag-to-split"
-ssh -o BatchMode=yes "$host" "mkdir -p ~/$remote/src"
+ssh -o BatchMode=yes "$host" "rm -rf ~/$remote/src && mkdir -p ~/$remote/src"
 git ls-files -z --cached --others --exclude-standard | rsync -az --from0 --files-from=- ./ "$host:~/$remote/src/"
 ssh -o BatchMode=yes "$host" "ci-lock run build --label 'diatweaks no drag to split build' -- bash -lc 'cd ~/$remote/src && make -j\$(sysctl -n hw.ncpu) build/diapatch build/DiaPatches.dylib >/dev/null && swiftc -O tests/no-drag-to-split-e2e.swift -o ../drag'"
 ssh -o BatchMode=yes "$host" "ci-lock run desktop --label 'diatweaks no drag to split e2e' -- bash -s" <<'REMOTE'

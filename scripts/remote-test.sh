@@ -33,7 +33,8 @@ SLUG="$(printf '%s' "$BRANCH" | tr -cs 'A-Za-z0-9._-' '-')"
 REMOTE_SRC="ci-work/diatweaks/src-$SLUG"
 
 echo "Syncing DiaTweaks ($BRANCH) to $CI_HOST:~/$REMOTE_SRC..."
-ssh -o BatchMode=yes "$CI_HOST" "mkdir -p ~/$REMOTE_SRC"
+# make builds every source file it finds, so one moved or deleted since the last sync would still be linked in.
+ssh -o BatchMode=yes "$CI_HOST" "mkdir -p ~/$REMOTE_SRC && find ~/$REMOTE_SRC -mindepth 1 -maxdepth 1 ! -name build -exec rm -rf {} +"
 git ls-files -z --cached --others --exclude-standard \
   | rsync -az --from0 --files-from=- ./ "$CI_HOST:~/$REMOTE_SRC/"
 
@@ -76,19 +77,21 @@ report="$work/test-report.json"
 
 mkdir -p "$HOME/Applications" "$support/bin" "$cache"
 
-# Maintain an isolated user-owned copy of /Applications/Dia.app so patching & ad-hoc
-# signing never require sudo or mutate /Applications/Dia.app.
-if [[ ! -d /Applications/Dia.app ]]; then
+# Test an isolated user-owned copy of Dia so patching & signing never require sudo or mutate /Applications/Dia.app.
+# /Applications/Dia.app belongs to an admin account and can lag behind the copy, so it only replaces an older one.
+build_of() { /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$1/Contents/Info.plist" 2>/dev/null || echo 0; }
+pristine="$support/pristine/Dia.app"
+newest="$pristine"
+if (( $(build_of /Applications/Dia.app) > $(build_of "$pristine") )); then newest=/Applications/Dia.app; fi
+if [[ ! -d "$newest" ]]; then
   echo "ERROR: /Applications/Dia.app is not installed on $HOSTNAME." >&2
   exit 1
 fi
-sys_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' /Applications/Dia.app/Contents/Info.plist 2>/dev/null || true)"
-pristine_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$support/pristine/Dia.app/Contents/Info.plist" 2>/dev/null || true)"
 need_install=0
-if [[ ! -x "$app/Contents/MacOS/Dia" || "$sys_ver" != "$pristine_ver" ]]; then
-  echo "Copying /Applications/Dia.app ($sys_ver) -> $app..."
+if [[ ! -x "$app/Contents/MacOS/Dia" || "$newest" != "$pristine" ]]; then
+  echo "Copying $newest ($(build_of "$newest")) -> $app..."
   rm -rf "$app"
-  ditto /Applications/Dia.app "$app"
+  ditto "$newest" "$app"
   xattr -cr "$app" 2>/dev/null || true
   need_install=1
 fi
